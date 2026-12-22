@@ -1,0 +1,55 @@
+name: Build vendored APKSIM on Linux x86_64
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'vendor/upstream-apksim/**'
+      - '.github/workflows/build-upstream-linux.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'vendor/upstream-apksim/**'
+      - '.github/workflows/build-upstream-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: vendor/upstream-apksim
+    steps:
+      - name: Checkout APKSIMX
+        uses: actions/checkout@v4
+
+      - name: Build upstream runtime and test APKs on Linux
+        uses: ./vendor/upstream-apksim/.github/actions/linux-build
+        with:
+          runtime: 'true'
+          test-app: 'true'
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: network=host
+          buildkitd-flags: --allow-insecure-entitlement network.host
+
+      - name: Build APKSIM Linux x86_64 image
+        env:
+          CI: 'true'
+        run: |
+          set -euo pipefail
+          scripts/docker-build.sh apksimx:ci --build-arg TRAIN=0
+
+      - name: Smoke test built image
+        run: |
+          set -euo pipefail
+          docker run --rm apksimx:ci --version
+          machine="$(docker run --rm --entrypoint /bin/uname apksimx:ci -m)"
+          echo "Built image architecture: $machine"
+          test "$machine" = "x86_64"
