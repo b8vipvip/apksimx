@@ -36,8 +36,9 @@ def start_element(strings, name, attrs):
     for i, item in enumerate(attrs):
         attr_name, value = item[:2]
         pos = 36 + i * 20
-        if len(item) == 3 and item[2] == "reference":
-            struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), 0xFFFFFFFF)
+        if len(item) >= 3 and item[2] == "reference":
+            raw_index = strings.index(item[3]) if len(item) >= 4 else 0xFFFFFFFF
+            struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), raw_index)
             struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 0x01, value)
         else:
             struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), strings.index(value))
@@ -142,7 +143,7 @@ def test_component_process_defaults_to_manifest_package():
 def test_reports_unresolved_resource_reference_in_component_process():
     strings = [
         "manifest", "package", "com.example.app",
-        "service", "name", "com.example.SyncService", "process",
+        "service", "name", "com.example.SyncService", "process", "@string/app_process",
     ]
     data = binary_xml(strings, [
         ("manifest", [("package", "com.example.app")]),
@@ -176,7 +177,7 @@ def test_resolves_manifest_process_resource_reference_from_resources_arsc():
         ("manifest", [("package", "com.example.app")]),
         ("service", [
             ("name", "com.example.SyncService"),
-            ("process", resource_id, "reference"),
+            ("process", resource_id, "reference", "@string/app_process"),
         ]),
     ])
     result = parse_binary_manifest(manifest, resource_table_string(resource_id, ":remote"))
