@@ -24,7 +24,15 @@ class LifecycleContractProvider : ContentProvider() {
   override fun onCreate(): Boolean {
     initializedPackage = context?.packageName
     createdPid = Process.myPid()
-    return context != null
+    val appContext = context
+    filesDirAtCreate = appContext?.filesDir?.absolutePath
+    cacheDirAtCreate = appContext?.cacheDir?.absolutePath
+    externalFilesDirAtCreate = appContext?.getExternalFilesDir(null)?.absolutePath
+    storageDirsReadyAtCreate =
+      appContext?.filesDir?.isDirectory == true &&
+      appContext.cacheDir.isDirectory &&
+      appContext.getExternalFilesDir(null)?.isDirectory == true
+    return appContext != null
   }
 
   override fun query(
@@ -75,6 +83,14 @@ class LifecycleContractProvider : ContentProvider() {
     @Volatile var initializedPackage: String? = null
       private set
     @Volatile var createdPid: Int = -1
+      private set
+    @Volatile var filesDirAtCreate: String? = null
+      private set
+    @Volatile var cacheDirAtCreate: String? = null
+      private set
+    @Volatile var externalFilesDirAtCreate: String? = null
+      private set
+    @Volatile var storageDirsReadyAtCreate: Boolean = false
       private set
     @Volatile private var storedValue: String? = null
   }
