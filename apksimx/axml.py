@@ -339,6 +339,7 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         {"type": item["type"], "name": item.get("name"), "process": item.get("resolved_process")}
         for item in components if item.get("isolatedProcess") is True
     ]
+    requires_process_isolation = bool(isolated_components)
     process_groups: dict[str, list[dict[str, Any]]] = {}
     if main_process:
         process_groups.setdefault(str(main_process), [])
@@ -349,6 +350,34 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
                 "type": item["type"],
                 "name": item.get("name"),
             })
+
+    # A component's declared process is an execution requirement, not merely descriptive metadata.
+    # Keep this plan explicit so launch orchestration can consume it without guessing from raw XML.
+    process_execution_plan = {
+        "primary_process": str(main_process) if main_process else None,
+        "processes": [
+            {
+                "name": process,
+                "role": "primary" if process == main_process else "secondary",
+                "launch_status": "primary_process" if process == main_process else "unsupported_secondary_process",
+                "components": [
+                    {
+                        "type": item["type"],
+                        "name": item.get("name"),
+                        "isolated_process": item.get("isolatedProcess") is True,
+                    }
+                    for item in components if item.get("resolved_process") == process
+                ],
+            }
+            for process in sorted(process_groups)
+        ],
+        "isolated_components": isolated_components,
+        "required_capabilities": sorted(
+            (["secondary_process"] if requires_multiple_processes else [])
+            + (["isolated_process"] if requires_process_isolation else [])
+        ),
+        "status": "unsupported" if requires_multiple_processes or requires_process_isolation else "single_process_sufficient",
+    }
 
     return {
         "package": package_name,
@@ -372,14 +401,17 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         "provider_count": len(providers),
         "processes": sorted(runtime_processes),
         "process_groups": process_groups,
+        "process_execution_plan": process_execution_plan,
         "isolated_process_components": isolated_components,
         "runtime_compatibility": {
             "process_model": "single_process_per_app",
             "declared_processes": sorted(runtime_processes),
             "declared_process_count": len(runtime_processes),
             "requires_multiple_processes": requires_multiple_processes,
-            "multi_process_status": "unsupported" if requires_multiple_processes else "single_process_sufficient",
+            "requires_process_isolation": requires_process_isolation,
+            "multi_process_status": "unsupported" if requires_multiple_processes or requires_process_isolation else "single_process_sufficient",
             "isolated_process_components": isolated_components,
+            "process_execution_plan": process_execution_plan,
             "isolated_process_status": "unsupported" if isolated_components else "not_declared",
         },
         "has_multiple_processes": requires_multiple_processes,
