@@ -33,3 +33,27 @@ def test_non_elf_is_rejected():
         assert "ELF" in str(exc)
     else:
         raise AssertionError("expected ValueError")
+
+
+import pytest
+
+
+def test_rejects_program_header_table_outside_file():
+    data = bytearray(64)
+    data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 18, 183)
+    struct.pack_into("<Q", data, 32, 0x1000)
+    struct.pack_into("<HH", data, 54, 56, 1)
+    with pytest.raises(ValueError, match="program header table"):
+        inspect_elf(bytes(data))
+
+
+def test_rejects_dynamic_segment_outside_file():
+    data = bytearray(256)
+    data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 18, 183)
+    struct.pack_into("<Q", data, 32, 64)
+    struct.pack_into("<HH", data, 54, 56, 1)
+    struct.pack_into("<IIQQQQQQ", data, 64, 2, 4, 240, 0x400000, 0, 64, 64, 8)
+    with pytest.raises(ValueError, match="dynamic segment"):
+        inspect_elf(bytes(data))
