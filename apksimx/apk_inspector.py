@@ -14,6 +14,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from apksimx.elf import inspect_elf
+from apksimx.axml import AxmlError, parse_binary_manifest
 
 ABI_MACHINES = {
     "armeabi-v7a": (40, "ELF32"),
@@ -120,6 +121,16 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
         mmkv = [n for n in native_entries if "mmkv" in PurePosixPath(n).name.lower()]
         tinker = [n for n in native_entries if "tinker" in n.lower()]
 
+        manifest_report = None
+        manifest_errors = []
+        if "AndroidManifest.xml" in names:
+            try:
+                manifest_report = parse_binary_manifest(archive.read("AndroidManifest.xml"))
+            except (AxmlError, UnicodeError) as exc:
+                manifest_errors.append(str(exc))
+        else:
+            manifest_errors.append("AndroidManifest.xml is missing")
+
         return {
             "schema_version": 1,
             "input": path,
@@ -136,10 +147,12 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
                 "mmkv_libraries": mmkv,
                 "tinker_related_libraries": tinker,
             },
+            "manifest": manifest_report,
+            "manifest_errors": manifest_errors,
             "findings": findings,
             "limitations": [
                 "Static inspection does not prove runtime compatibility.",
-                "Binary AndroidManifest.xml is not decoded by this dependency-free tool.",
+                "Manifest metadata is extracted from Android binary XML; unsupported chunk types are ignored.",
                 "DT_NEEDED dependencies, JNI calls, dynamic loading and split delivery are not fully resolved.",
                 "An ABI match does not imply Android framework or device-service compatibility.",
             ],
