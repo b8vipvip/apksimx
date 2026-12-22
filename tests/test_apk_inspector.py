@@ -90,3 +90,39 @@ def test_inspector_passes_resources_arsc_to_manifest_parser(tmp_path, monkeypatc
         "resources_arsc": b"compiled-resource-table",
     }
     assert report["manifest"]["process_resolution_complete"] is True
+
+
+def test_native_dependency_graph_resolves_packaged_libraries_by_abi(tmp_path, monkeypatch):
+    import apksimx.apk_inspector as inspector
+
+    apk = tmp_path / "native-deps.apk"
+    make_apk(apk, {
+        "lib/arm64-v8a/libapp.so": b"app",
+        "lib/arm64-v8a/libcodec.so": b"codec",
+        "lib/x86_64/libcodec.so": b"x64-codec",
+    })
+
+    def fake_inspect_elf(data):
+        if data == b"app":
+            return {
+                "class": "ELF64", "byte_order": "little", "machine": 183,
+                "abi": "arm64-v8a", "needed_libraries": ["libcodec.so", "libc.so"],
+                "dynamic_dependencies_inspected": True,
+            }
+        if data == b"codec":
+            return {
+                "class": "ELF64", "byte_order": "little", "machine": 183,
+                "abi": "arm64-v8a", "needed_libraries": [],
+                "dynamic_dependencies_inspected": True,
+            }
+        return {
+            "class": "ELF64", "byte_order": "little", "machine": 62,
+            "abi": "x86_64", "needed_libraries": [],
+            "dynamic_dependencies_inspected": True,
+        }
+
+    monkeypatch.setattr(inspector, "inspect_elf", fake_inspect_elf)
+    report = inspect_apk(str(apk))
+    graph = next(item for item in report["native_dependency_graph"] if item["path"].endswith("libapp.so"))
+    assert graph["resolved_packaged_dependencies"] == ["lib/arm64-v8a/libcodec.so"]
+    assert graph["external_dependency_candidates"] == ["libc.so"]
