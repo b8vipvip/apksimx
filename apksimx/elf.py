@@ -7,6 +7,99 @@ from typing import Any
 MACHINES = {3: "x86", 40: "armeabi-v7a", 62: "x86_64", 183: "arm64-v8a"}
 
 
+def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool) -> dict[str, Any]:
+    """Read .dynsym through section headers when present.
+
+    Stripped ELF files may omit section headers; in that case the caller gets
+    an explicit unavailable result rather than an empty-symbol false negative.
+    """
+    minimum = 64 if is64 else 52
+    if len(data) < minimum:
+        raise ValueError("truncated ELF header")
+    if is64:
+        shoff = struct.unpack(endian + "Q", data[40:48])[0]
+        shentsize, shnum = struct.unpack(endian + "HH", data[58:62])
+        shfmt, symfmt = endian + "IIQQQQIIQQ", endian + "IBBHQQ"
+    else:
+        shoff = struct.unpack(endian + "I", data[32:36])[0]
+        shentsize, shnum = struct.unpack(endian + "HH", data[46:50])
+        shfmt, symfmt = endian + "IIIIIIIIII", endian + "IIIBBH"
+    shsize = struct.calcsize(shfmt)
+    if shnum == 0 or shoff == 0:
+        return {
+            "dynamic_symbol_table_present": False,
+            "dynamic_symbols_inspected": False,
+            "undefined_symbols": [],
+            "exported_symbols": [],
+        }
+    if shentsize < shsize:
+        raise ValueError("invalid ELF section header size")
+    if shoff > len(data) or shnum > (len(data) - shoff) // shentsize:
+        raise ValueError("ELF section header table exceeds file bounds")
+
+    sections = []
+    for index in range(shnum):
+        pos = shoff + index * shentsize
+        values = struct.unpack(shfmt, data[pos:pos + shsize])
+        if is64:
+            _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, sh_entsize = values
+        else:
+            _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, sh_entsize = values
+        sections.append((sh_type, sh_offset, sh_size, sh_link, sh_entsize))
+
+    dynsym = next((item for item in sections if item[0] == 11), None)
+    if dynsym is None:
+        return {
+            "dynamic_symbol_table_present": False,
+            "dynamic_symbols_inspected": True,
+            "undefined_symbols": [],
+            "exported_symbols": [],
+        }
+
+    _, sym_offset, sym_size, str_index, sym_entry_size = dynsym
+    if str_index >= len(sections):
+        raise ValueError("ELF dynamic symbol string-table index is invalid")
+    _, str_offset, str_size, _, _ = sections[str_index]
+    sym_min = struct.calcsize(symfmt)
+    if sym_entry_size < sym_min or sym_entry_size == 0 or sym_size % sym_entry_size:
+        raise ValueError("invalid ELF dynamic symbol entry size")
+    if sym_offset > len(data) or sym_size > len(data) - sym_offset:
+        raise ValueError("ELF dynamic symbol table exceeds file bounds")
+    if str_offset > len(data) or str_size > len(data) - str_offset:
+        raise ValueError("ELF dynamic symbol string table exceeds file bounds")
+
+    strings = data[str_offset:str_offset + str_size]
+    undefined = set()
+    exported = set()
+    for pos in range(sym_offset, sym_offset + sym_size, sym_entry_size):
+        values = struct.unpack(symfmt, data[pos:pos + sym_min])
+        if is64:
+            name_offset, info, other, section_index, _, _ = values
+        else:
+            name_offset, _, _, info, other, section_index = values
+        binding = info >> 4
+        symbol_type = info & 0x0F
+        if name_offset == 0 or binding not in (1, 2) or name_offset >= len(strings):
+            continue
+        end = strings.find(b"\\x00", name_offset)
+        if end < 0:
+            continue
+        name = strings[name_offset:end].decode("utf-8", errors="replace")
+        if not name:
+            continue
+        if section_index == 0:
+            undefined.add(name)
+        else:
+            exported.add(name)
+
+    return {
+        "dynamic_symbol_table_present": True,
+        "dynamic_symbols_inspected": True,
+        "undefined_symbols": sorted(undefined),
+        "exported_symbols": sorted(exported),
+    }
+
+
 def inspect_elf(data: bytes) -> dict[str, Any]:
     """Identify ELF ABI and extract DT_NEEDED names without external packages."""
     if len(data) < 52 or data[:4] != bytes((127, 69, 76, 70)):
@@ -84,6 +177,7 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
                     if end >= 0:
                         needed.append(data[start:end].decode("utf-8", errors="replace"))
 
+    symbol_report = _inspect_dynamic_symbols(data, endian, is64)
     return {
         "class": "ELF64" if is64 else "ELF32",
         "byte_order": "little" if encoding == 1 else "big",
@@ -91,4 +185,5 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
         "abi": MACHINES.get(machine, "unknown"),
         "needed_libraries": needed,
         "dynamic_dependencies_inspected": has_dynamic,
+        **symbol_report,
     }
