@@ -17,8 +17,14 @@
 
 APK 文件本身不应提交到本仓库。测试者需自行准备合法样本，并核对 SHA-256。
 
-## 已执行检查
+## 上游源码与容器版本对应关系
 
+- 仓库内 `vendor/upstream-apksim/UPSTREAM_COMMIT` 固定为 `d628b11dd0fa3110629b6c25c3abf79fdf2ea90d`（上游仓库 `aglose/apksim`）。
+- 上游 `v0.102.0` tag 对应 commit：`ac17fe7c66515e0b2d026cf5d347b587177510de`。
+- 两者不是同一个 commit：仓库内源码快照比 `v0.102.0` tag 更新。
+- 因此，`ghcr.io/aglose/apksim:0.102.0` 只能代表原始基线容器 tag，不能直接声称与仓库当前 vendored 源码完全一致。必须采集目标主机实际 RepoDigest，并在后续从固定源码构建自有镜像，才能建立一一对应的运行基线。
+
+## 已执行检查
 ```bash
 unzip -Z1 /opt/apksim/apps/kugou.apk | grep '^lib/' | cut -d/ -f2 | sort -u
 unzip -Z1 /opt/apksim/apps/kugou.apk | grep '^lib/.*\.so$' | wc -l
@@ -47,7 +53,7 @@ docker run --rm -v /opt/apksim/apps:/apps:ro \
 
 ## 下一轮需补充的证据
 
-- [ ] `apksim --version`、镜像 digest、完整启动命令。
+- [ ] `apksim --version`、目标主机镜像 RepoDigest、完整启动命令。
 - [ ] 从进程启动到失败的完整日志（脱敏）。
 - [ ] `BasicNameValuePair` 缺失类的完整堆栈和调用者。
 - [ ] `getExternalFilesDir()` 返回 null 的调用栈、Context 生命周期和容器挂载信息。
