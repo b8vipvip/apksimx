@@ -1,0 +1,179 @@
+// JNI for loaded ELF code on Linux (x86_64 or arm64). Android and the host JVM share the calling convention (SysV on
+// x86_64, AAPCS64 on arm64, varargs included), so unlike ../jnibridge.c (macOS) nothing needs translating: the JVM's
+// own JNI table and function pointers work, but for class lookups (install_class_lookup).
+#include <jni.h>
+#include <jvmti.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../elfloader.h"
+
+static JavaVM *vm;
+static char search[1024];
+const char *elf_search_dir(void) { return search; }
+
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeSetFallthrough(JNIEnv *env, jclass c, jboolean on) {
+  native_fallthrough = on;
+}
+
+// Native code asks the app's class loader for classes by JNI name: libwebrtc for "[I" before any call to a Java
+// VideoEncoder. ART's loadClass takes slashes and array descriptors, the JDK's throws, so as on the Mac
+// ClassLoader.loadClass(String) goes through ElfLoader.loadFromNative, for the app's loader and those it wrote (JniNames).
+static jclass elf_loader;
+static jmethodID load_class, load_from_native;
+static jobject(JNICALL *call_object_method_v)(JNIEnv *, jobject, jmethodID, va_list);
+
+static jobject (JNICALL *call_object_method_a)(JNIEnv *, jobject, jmethodID, const jvalue *);
+
+static jobject JNICALL s_call_object_method_a(JNIEnv *env, jobject o, jmethodID m, const jvalue *args) {
+  if (m == load_class) return (*env)->CallStaticObjectMethod(env, elf_loader, load_from_native, o, args[0].l);
+  return call_object_method_a(env, o, m, args);
+}
+
+static jobject JNICALL s_call_object_method_v(JNIEnv *env, jobject o, jmethodID m, va_list args) {
+  if (m == load_class) return (*env)->CallStaticObjectMethod(env, elf_loader, load_from_native, o, va_arg(args, jobject));
+  return call_object_method_v(env, o, m, args);
+}
+
+static jobject JNICALL s_call_object_method(JNIEnv *env, jobject o, jmethodID m, ...) {
+  va_list args;
+  va_start(args, m);
+  jobject r = s_call_object_method_v(env, o, m, args);
+  va_end(args);
+  return r;
+}
+
+// During JNI_OnLoad use the library's loader, including for the app. HotSpot FindClass
+// initializes the target, which can deadlock against a second class initializer loading
+// this library. ElfLoader.findFromNative resolves without initialization as ART does.
+static __thread jobject onload_loader;
+static jmethodID find_from_elf;
+static jclass (JNICALL *find_class)(JNIEnv *, const char *);
+
+static jclass JNICALL s_find_class(JNIEnv *env, const char *name) {
+  if (onload_loader && name) {
+    jstring n = (*env)->NewStringUTF(env, name);
+    jclass found = n ? (*env)->CallStaticObjectMethod(env, elf_loader, find_from_elf, onload_loader, n) : NULL;
+    (*env)->DeleteLocalRef(env, n);
+    if (found) return found;
+    (*env)->ExceptionClear(env);
+  }
+  return find_class(env, name);
+}
+
+static void install_class_lookup(JNIEnv *env, jclass cls) {
+  jvmtiEnv *jvmti;
+  jniNativeInterface *table;
+  if ((*vm)->GetEnv(vm, (void **)&jvmti, JVMTI_VERSION_1_2) != JNI_OK) return;
+  jclass loader = (*env)->FindClass(env, "java/lang/ClassLoader");
+  elf_loader = (*env)->NewGlobalRef(env, cls);
+  load_from_native = (*env)->GetStaticMethodID(env, cls, "loadFromNative", "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;");
+  load_class = (*env)->GetMethodID(env, loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+  find_from_elf = (*env)->GetStaticMethodID(env, cls, "findFromNative", "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/lang/Class;");
+  if (load_from_native && find_from_elf && load_class && (*jvmti)->GetJNIFunctionTable(jvmti, &table) == JVMTI_ERROR_NONE) {
+    call_object_method_a = table->CallObjectMethodA;
+    table->CallObjectMethodA = s_call_object_method_a;
+    call_object_method_v = table->CallObjectMethodV;
+    table->CallObjectMethod = s_call_object_method;
+    find_class = table->FindClass;
+    table->FindClass = s_find_class;
+    table->CallObjectMethodV = s_call_object_method_v;
+    (*jvmti)->SetJNIFunctionTable(jvmti, table);
+    (*jvmti)->Deallocate(jvmti, (unsigned char *)table);
+  }
+  (*jvmti)->DisposeEnvironment(jvmti);
+}
+
+JNIEXPORT jlong JNICALL Java_dev_apksim_ElfLoader_nativeLoad(JNIEnv *env, jclass c, jstring jpath, jstring jdir, jlong space, jobject loader) {
+  if (!vm) {
+    (*env)->GetJavaVM(env, &vm);
+    install_class_lookup(env, c);
+  }
+  jnigraphics_init(env);
+  assets_init(env);
+  alooper_init(env);
+  atrace_init(env);
+  const char *dir = (*env)->GetStringUTFChars(env, jdir, NULL);
+  strlcpy(search, dir, sizeof search);
+  elf_set_search_dir(dir);
+  (*env)->ReleaseStringUTFChars(env, jdir, dir);
+  const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+  char err[512] = "";
+  Module *m = space ? elf_load_for((uint64_t)space, path, err, sizeof err) : elf_load(path, err, sizeof err);
+  (*env)->ReleaseStringUTFChars(env, jpath, path);
+  if (!m) {
+    (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/UnsatisfiedLinkError"), err);
+    return 0;
+  }
+  // Once per library, at its first load from Java, even when it came in earlier as another's dependency: ART keeps its
+  // own list of libraries System.load'ed and runs JNI_OnLoad for one not on it (fbjni registers its natives there).
+  if (!m->jni_onload_done) {
+    m->jni_onload_done = 1;
+    jint (*onload)(JavaVM *, void *) = elf_find(m, "JNI_OnLoad");
+    if (onload) {
+      jobject outer = onload_loader;
+      onload_loader = loader;
+      onload(vm, NULL);
+      onload_loader = outer;
+    }
+  }
+  return (jlong)m;
+}
+
+// Exported Java_* names, newline-separated, for the Java side to bind.
+JNIEXPORT jstring JNICALL Java_dev_apksim_ElfLoader_nativeJavaSymbols(JNIEnv *env, jclass c, jlong handle) {
+  Module *m = (Module *)handle;
+  size_t count = 0;
+  if (m->gnu_hash) {
+    const uint32_t *h = m->gnu_hash;
+    uint32_t nbuckets = h[0], symoff = h[1], bloom = h[2];
+    const uint32_t *buckets = (const uint32_t *)((const uint64_t *)(h + 4) + bloom);
+    const uint32_t *chain = buckets + nbuckets;
+    uint32_t last = 0;
+    for (uint32_t i = 0; i < nbuckets; i++) {
+      if (buckets[i] > last) last = buckets[i];
+    }
+    if (last >= symoff) {
+      while (!(chain[last - symoff] & 1)) last++;
+      count = last + 1;
+    } else {
+      count = symoff;
+    }
+  } else if (m->sysv_hash) {
+    count = m->sysv_hash[1];
+  }
+  typedef struct { uint32_t name; uint8_t info, other; uint16_t shndx; uint64_t value, size; } Sym;
+  const Sym *syms = m->symtab;
+  size_t cap = 4096, len = 0;
+  char *out = malloc(cap);
+  out[0] = 0;
+  for (size_t i = 1; i < count; i++) {
+    if (!syms[i].shndx) continue;
+    const char *n = m->strtab + syms[i].name;
+    if (strncmp(n, "Java_", 5)) continue;
+    size_t l = strlen(n);
+    if (len + l + 2 > cap) {
+      cap = (len + l + 2) * 2;
+      out = realloc(out, cap);
+    }
+    memcpy(out + len, n, l);
+    len += l;
+    out[len++] = '\n';
+    out[len] = 0;
+  }
+  jstring r = (*env)->NewStringUTF(env, out);
+  free(out);
+  return r;
+}
+
+JNIEXPORT void JNICALL Java_dev_apksim_ElfLoader_nativeBind(JNIEnv *env, jclass c, jlong handle, jclass target, jstring jname, jstring jsig, jstring jsym) {
+  const char *name = (*env)->GetStringUTFChars(env, jname, NULL);
+  const char *sig = (*env)->GetStringUTFChars(env, jsig, NULL);
+  const char *sym = (*env)->GetStringUTFChars(env, jsym, NULL);
+  JNINativeMethod method = {(char *)name, (char *)sig, elf_find((Module *)handle, sym)};
+  (*env)->RegisterNatives(env, target, &method, 1);
+  (*env)->ReleaseStringUTFChars(env, jname, name);
+  (*env)->ReleaseStringUTFChars(env, jsig, sig);
+  (*env)->ReleaseStringUTFChars(env, jsym, sym);
+}

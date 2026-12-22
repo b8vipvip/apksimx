@@ -1,0 +1,76 @@
+# Flight recorder, replay, the trace viewer and coverage
+
+Agent reference notes, moved out of AGENTS.md so they are read only when needed. A section another doc or a
+code comment cites as `AGENTS.md "Name"` is in one of these files: AGENTS.md's index says which.
+
+## Code notes
+- `FlightRecorder`, `rec/` (`Rec`, `Ring`, `Db`): the flight recorder (`--rec CHANNELS`, `rec` command,
+  docs/flight-recorder.md). Rings of the last N seconds (input at `Host.dispatch`, device commands at
+  `runCommand`, logcat, net through the network tap (`Net.capture`: passive, see "Network"), SQLite through
+  translator hooks to `rec.Db`, screen frames from the raster thread), checkpoints (stack intents + saved state, a
+  clone of the data folder), and `rec save` to a `.apkrec` zip; a crash saves one by itself (`Crashes.terminate`).
+  A checkpoint cycles the visible activities through onStop/onStart as a quick Home and back would: the one way
+  recording shows in the app, so one nobody asked for by name is taken only with the app at rest
+  (`FlightRecorder.atRest`: no input for 1.5 s, fewer than 5 frames drawn, or video/camera/WebRTC pictures published, in them, no request under way as far as
+  the tap knows: `Net.busy`), however long that takes (`rec` says what a due one waits for; only the first has a
+  limit, 15 s, since without one nothing can be replayed), or just before the first input after the interval
+  (`beforeInput`, from `FlightRecorder.input`); a second after an input, as before, it landed in the middle of
+  what the input started (issue 320: a dropped screen load, a player stuck after its first picture). It ends in
+  `Host.arrange`, as every stack change does. `rec-check.py` checks when they come.
+  `scripts/replay-adb.py BUNDLE -s SERIAL --yes` plays a bundle on a device over adb (the checkpoint's data, /sdcard
+  and Settings put back, its display set, `input.jsonl` at its recorded offsets; the network is live; issue 192).
+  It replaces the app's data, /sdcard files and Settings values there, so it stops without `--yes` and backs the
+  app's data up first (`--backup-dir`, `--no-backup`); `--dry-run` prints the plan and touches nothing. Only run
+  against apksim's own adb device so far, not a phone or emulator. Serve and beam give the instance `--rec-crash-id RID` (and serve `--rec-crash-dir`): a crash's bundle is then written as `RID.apkrec` in the session's recordings folder (a beam instance: its out folder's `rec/`, `BeamSandbox.recDir`), `Session.claimCrashBundle` makes it one of the session's recordings once the instance has gone, and the tab's end message carries `"rec":"RID"` (issue 516; `serve-check.py --crash-app ID --crash-rec`, by hand: not in CI; the beam side not run).
+- `ReplayPlan`, `Replay`: `apksim replay BUNDLE` (docs/replay.md): the checkpoint's slot, device and stack, `input.jsonl` fed to
+  the Host loop at its offsets, the HAR answering, frames compared; exit 0/3 (diverged)/10; `scripts/replay-check.py`. `report.json`'s `requests`
+  (`Net.replayReport`, `Recording.report`) says what happened to each request: every HAR entry with how often it was
+  asked for and how it matched (`exact`, `redacted-input`, `loose-query: NAMES`, `connect-failed`), the unmatched ones
+  in order with the closest entry and what differs, and stderr's last line counts them ("N of M recorded requests
+  asked again, K unmatched"). A session with a typed sign-in replays as recorded (docs/replay.md "A session with a
+  sign-in"): the recorder keeps left-out characters in memory (`FlightRecorder.LeftOut`) and a save writes the
+  requests that carried them with as many `x` (`Recording.scrub`, `_apksimRedactedInput`; any request with that method
+  and URL also matches such an entry whatever its body). The left-out runs are never dropped for age (a request that
+  carried one can be newer than the window), only past 64; a key with Ctrl or Meta ends a run and adds nothing; `Secrets` (`apksim rec secrets`, docs/replay.md "Passwords in a recording"): a run in a password field has a name
+  (`"secret": "s1"` on its events, `secretDelete` on a Delete within it); a save seals the values (X25519, HKDF, AES-GCM, JDK providers by name) to
+  `~/.apksim-secrets/public.key` (the launcher's `-Dapksim.rec.seal`; not with `--no-autofill`) in `STATE/secrets/ID.sealed`; `ReplayPlan.passwords` opens them outside the sandbox
+  (Keychain through `security`, the key on its stdin, or `APKSIM_SECRETS_KEY_FILE`) and prints them as its first line, which the launcher puts on descriptor 9 (`--replay-secrets 9`, a pipe,
+  cold launch; not a here-string, which bash 3.2 writes to the temp folder); `Replay` types the run's final text over its events, only into a password field, and `NetEngine.blanked` makes the request that is matched, logged and reported. `scripts/check-secrets.sh` (CI), `scripts/replay-check.py --secrets` (by hand); an unmatched request that differs only in query values names `--network-ignore-query NAME`, and
+  `apksim replay --loose` (`--network-loose`) answers it from the closest such entry, marked in the report.
+  `scripts/bisect-rec.py BUNDLE BUILD...`: the first build whose replay diverges, an HTML report (`bisect-rec-check.py`).
+  `apksim replay --journey` writes journey.json (taps resolved to nodes: `Journey`), run by `scripts/journey.py` (JUnit XML; `journey-start-check.py`: its start and steps' timing, against a stand-in apksim; `check-journey.sh`: `JourneyCheck`, which texts it may expect and how taps and presses become steps, on a stand-in screen).
+  Handwritten `expect` entries may match `desc` via `nodes` or a visible `view` class via `ui tree`.
+  `home-resume` checks `stack` before and after Home and requires the original class resumed and `stats`
+  frames advancing. `compatibility-check.py` covers hidden views, offscreen descriptions, changed activities
+  and a stalled frame counter. The recorder still generates text assertions only.
+- `apksim replay --until-ms N` takes a prefix of the journal through `checkpoint.wall + N`, inclusive,
+  the trace viewer's clock (`w`). Input runs at its original uptime offsets (`t`). Between events,
+  `ReplayPlan` interpolates uptime between the closest samples, using the checkpoint and save as
+  endpoints. For old bundles without a save uptime it adds the elapsed wall time after the last event.
+  It checks the range and journal timestamps before unpacking. `Replay` compares once at the cutoff,
+  before sending `CANCEL` at the last touch position. The usual quiet wait would let timers run past
+  the chosen moment. The option belongs to the replay subcommand, outside the launcher's option table.
+- `serve/TraceView`, `resources/dev/apksim/serve/trace-viewer.html`: `apksim rec view [FILE]`, the static trace viewer for
+  `.apkrec` and zipped failure bundles (docs/trace-viewer.md; `scripts/trace-viewer-check.py`, `--update-csp` after editing its script).
+- `ReplayPlan.hosted` shares the CLI's clock, device and cutoff calculation. It takes the catalog APK
+  only after matching the package and SHA-256. It checks the checkpoint's launch device with the same
+  predicate as journal commands before unpacking state. `deviceSpec` uses the actual size when it differs
+  from the preset name. Extraction is limited by entry name and size. Hosted replay skips the password store, autofill,
+  AVI and pixel comparisons. `liveAtCutoff` switches the network after collecting the replay report.
+- `--record-profile FILE` (`dex/MethodCounts`, `ProfileRecorder`, docs/baseline-profile.md): a Baseline Profile of
+  what ran. `ClassTranslator.addCount` starts each method that has code with an increment of
+  `MethodCounts.counts[DexFile.countBase + method index]`, one array for all DEX files in lookup order: no field,
+  table or call per class, so classes keep their members, and the names written come from the DEX file by that index.
+  The start's end is a copy of the array (`mark`, at the first frame and at `Activity.reportFullyDrawn`, or
+  at `profile startup`, after which reportFullyDrawn changes nothing). The slots
+  hold for one set of DEX files, hence the class cache's key part (`cacheKey`, a hash of the DEX keys) and no reuse by
+  content. `AppClasses.translate` notes each class the app asks for; load-ahead and the per-APK AOT cache are off
+  while recording, or classes nobody asked for would count. Files are written on every way out (`Standby.halt`,
+  `haltNow`, `relaunch`, a shutdown hook for `System.exit`); after the app's own restart the next process merges what
+  is there. The last save gives the exit status (`exiting`: 1 for 0 if it failed); whether the files can be written is
+  tried by the launcher, before anything starts, and again in `launch`, inside the sandbox. A launch that never got to
+  the app writes nothing, so the files of the one before stay. Launches cold (the launcher's warm list does not have it; the
+  sandbox opens the two files and FILE.apksim-tmp). Test APKs get no counters (`countBase` -1), and `--instrument` is refused.
+  `scripts/baseline-profile-check.py` (CI).
+- `--coverage DIR` (`dex/Coverage`, `CoverageDump`, `scripts/coverage.py`): hits per method and line of `--instrument` runs, JaCoCo XML, LCOV and HTML. `coverage-diff.py` compares the merged report with a PR (scripts-docs-ci.md, docs/coverage.md).
+- Perfetto tracing (`trace/PerfettoTracer`, `trace/PerfettoWriter`, `trace/ShadowSimTrace`, `trace/ShadowSimPerfettoTrace`, `NativeTrace`, `native/atrace.c`, `scripts/perfetto-check.py`): emits standard `.perfetto-trace` protobufs (`TracePacket` with `TrackDescriptor`, `TrackEvent` slices/instants/counters/flows/annotations, `PerfSample` + `InternedData` callstacks) viewable in `ui.perfetto.dev` and `trace_processor`. Captures `android.os.Trace`, API 37 `com.android.internal.dev.perfetto.sdk.PerfettoTrace` / `PerfettoTrackEventExtra`, native `ATrace_*`, `Host`/`HwRenderer` frame/vsync spans, and optional runnable-thread stack samples (`apksim-trace-sampler`, separate cap and stack interning so samples never starve slices). Triggered via `--trace FILE [--trace-samples]` (flushed in `Standby.halt`/`haltNow`/`relaunch` across quit, crash, watchdog, and `System.exit`; refused with `--instrument`), control `trace [status | start [FILE] [--samples [MS]] | stop [FILE]]` (host-owned in `Watchdog`), or `adb shell perfetto` / `atrace`. Fast-off via a single volatile boolean (`PerfettoTracer.enabled`) and native atomic (`atrace_on`) when inactive; test runs (`--instrument`) keep Robolectric's `ShadowTrace`.

@@ -1,0 +1,68 @@
+{
+  "hosting": [
+    {
+      "site": "apksim-docs",
+      "public": "out",
+      "ignore": ["**/.*"],
+      "redirects": [
+        { "source": "/", "destination": "/latest/", "type": 301 }
+      ],
+      "headers": [
+        {
+          "source": "**/*.@(html|css|json|xml|txt)",
+          "headers": [{ "key": "Cache-Control", "value": "public, max-age=300" }]
+        },
+        {
+          "source": "/contribute/**/*.mjs",
+          "headers": [
+            { "key": "Content-Type", "value": "text/javascript; charset=utf-8" },
+            { "key": "Cache-Control", "value": "no-cache" }
+          ]
+        },
+        {
+          "source": "**/*.@(svg|png|webp|jpg|jpeg|gif)",
+          "headers": [{ "key": "Cache-Control", "value": "public, max-age=2592000" }]
+        },
+        {
+          "source": "**/assets/**",
+          "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+        },
+        {
+          "source": "**/site-assets/site.css",
+          "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+        },
+        {
+          "source": "**/site-assets/fonts/*.woff2",
+          "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }]
+        },
+        {
+          "source": "**/site-assets/playground/*.@(html|js|css)",
+          "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+        },
+        {
+          "source": "**/site-assets/playground/apksim-play.py",
+          "headers": [
+            { "key": "Content-Disposition", "value": "attachment; filename=\"apksim-play.py\"" },
+            { "key": "Cache-Control", "value": "no-cache" }
+          ]
+        },
+        {
+          "source": "**/site-assets/**/*.html",
+          "headers": [{ "key": "X-Robots-Tag", "value": "noindex" }]
+        }
+      ]
+    },
+    {
+      "site": "apksim",
+      "public": "old-host",
+      "ignore": ["**/.*"],
+      "redirects": [
+        { "source": "/", "destination": "https://apksim.dev/latest/", "type": 301 },
+        { "regex": "^/(?P<path>(?:latest|dev|[0-9]+\\.[0-9]+\\.[0-9]+)(?:/.*)?)$", "destination": "https://apksim.dev/:path", "type": 301 },
+        { "source": "/sitemap.xml", "destination": "https://apksim.dev/sitemap.xml", "type": 301 },
+        { "source": "/robots.txt", "destination": "https://apksim.dev/robots.txt", "type": 301 },
+        { "source": "/versions.json", "destination": "https://apksim.dev/versions.json", "type": 301 }
+      ]
+    }
+  ]
+}

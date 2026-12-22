@@ -1,0 +1,98 @@
+# Copy to .github/workflows/ in the app repo. Match the JDK, variant and APK paths to its build.
+# Use a release containing this file. Start with reference, then verify-auto or verify-4.
+# Once verified, workers-auto or workers-4 runs the chosen schedule just once.
+name: Device tests on apksim
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: apksim version (X.Y.Z)
+        required: true
+        type: string
+      schedule:
+        description: Run the reference, verify a candidate, or use a verified schedule
+        type: choice
+        options: [reference, verify-auto, verify-4, workers-auto, workers-4]
+        default: reference
+      benchmark:
+        description: Also compare worker counts after the test run (three rounds)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      APKSIM_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Build once
+        run: |
+          [[ "$APKSIM_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+          mkdir apks
+          cp app/build/outputs/apk/debug/app-debug.apk apks/app.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk apks/test.apk
+      - uses: actions/cache@v4
+        if: startsWith(inputs.schedule, 'workers-')
+        with:
+          path: apks/timings
+          key: apksim-app-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            apksim-app-${{ runner.os }}-${{ runner.arch }}-${{ inputs.version }}-
+      - name: Run the suite
+        working-directory: apks
+        shell: bash
+        env:
+          SCHEDULE: ${{ inputs.schedule }}
+        run: |
+          image="ghcr.io/aglose/apksim:$APKSIM_VERSION"
+          container=(docker run --rm --init -v "$PWD:/work")
+          "${container[@]}" --entrypoint throughput.py "$image" --machine || {
+            echo 'Use an apksim release containing this recipe and throughput.py.' >&2
+            exit 1
+          }
+          run_suite() {
+            local report="$1" timings="$2"
+            shift 2
+            "${container[@]}" -e "APKSIM_TIMINGS=$timings" --entrypoint instrument.py "$image" \
+              app.apk test.apk "$@" --xml "results/$report.xml" --bundles "results/bundles/$report"
+          }
+          case "$SCHEDULE" in
+            reference) run_suite junit off --shards 1 ;;
+            verify-auto|verify-4)
+              run_suite reference off --shards 1
+              for run in fresh repeat1 repeat2 junit; do
+                run_suite "$run" /work/timings --workers "${SCHEDULE#verify-}"
+              done
+              "${container[@]}" --entrypoint throughput.py "$image" --compare-xml \
+                results/{reference,fresh,repeat1,repeat2,junit}.xml
+              ;;
+            workers-auto|workers-4) run_suite junit /work/timings --workers "${SCHEDULE#workers-}" ;;
+            *) echo 'Choose a schedule.' >&2; exit 1 ;;
+          esac
+      - name: Compare schedules on the same APKs
+        if: inputs.benchmark
+        working-directory: apks
+        run: |
+          docker run --rm --init -v "$PWD:/work" \
+            --entrypoint throughput.py "ghcr.io/aglose/apksim:$APKSIM_VERSION" \
+            app.apk test.apk --arms 'one workers-4 workers-auto' --rounds 3 \
+            --json results/times.json --markdown results/times.md --logs results/rounds
+          cat results/times.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: device-test-results
+          path: apks/results/
+          retention-days: 7
+          if-no-files-found: warn
