@@ -2,7 +2,7 @@
 
 **APKSIM 增强兼容性研发项目**：以酷狗音乐 Android APK 为首个真实应用验收目标，逐步增强 Linux x86_64 环境下的 Android 应用运行兼容性。
 
-> 当前阶段：需求与架构基线建立中。此仓库目前不代表已经实现 ARM 原生库翻译、多进程 Android 运行时或完整 Android 系统。
+> 当前阶段：已纳入 APKSIM 上游运行时源码快照并建立静态分析、双架构测试和兼容性诊断工具；仍不代表已经实现 ARM 原生库翻译、真实 Android 多进程或完整 Android 系统。
 
 ## 项目目标
 
@@ -53,12 +53,12 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 
 | 阶段 | 目标 | 状态 |
 |---|---|---|
-| P0 | 仓库基线、上游审查、可复现测试夹具 | 进行中 |
-| P1 | Context / Framework / Java API 兼容 | 待开发 |
-| P2 | 组件注册、Provider 与多进程能力 | 待开发 |
-| P3 | Native ABI 路线验证（ARM64 / x86_64） | 待验证 |
-| P4 | MMKV / Tinker / WebView / 媒体专项 | 待开发 |
-| P5 | 酷狗端到端验收与稳定性 | 待开发 |
+| P0 | 仓库基线、上游审查、可复现测试夹具 | 部分完成；目标主机镜像 digest 与运行日志待采集 |
+| P1 | Context / Framework / Java API 兼容 | 部分验证；基础 Context 目录测试通过，酷狗现场 NPE 尚未复现 |
+| P2 | 组件注册、Provider 与多进程能力 | Manifest 静态清单完成；真实多进程仍不支持 |
+| P3 | Native ABI 路线验证（ARM64 / x86_64） | ELF 依赖/符号分析完成；ARM64 APK 在 x86_64 上执行尚未验证 |
+| P4 | MMKV / Tinker / WebView / 媒体专项 | 待进行真实 APK 专项验证 |
+| P5 | 酷狗端到端验收与稳定性 | 待进行 |
 
 ## 上游与许可证
 
@@ -66,4 +66,4 @@ APKSIMX 的研发基于对公开 APKSIM 项目的兼容性研究。上游项目�
 
 ## 当前状态
 
-当前提交建立需求、架构、测试和首个 APK 的兼容性基线；尚未提交 APKSIM 引擎代码，也尚未声称酷狗已经可运行。
+当前仓库已包含 APKSIM 上游源码快照（具体 commit 见 `vendor/upstream-apksim/UPSTREAM_COMMIT`）、运行时构建入口和静态兼容性工具。已通过的 QEMU / CI 测试只证明对应测试用例通过，不代表酷狗 APK 已可运行。当前尚未验证 ARM64 Native 库在 x86_64 宿主上的真实执行，也未实现完整 Android 多进程。
