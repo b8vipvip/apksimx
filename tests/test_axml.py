@@ -230,7 +230,7 @@ def test_resolves_manifest_process_resource_reference_from_resources_arsc():
     service = next(item for item in result["components"] if item["type"] == "service")
     assert service["process"] == "@0x7f010000"
     assert service["resolved_process"] == "com.example.app:remote"
-    assert result["processes"] == ["com.example.app:remote"]
+    assert result["processes"] == ["com.example.app", "com.example.app:remote"]
     assert result["unresolved_process_references"] == []
     assert result["process_resolution_complete"] is True
 
@@ -354,7 +354,7 @@ def test_application_process_is_included_without_components():
 def test_application_process_counts_toward_multiple_process_requirement():
     strings = [
         "manifest", "package", "com.example.app", "application", "process", ":main",
-        "service", "name", "com.example.SyncService",
+        "service", "name", "com.example.SyncService", "com.example.app:sync",
     ]
     data = binary_xml(strings, [
         ("manifest", [("package", "com.example.app")]),
