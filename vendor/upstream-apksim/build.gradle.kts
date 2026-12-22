@@ -12,6 +12,8 @@ dependencies {
     runtimeOnly("org.robolectric:android-all-instrumented:17-robolectric-16653203-i7")
     // Robolectric brings 1.0.19; 1.0.20 is the same files plus native/linux/aarch64 (the arm64 Linux image).
     runtimeOnly("org.robolectric:nativeruntime-dist-compat:1.0.20")
+    // Android optional org.apache.http.legacy API, used by older APKs (e.g. BasicNameValuePair).
+    runtimeOnly("org.apache.httpcomponents:httpcore:4.4.16")
 }
 tasks.register<Copy>("deps") {
     // Delete any stale *.jar / *.aar left from an earlier Robolectric or android-all version, while keeping
