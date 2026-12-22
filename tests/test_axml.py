@@ -214,7 +214,7 @@ def test_resolves_manifest_process_resource_reference_from_resources_arsc():
     resource_id = 0x7F010000
     strings = [
         "manifest", "package", "com.example.app",
-        "service", "name", "com.example.SyncService", "process",
+        "service", "name", "com.example.SyncService", "process", "@string/app_process",
     ]
     manifest = binary_xml(strings, [
         ("manifest", [("package", "com.example.app")]),
