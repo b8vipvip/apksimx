@@ -134,3 +134,16 @@ def test_reads_dynamic_symbols_from_gnu_hash_when_section_headers_are_absent():
     assert result["dynamic_symbols_inspected"] is True
     assert result["undefined_symbols"] == ["libfoo.so"]
     assert result["exported_symbols"] == []
+
+
+def test_reads_dynamic_symbols_from_sysv_hash_when_section_headers_are_absent():
+    data = bytearray(make_elf64_stripped_with_gnu_hash())
+    struct.pack_into("<qQ", data, 256 + 4 * 16, 4, 0x400300)
+    # SysV hash header: one bucket, two dynamic symbols (including STN_UNDEF).
+    struct.pack_into("<II", data, 1280, 1, 2)
+    struct.pack_into("<I", data, 1288, 1)
+    struct.pack_into("<II", data, 1292, 0, 0)
+    result = inspect_elf(bytes(data))
+    assert result["dynamic_symbol_table_present"] is True
+    assert result["dynamic_symbols_inspected"] is True
+    assert result["undefined_symbols"] == ["libfoo.so"]
