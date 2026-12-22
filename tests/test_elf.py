@@ -119,7 +119,7 @@ def make_elf64_stripped_with_gnu_hash():
     # .dynsym: null entry and one undefined import.
     struct.pack_into("<IBBHQQ", data, 768, 0, 0, 0, 0, 0, 0)
     struct.pack_into("<IBBHQQ", data, 792, 1, 0x12, 0, 0, 0, 0)
-    data[1024:1036] = b"\\x00libfoo.so\\x00"
+    data[1024:1036] = b"\x00libfoo.so\x00"
     # GNU hash: one bucket, first hashed symbol is index 1, one bloom word, one terminal chain entry.
     struct.pack_into("<IIII", data, 1280, 1, 1, 1, 5)
     struct.pack_into("<Q", data, 1296, 0)
