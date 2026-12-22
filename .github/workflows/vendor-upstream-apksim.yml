@@ -1,6 +1,11 @@
 name: Vendor upstream APKSIM
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/vendor-upstream-apksim.yml'
+      - 'scripts/vendor-upstream-apksim.sh'
   workflow_dispatch:
     inputs:
       upstream_ref:
