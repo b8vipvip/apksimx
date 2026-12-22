@@ -30,6 +30,14 @@ jobs:
           runtime: 'true'
           test-app: 'true'
 
+      - name: Verify Apache HttpCore in runtime classpath
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          jar="work/runtime/lib/httpcore-4.4.16.jar"
+          test -s "$jar"
+          jar tf "$jar" | grep -Fx "org/apache/http/message/BasicNameValuePair.class"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:
@@ -51,3 +59,4 @@ jobs:
           machine="$(docker run --rm --entrypoint /bin/uname apksimx:ci -m)"
           echo "Built image architecture: $machine"
           test "$machine" = "x86_64"
+          docker run --rm --entrypoint /bin/sh apksimx:ci -c 'test -s /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar && jar tf /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar | grep -Fx org/apache/http/message/BasicNameValuePair.class'
