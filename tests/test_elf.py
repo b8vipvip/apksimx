@@ -70,7 +70,7 @@ def make_elf64_with_dynamic_symbols():
     # Three entries: null, undefined imported function, defined exported function.
     struct.pack_into("<IBBHQQ", data, 320, 0, 0, 0, 0, 0, 0)
     struct.pack_into("<IBBHQQ", data, 344, 1, 0x12, 0, 0, 0, 0)
-    struct.pack_into("<IBBHQQ", data, 368, 22, 0x12, 0, 1, 0x1000, 16)
+    struct.pack_into("<IBBHQQ", data, 368, 21, 0x12, 0, 1, 0x1000, 16)
     # Section 1: .dynstr; section 2: .dynsym linked to section 1.
     struct.pack_into("<IIQQQQIIQQ", data, 576, 0, 3, 0, 0, 256, len(strings), 0, 0, 1, 0)
     struct.pack_into("<IIQQQQIIQQ", data, 640, 0, 11, 0, 0, 320, 72, 1, 0, 8, 24)
