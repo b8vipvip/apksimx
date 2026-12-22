@@ -33,10 +33,15 @@ def start_element(strings, name, attrs):
     struct.pack_into("<II", chunk, 8, 1, 0xFFFFFFFF)
     struct.pack_into("<II", chunk, 16, 0xFFFFFFFF, strings.index(name))
     struct.pack_into("<HHHHHH", chunk, 24, 20, 20, len(attrs), 0, 0, 0)
-    for i, (attr_name, value) in enumerate(attrs):
+    for i, item in enumerate(attrs):
+        attr_name, value = item[:2]
         pos = 36 + i * 20
-        struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), strings.index(value))
-        struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 3, strings.index(value))
+        if len(item) == 3 and item[2] == "reference":
+            struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), 0xFFFFFFFF)
+            struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 0x01, value)
+        else:
+            struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), strings.index(value))
+            struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 3, strings.index(value))
     return bytes(chunk)
 
 
@@ -98,3 +103,23 @@ def test_component_process_defaults_to_manifest_package():
     result = parse_binary_manifest(data)
     assert result["processes"] == ["com.example.app"]
     assert result["has_multiple_processes"] is False
+
+
+def test_reports_unresolved_resource_reference_in_component_process():
+    strings = [
+        "manifest", "package", "com.example.app",
+        "service", "name", "com.example.SyncService", "process",
+    ]
+    data = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("service", [
+            ("name", "com.example.SyncService"),
+            ("process", 0x7F123456, "reference"),
+        ]),
+    ])
+    result = parse_binary_manifest(data)
+    service = next(item for item in result["components"] if item["type"] == "service")
+    assert service["process"] == "@0x7f123456"
+    assert service["resolved_process"] is None
+    assert result["unresolved_process_references"] == ["@0x7f123456"]
+    assert result["process_resolution_complete"] is False
