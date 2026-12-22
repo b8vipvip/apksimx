@@ -12,9 +12,8 @@ fi
 mkdir -p "$DEST_DIR"
 rsync -a --delete \
   --exclude='.git/' \
-  --exclude='testapks/' \
   --exclude='*.apk' --exclude='*.apks' --exclude='*.xapk' --exclude='*.apkm' \
-  --exclude='*.class' --exclude='*.jar' --exclude='*.so' --exclude='*.dylib' \
+  --exclude='*.class' --exclude='*.so' --exclude='*.dylib' --exclude='*.dex' \
   --exclude='.gradle/' --exclude='build/' --exclude='node_modules/' \
   "$SOURCE_DIR/" "$DEST_DIR/"
 
