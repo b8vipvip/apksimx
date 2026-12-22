@@ -1,20 +1,62 @@
 package dev.apksim.composeapp
 
+import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** The app's content providers are created before its Application.onCreate, as on a device (AndroidX Startup relies on it). */
+/** Provider startup ordering and the basic ContentProvider contract used by AndroidX Startup-style libraries. */
 @RunWith(AndroidJUnit4::class)
 class ContentProviderStartupTest {
   @Test
   fun theAppsProvidersAreCreatedBeforeItsOnCreate() {
     assertTrue("StartupProvider.onCreate ran before ComposeApp.onCreate", ComposeApp.providerBeforeCreate)
+  }
+
+  @Test
+  fun providerAttachInfoOnCreateAuthorityCrudAndCallAreConsistent() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    val authority = "${ctx.packageName}.lifecycle"
+    val uri = Uri.parse("content://$authority/items")
+
+    val info = ctx.packageManager.resolveContentProvider(authority, 0)
+    assertNotNull("Provider authority must resolve from the package manager", info)
+    assertEquals("Provider manifest authority mismatch", authority, info!!.authority)
+    assertFalse("The test provider must remain private", info.exported)
+
+    val probe = ctx.contentResolver.call(uri, "probe", null, null)
+    assertNotNull("Provider.call must return lifecycle metadata", probe)
+    assertEquals(ctx.packageName, probe!!.getString("package"))
+    assertEquals(authority, probe.getString("authority"))
+    assertTrue("Provider onCreate must run before call", probe.getBoolean("created"))
+    assertTrue("Provider must report a valid process id", probe.getInt("pid") > 0)
+    assertEquals(authority, LifecycleContractProvider.attachedAuthority)
+    assertEquals(false, LifecycleContractProvider.attachedExported)
+    assertEquals(ctx.packageName, LifecycleContractProvider.initializedPackage)
+
+    val values = ContentValues().apply { put("value", "first") }
+    assertEquals(uri.buildUpon().appendPath("1").build(), ctx.contentResolver.insert(uri, values))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertNotNull(cursor)
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("first", cursor.getString(0))
+    }
+
+    val updated = ContentValues().apply { put("value", "second") }
+    assertEquals(1, ctx.contentResolver.update(uri, updated, null, null))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertNotNull(cursor)
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("second", cursor.getString(0))
+    }
+    assertEquals(1, ctx.contentResolver.delete(uri, null, null))
   }
 
   // A provider declared with android:process=":other" must never run its onCreate in the app's main process,
