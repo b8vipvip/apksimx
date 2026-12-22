@@ -62,3 +62,39 @@ def test_extracts_package_and_permissions():
 def test_rejects_plain_xml():
     with pytest.raises(AxmlError, match="binary XML"):
         parse_binary_manifest(b"<manifest/>")
+
+
+def test_extracts_component_processes_and_provider_authorities():
+    strings = [
+        "manifest", "package", "com.example.app",
+        "application", "process", ":main",
+        "activity", "name", "com.example.MainActivity",
+        "service", "com.example.SyncService", ":sync",
+        "provider", "com.example.DataProvider", "authorities", "com.example.app.data",
+    ]
+    data = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("application", [("process", ":main")]),
+        ("activity", [("name", "com.example.MainActivity")]),
+        ("service", [("name", "com.example.SyncService"), ("process", ":sync")]),
+        ("provider", [("name", "com.example.DataProvider"), ("authorities", "com.example.app.data")]),
+    ])
+    result = parse_binary_manifest(data)
+    assert result["application"]["resolved_process"] == "com.example.app:main"
+    assert result["processes"] == ["com.example.app:main", "com.example.app:sync"]
+    assert result["has_multiple_processes"] is True
+    assert result["component_count"] == 3
+    provider = next(item for item in result["components"] if item["type"] == "provider")
+    assert provider["authorities"] == "com.example.app.data"
+    assert provider["resolved_process"] == "com.example.app:main"
+
+
+def test_component_process_defaults_to_manifest_package():
+    strings = ["manifest", "package", "com.example.app", "service", "name", "com.example.SyncService"]
+    data = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("service", [("name", "com.example.SyncService")]),
+    ])
+    result = parse_binary_manifest(data)
+    assert result["processes"] == ["com.example.app"]
+    assert result["has_multiple_processes"] is False
