@@ -188,3 +188,44 @@ def test_reports_missing_symbol_version_table_explicitly():
     assert result["symbol_version_table_present"] is False
     assert result["symbol_versions_inspected"] is False
     assert result["symbol_versions"] == []
+
+
+def test_resolves_versioned_export_from_verdef():
+    data = bytearray(make_elf64_stripped_with_gnu_hash())
+    struct.pack_into("<Q", data, 120 + 32, 144)
+    struct.pack_into("<Q", data, 120 + 40, 144)
+    entries = [
+        (5, 0x400200), (10, 26), (6, 0x400100), (11, 24),
+        (0x6FFFFEF5, 0x400300), (0x6FFFFFF0, 0x400340),
+        (0x6FFFFFFC, 0x400360), (0x6FFFFFFD, 1), (0, 0),
+    ]
+    for index, entry in enumerate(entries):
+        struct.pack_into("<qQ", data, 256 + index * 16, *entry)
+    strings = b"\x00foo_export\x00LIBAPKSIM_1.0\x00"
+    data[1024:1024 + len(strings)] = strings
+    struct.pack_into("<IBBHQQ", data, 792, 1, 0x12, 0, 1, 0x1000, 16)
+    struct.pack_into("<HH", data, 1344, 0, 2)
+    # Elf_Verdef with one Verdaux entry.
+    struct.pack_into("<HHHHIII", data, 1376, 1, 0, 2, 1, 0, 20, 0)
+    struct.pack_into("<II", data, 1396, 12, 0)
+    result = inspect_elf(bytes(data))
+    assert result["symbol_versions"] == [{
+        "symbol_index": 1,
+        "symbol": "foo_export",
+        "version_index": 2,
+        "version": "LIBAPKSIM_1.0",
+        "library": "self",
+    }]
+
+
+def test_rejects_version_table_outside_loadable_segment():
+    data = bytearray(make_elf64_stripped_with_gnu_hash())
+    struct.pack_into("<Q", data, 120 + 32, 128)
+    entries = [
+        (5, 0x400200), (10, 12), (6, 0x400100), (11, 24),
+        (0x6FFFFEF5, 0x400300), (0x6FFFFFF0, 0x500000), (0, 0),
+    ]
+    for index, entry in enumerate(entries):
+        struct.pack_into("<qQ", data, 256 + index * 16, *entry)
+    with pytest.raises(ValueError, match="version table is outside loadable segments"):
+        inspect_elf(bytes(data))

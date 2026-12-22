@@ -116,10 +116,12 @@ def _inspect_dynamic_symbols_from_segments(
             break
         tags.setdefault(tag, value)
 
-    def vaddr_to_offset(address: int) -> int | None:
+    def vaddr_to_offset(address: int, size: int = 1) -> int | None:
         for p_type, p_offset, p_vaddr, p_filesz in segments:
-            if p_type == 1 and p_vaddr <= address < p_vaddr + p_filesz:
-                return p_offset + address - p_vaddr
+            if p_type == 1 and p_vaddr <= address and address + size <= p_vaddr + p_filesz:
+                offset = p_offset + address - p_vaddr
+                if offset <= len(data) and size <= len(data) - offset:
+                    return offset
         return None
 
     symtab_addr = tags.get(6)  # DT_SYMTAB
@@ -144,13 +146,16 @@ def _inspect_dynamic_symbols_from_segments(
     symbol_count = None
     hash_addr = tags.get(4)  # DT_HASH (SysV)
     if hash_addr is not None:
-        hash_offset = vaddr_to_offset(hash_addr)
-        if hash_offset is None or hash_offset + 8 > len(data):
-            raise ValueError("ELF SysV hash table exceeds file bounds")
-        _, symbol_count = struct.unpack(endian + "II", data[hash_offset:hash_offset + 8])
+        hash_offset = vaddr_to_offset(hash_addr, 8)
+        if hash_offset is None:
+            raise ValueError("ELF SysV hash table exceeds loadable segment bounds")
+        bucket_count, symbol_count = struct.unpack(endian + "II", data[hash_offset:hash_offset + 8])
+        hash_size = 8 + bucket_count * 4 + symbol_count * 4
+        if vaddr_to_offset(hash_addr, hash_size) is None:
+            raise ValueError("ELF SysV hash table exceeds loadable segment bounds")
     else:
         gnu_hash_addr = tags.get(0x6FFFFEF5)  # DT_GNU_HASH
-        gnu_hash_offset = vaddr_to_offset(gnu_hash_addr) if gnu_hash_addr is not None else None
+        gnu_hash_offset = vaddr_to_offset(gnu_hash_addr, 16) if gnu_hash_addr is not None else None
         if gnu_hash_offset is not None:
             if gnu_hash_offset + 16 > len(data):
                 raise ValueError("ELF GNU hash header exceeds file bounds")
@@ -160,8 +165,9 @@ def _inspect_dynamic_symbols_from_segments(
             word_size = 8 if is64 else 4
             buckets_offset = gnu_hash_offset + 16 + bloom_count * word_size
             chains_offset = buckets_offset + bucket_count * 4
-            if buckets_offset > len(data) or bucket_count > (len(data) - buckets_offset) // 4:
-                raise ValueError("ELF GNU hash buckets exceed file bounds")
+            gnu_hash_vaddr = gnu_hash_addr
+            if vaddr_to_offset(gnu_hash_vaddr, 16 + bloom_count * word_size + bucket_count * 4) is None:
+                raise ValueError("ELF GNU hash buckets exceed loadable segment bounds")
             highest = 0
             for index in range(bucket_count):
                 bucket = struct.unpack(endian + "I", data[buckets_offset + index * 4:buckets_offset + index * 4 + 4])[0]
@@ -171,8 +177,9 @@ def _inspect_dynamic_symbols_from_segments(
                 while True:
                     chain_index = symbol_index - symbol_offset
                     chain_pos = chains_offset + chain_index * 4
-                    if chain_pos + 4 > len(data):
-                        raise ValueError("ELF GNU hash chain exceeds file bounds")
+                    chain_vaddr = gnu_hash_vaddr + (chain_pos - gnu_hash_offset)
+                    if vaddr_to_offset(chain_vaddr, 4) != chain_pos:
+                        raise ValueError("ELF GNU hash chain exceeds loadable segment bounds")
                     chain = struct.unpack(endian + "I", data[chain_pos:chain_pos + 4])[0]
                     highest = max(highest, symbol_index)
                     if chain & 1:
@@ -192,10 +199,10 @@ def _inspect_dynamic_symbols_from_segments(
         }
     symfmt = endian + ("IBBHQQ" if is64 else "IIIBBH")
     minimum = struct.calcsize(symfmt)
-    if syment < minimum or symbol_count > (len(data) - sym_offset) // syment:
-        raise ValueError("ELF dynamic symbol table exceeds file bounds")
-    if str_offset > len(data) or strtab_size > len(data) - str_offset:
-        raise ValueError("ELF dynamic symbol string table exceeds file bounds")
+    if syment < minimum or vaddr_to_offset(symtab_addr, symbol_count * syment) != sym_offset:
+        raise ValueError("ELF dynamic symbol table exceeds loadable segment bounds")
+    if vaddr_to_offset(strtab_addr, strtab_size) != str_offset:
+        raise ValueError("ELF dynamic symbol string table exceeds loadable segment bounds")
     strings = data[str_offset:str_offset + strtab_size]
     undefined, exported = set(), set()
     for pos in range(sym_offset, sym_offset + symbol_count * syment, syment):
