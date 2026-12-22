@@ -1,0 +1,68 @@
+import json
+import struct
+import zipfile
+
+import pytest
+
+from apksimx.apk_inspector import ApkInspectionError, inspect_apk, inspect_elf_header, main
+
+
+def elf_header(machine: int, elf_class: int = 2) -> bytes:
+    data = bytearray(64)
+    data[:4] = b"\x7fELF"
+    data[4] = elf_class
+    data[5] = 1
+    struct.pack_into("<H", data, 18, machine)
+    return bytes(data)
+
+
+def make_apk(path, entries):
+    with zipfile.ZipFile(path, "w") as apk:
+        for name, payload in entries.items():
+            apk.writestr(name, payload)
+
+
+def test_elf_header_identifies_aarch64():
+    parsed = inspect_elf_header(elf_header(183))
+    assert parsed["abi"] == "arm64-v8a"
+    assert parsed["class"] == "ELF64"
+
+
+def test_elf_header_rejects_non_elf():
+    with pytest.raises(ValueError, match="not a valid ELF"):
+        inspect_elf_header(b"not elf")
+
+
+def test_arm64_only_apk_is_blocker_for_x86_64(tmp_path):
+    apk = tmp_path / "arm64.apk"
+    make_apk(apk, {
+        "classes.dex": b"dex\n035\0",
+        "lib/arm64-v8a/libmmkv.so": elf_header(183),
+    })
+    report = inspect_apk(str(apk))
+    assert report["apk"]["abis"] == ["arm64-v8a"]
+    assert report["apk"]["dex_count"] == 1
+    assert report["apk"]["mmkv_libraries"] == ["lib/arm64-v8a/libmmkv.so"]
+    assert report["findings"][0]["code"] == "native_abi_mismatch"
+
+
+def test_matching_x86_64_library_has_no_abi_blocker(tmp_path):
+    apk = tmp_path / "x64.apk"
+    make_apk(apk, {"lib/x86_64/libsample.so": elf_header(62)})
+    report = inspect_apk(str(apk))
+    assert not any(f["code"] == "native_abi_mismatch" for f in report["findings"])
+
+
+def test_corrupt_archive_has_actionable_error(tmp_path):
+    apk = tmp_path / "bad.apk"
+    apk.write_bytes(b"not a zip")
+    with pytest.raises(ApkInspectionError):
+        inspect_apk(str(apk))
+
+
+def test_cli_exit_code_for_blocker(tmp_path, capsys):
+    apk = tmp_path / "arm.apk"
+    make_apk(apk, {"lib/arm64-v8a/libfoo.so": elf_header(183)})
+    assert main([str(apk), "--fail-on-blocker"]) == 2
+    output = json.loads(capsys.readouterr().out)
+    assert output["host_abi"] == "x86_64"
