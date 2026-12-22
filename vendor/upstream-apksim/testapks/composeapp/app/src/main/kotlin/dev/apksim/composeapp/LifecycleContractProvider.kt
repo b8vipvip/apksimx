@@ -29,7 +29,8 @@ class LifecycleContractProvider : ContentProvider() {
     cacheDirAtCreate = appContext?.cacheDir?.absolutePath
     externalFilesDirAtCreate = appContext?.getExternalFilesDir(null)?.absolutePath
     storageDirsReadyAtCreate =
-      appContext?.filesDir?.isDirectory == true &&
+      appContext != null &&
+      appContext.filesDir.isDirectory &&
       appContext.cacheDir.isDirectory &&
       appContext.getExternalFilesDir(null)?.isDirectory == true
     return appContext != null
