@@ -1,0 +1,69 @@
+# APKSIMX
+
+**APKSIM 增强兼容性研发项目**：以酷狗音乐 Android APK 为首个真实应用验收目标，逐步增强 Linux x86_64 环境下的 Android 应用运行兼容性。
+
+> 当前阶段：需求与架构基线建立中。此仓库目前不代表已经实现 ARM 原生库翻译、多进程 Android 运行时或完整 Android 系统。
+
+## 项目目标
+
+APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容性增强。首要目标不是“让 APK 通过静态检查”，而是建立可重复的运行时验收能力：
+
+1. APK 静态兼容性分析与风险分级。
+2. Android Framework / Context / 存储 API 兼容性修复。
+3. Activity、Service、BroadcastReceiver、ContentProvider 组件生命周期与进程语义增强。
+4. 原生 ABI 能力检测与可行的兼容方案评估。
+5. MMKV、Tinker 等原生组件的独立验证。
+6. 自动化启动、登录前置、页面加载、搜索、播放和音频输出测试。
+
+## 首个验收样本：酷狗音乐
+
+用户提供的 APK 检测基线（2026-12-22）：
+
+- 包名：`com.kugou.android`
+- APK SHA-256：`aacc76d9161669ba84f76afa5d31b62855921dbfc1fab97c760fe2b870f90ae0`
+- ABI：仅 `arm64-v8a`
+- DEX：24
+- Native libraries：81
+- MMKV：`lib/arm64-v8a/libmmkv.so`（483,120 bytes）
+- minSdk：22；targetSdk：30
+- APKSIM 镜像：`ghcr.io/aglose/apksim:0.102.0`
+- 宿主：Linux x86_64
+
+该样本在现有环境中报告无 x86_64 库（likely blocker），并报告单进程、独立进程 Provider 不创建、WebView 空白、部分 Framework 默认实现等限制。详见 [兼容性基线](docs/compatibility/kugou-baseline.md)。
+
+## 重要技术原则
+
+- **不把静态兼容报告等同于运行成功。** 每个结论必须有可复现命令、日志和验收结果。
+- **先识别阻塞层，再改代码。** Java API 缺失、Android Framework 语义、进程模型和 ELF ABI 是不同层次的问题。
+- **不承诺 ARM64 二进制可直接在 x86_64 执行。** 必须通过实测确定原生库翻译、重编译、替代实现或真实 ARM64 主机路线。
+- **不伪造系统能力。** 对无法真实实现的 Camera、WebView、Binder、MediaCodec、Play Services 等能力明确标记 unsupported / partial。
+- **优先增量兼容。** 保留上游 APKSIM 的轻量架构；只有经过原型和基准证明后才引入更重的运行时组件。
+- **合法使用 APK。** 测试样本由使用者合法提供；不绕过账号、付费、DRM 或服务端访问控制。
+
+## 文档导航
+
+- [总体路线图](docs/ROADMAP.md)
+- [系统架构与技术决策](docs/ARCHITECTURE.md)
+- [酷狗兼容性基线](docs/compatibility/kugou-baseline.md)
+- [兼容性测试与验收标准](docs/TESTING.md)
+- [开发规范](CONTRIBUTING.md)
+- [技术决策记录](docs/decisions/README.md)
+
+## 研发阶段
+
+| 阶段 | 目标 | 状态 |
+|---|---|---|
+| P0 | 仓库基线、上游审查、可复现测试夹具 | 进行中 |
+| P1 | Context / Framework / Java API 兼容 | 待开发 |
+| P2 | 组件注册、Provider 与多进程能力 | 待开发 |
+| P3 | Native ABI 路线验证（ARM64 / x86_64） | 待验证 |
+| P4 | MMKV / Tinker / WebView / 媒体专项 | 待开发 |
+| P5 | 酷狗端到端验收与稳定性 | 待开发 |
+
+## 上游与许可证
+
+APKSIMX 的研发基于对公开 APKSIM 项目的兼容性研究。上游项目： https://github.com/aglose/apksim 。在引入、修改或分发上游代码前，必须逐文件核验许可证、NOTICE、第三方依赖及商标要求；保留 Apache-2.0 要求的版权和修改声明。APKSIMX 不代表上游官方项目，也不暗示获得上游背书。
+
+## 当前状态
+
+当前提交建立需求、架构、测试和首个 APK 的兼容性基线；尚未提交 APKSIM 引擎代码，也尚未声称酷狗已经可运行。
