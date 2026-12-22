@@ -42,6 +42,11 @@ jobs:
         run: |
           bash scripts/vendor-upstream-apksim.sh .upstream-apksim vendor/upstream-apksim
 
+      - name: Validate APKSIMX Python tooling
+        run: |
+          python -m pip install -e ".[test]"
+          python -m pytest
+
       - name: Create vendoring pull request
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
