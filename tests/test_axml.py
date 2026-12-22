@@ -289,3 +289,26 @@ def test_manifest_reports_provider_authorities_and_process_groups():
     }]
     assert result["has_multiple_processes"] is True
     assert result["isolated_process_components"] == []
+
+
+def test_runtime_compatibility_flags_provider_in_secondary_process_as_unsupported():
+    strings = [
+        "manifest", "package", "com.example.app", "provider", "name",
+        "com.example.RemoteProvider", "authorities", "com.example.remote",
+        "process", ":remote",
+    ]
+    manifest = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("provider", [
+            ("name", "com.example.RemoteProvider"),
+            ("authorities", "com.example.remote"),
+            ("process", ":remote"),
+        ]),
+    ])
+    result = parse_binary_manifest(manifest)
+    compatibility = result["runtime_compatibility"]
+    assert compatibility["process_model"] == "single_process_per_app"
+    assert compatibility["declared_processes"] == ["com.example.app", "com.example.app:remote"]
+    assert compatibility["declared_process_count"] == 2
+    assert compatibility["requires_multiple_processes"] is True
+    assert compatibility["multi_process_status"] == "unsupported"

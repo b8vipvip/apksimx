@@ -329,6 +329,15 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         }
         for item in components if item["type"] == "provider"
     ]
+    main_process = resolved_app_process or package_name
+    runtime_processes = set(process_names)
+    if main_process:
+        runtime_processes.add(str(main_process))
+    requires_multiple_processes = len(runtime_processes) > 1
+    isolated_components = [
+        {"type": item["type"], "name": item.get("name"), "process": item.get("resolved_process")}
+        for item in components if item.get("isolatedProcess") is True
+    ]
     process_groups: dict[str, list[dict[str, Any]]] = {}
     for item in components:
         process = item.get("resolved_process")
@@ -360,10 +369,16 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         "provider_count": len(providers),
         "processes": sorted(process_names),
         "process_groups": process_groups,
-        "isolated_process_components": [
-            {"type": item["type"], "name": item.get("name"), "process": item.get("resolved_process")}
-            for item in components if item.get("isolatedProcess") is True
-        ],
+        "isolated_process_components": isolated_components,
+        "runtime_compatibility": {
+            "process_model": "single_process_per_app",
+            "declared_processes": sorted(runtime_processes),
+            "declared_process_count": len(runtime_processes),
+            "requires_multiple_processes": requires_multiple_processes,
+            "multi_process_status": "unsupported" if requires_multiple_processes else "single_process_sufficient",
+            "isolated_process_components": isolated_components,
+            "isolated_process_status": "unsupported" if isolated_components else "not_declared",
+        },
         "has_multiple_processes": len(process_names) > 1,
         "unresolved_process_references": sorted(unresolved_process_refs),
         "process_resolution_complete": not unresolved_process_refs,
