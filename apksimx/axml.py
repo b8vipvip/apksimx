@@ -312,6 +312,32 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         component["resolved_process"] = resolved
         components.append(component)
 
+    providers = [
+        {
+            "name": item.get("name"),
+            "authorities": item.get("authorities"),
+            "process": item.get("resolved_process"),
+            "declared_process": item.get("process"),
+            "exported": item.get("exported"),
+            "permission": item.get("permission"),
+            "readPermission": item.get("readPermission"),
+            "writePermission": item.get("writePermission"),
+            "grantUriPermissions": item.get("grantUriPermissions"),
+            "multiprocess": item.get("multiprocess"),
+            "initOrder": item.get("initOrder"),
+            "isolatedProcess": item.get("isolatedProcess"),
+        }
+        for item in components if item["type"] == "provider"
+    ]
+    process_groups: dict[str, list[dict[str, Any]]] = {}
+    for item in components:
+        process = item.get("resolved_process")
+        if process:
+            process_groups.setdefault(process, []).append({
+                "type": item["type"],
+                "name": item.get("name"),
+            })
+
     return {
         "package": package_name,
         "version_code": manifest_attrs.get("versionCode"),
@@ -330,7 +356,14 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         },
         "components": components,
         "component_count": len(components),
+        "providers": providers,
+        "provider_count": len(providers),
         "processes": sorted(process_names),
+        "process_groups": process_groups,
+        "isolated_process_components": [
+            {"type": item["type"], "name": item.get("name"), "process": item.get("resolved_process")}
+            for item in components if item.get("isolatedProcess") is True
+        ],
         "has_multiple_processes": len(process_names) > 1,
         "unresolved_process_references": sorted(unresolved_process_refs),
         "process_resolution_complete": not unresolved_process_refs,
