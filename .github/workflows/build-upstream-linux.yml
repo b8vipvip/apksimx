@@ -20,15 +20,12 @@ jobs:
   linux-amd64:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    defaults:
-      run:
-        working-directory: vendor/upstream-apksim
     steps:
       - name: Checkout APKSIMX
         uses: actions/checkout@v4
 
       - name: Build upstream runtime and test APKs on Linux
-        uses: ./vendor/upstream-apksim/.github/actions/linux-build
+        uses: ./.github/actions/build-vendored-apksim
         with:
           runtime: 'true'
           test-app: 'true'
@@ -40,6 +37,7 @@ jobs:
           buildkitd-flags: --allow-insecure-entitlement network.host
 
       - name: Build APKSIM Linux x86_64 image
+        working-directory: vendor/upstream-apksim
         env:
           CI: 'true'
         run: |
