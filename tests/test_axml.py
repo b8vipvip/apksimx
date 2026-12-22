@@ -246,7 +246,8 @@ def test_default_resource_configuration_wins_over_variant():
 def test_manifest_reports_provider_authorities_and_process_groups():
     strings = [
         "manifest", "package", "com.example.app",
-        "application", "provider", "name", "com.example.InitProvider",
+        "application", "activity", "name", "com.example.MainActivity",
+        "provider", "com.example.InitProvider",
         "authorities", "com.example.app.init", "process", ":remote",
         "exported", "permission", "com.example.READ",
         "isolatedProcess",
@@ -254,6 +255,7 @@ def test_manifest_reports_provider_authorities_and_process_groups():
     manifest = binary_xml(strings, [
         ("manifest", [("package", "com.example.app")]),
         ("application", []),
+        ("activity", [("name", "com.example.MainActivity")]),
         ("provider", [
             ("name", "com.example.InitProvider"),
             ("authorities", "com.example.app.init"),
@@ -281,6 +283,9 @@ def test_manifest_reports_provider_authorities_and_process_groups():
     }]
     assert result["process_groups"]["com.example.app:remote"] == [{
         "type": "provider", "name": "com.example.InitProvider",
+    }]
+    assert result["process_groups"]["com.example.app"] == [{
+        "type": "activity", "name": "com.example.MainActivity",
     }]
     assert result["has_multiple_processes"] is True
     assert result["isolated_process_components"] == []
