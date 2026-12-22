@@ -1,0 +1,64 @@
+import struct
+
+import pytest
+
+from apksimx.axml import AxmlError, parse_binary_manifest
+
+
+def string_pool(values):
+    encoded = bytearray()
+    offsets = []
+    for value in values:
+        raw = value.encode("utf-8")
+        offsets.append(len(encoded))
+        encoded.extend(bytes((len(value), len(raw))))
+        encoded.extend(raw)
+        encoded.append(0)
+    strings_start = 28 + 4 * len(values)
+    size = strings_start + len(encoded)
+    chunk = bytearray(size)
+    struct.pack_into("<HHI", chunk, 0, 1, 28, size)
+    struct.pack_into("<IIIII", chunk, 8, len(values), 0, 0x100, strings_start, 0)
+    for i, offset in enumerate(offsets):
+        struct.pack_into("<I", chunk, 28 + i * 4, offset)
+    chunk[strings_start:] = encoded
+    return bytes(chunk)
+
+
+def start_element(strings, name, attrs):
+    # attrs: list of (attribute-name, string-value)
+    size = 36 + 20 * len(attrs)
+    chunk = bytearray(size)
+    struct.pack_into("<HHI", chunk, 0, 0x0102, 16, size)
+    struct.pack_into("<II", chunk, 8, 1, 0xFFFFFFFF)
+    struct.pack_into("<II", chunk, 16, 0xFFFFFFFF, strings.index(name))
+    struct.pack_into("<HHHHHH", chunk, 24, 20, 20, len(attrs), 0, 0, 0)
+    for i, (attr_name, value) in enumerate(attrs):
+        pos = 36 + i * 20
+        struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), strings.index(value))
+        struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 3, strings.index(value))
+    return bytes(chunk)
+
+
+def binary_xml(strings, elements):
+    pool = string_pool(strings)
+    chunks = [pool] + [start_element(strings, name, attrs) for name, attrs in elements]
+    body = b"".join(chunks)
+    return struct.pack("<HHI", 3, 8, 8 + len(body)) + body
+
+
+def test_extracts_package_and_permissions():
+    strings = ["manifest", "package", "com.example.app", "uses-permission", "name", "android.permission.INTERNET"]
+    data = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("uses-permission", [("name", "android.permission.INTERNET")]),
+    ])
+    result = parse_binary_manifest(data)
+    assert result["package"] == "com.example.app"
+    assert result["permissions"] == ["android.permission.INTERNET"]
+    assert result["element_count"] == 2
+
+
+def test_rejects_plain_xml():
+    with pytest.raises(AxmlError, match="binary XML"):
+        parse_binary_manifest(b"<manifest/>")
