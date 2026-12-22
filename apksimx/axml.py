@@ -108,6 +108,7 @@ def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
 
     global_strings: list[str] = []
     result: dict[int, str] = {}
+    default_resources: set[int] = set()
     offset = table_header
     packages_seen = 0
     while offset + 8 <= table_size:
@@ -140,6 +141,12 @@ def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
                         raise AxmlError("truncated resource type chunk")
                     type_id = chunk[child + 8]
                     flags = chunk[child + 9]
+                    config_is_default = True
+                    if child_header > 20:
+                        config_size = _u32(chunk, child + 20)
+                        if config_size < 4 or 20 + config_size > child_header:
+                            raise AxmlError("invalid resource type configuration")
+                        config_is_default = not any(chunk[child + 24:child + 20 + config_size])
                     entry_count = _u32(chunk, child + 12)
                     entries_start = _u32(chunk, child + 16)
                     if flags & 0x03:
@@ -171,7 +178,10 @@ def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
                         if value_size < 8 or value_type != 0x03 or value_data >= len(global_strings):
                             continue
                         resource_id = (package_id << 24) | (full_type_id << 16) | entry_index
-                        result[resource_id] = global_strings[value_data]
+                        if resource_id not in result or config_is_default or resource_id not in default_resources:
+                            result[resource_id] = global_strings[value_data]
+                            if config_is_default:
+                                default_resources.add(resource_id)
                 child += child_size
             packages_seen += 1
         offset += chunk_size
@@ -226,8 +236,11 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
                 if attr_name_index >= len(strings):
                     raise AxmlError("attribute name index outside string pool")
                 attr_name = strings[attr_name_index]
-                if raw_index != NO_INDEX and raw_index < len(strings):
-                    value: Any = strings[raw_index]
+                if value_type in (0x01, 0x02):
+                    # Keep the typed resource ID for resources.arsc lookup; raw text may only be "@string/name".
+                    value: Any = _typed_value(value_type, value_data, strings)
+                elif raw_index != NO_INDEX and raw_index < len(strings):
+                    value = strings[raw_index]
                 else:
                     value = _typed_value(value_type, value_data, strings)
                 attrs[attr_name] = value
