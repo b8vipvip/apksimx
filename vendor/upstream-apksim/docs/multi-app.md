@@ -175,6 +175,19 @@ starts the test app with it and reads what its Application.onCreate saw.
 Not done yet: `getCallingPackage()` in the other app, task flags
 (`NEW_TASK`, `CLEAR_TOP`) across apps, and a for-result activity the other app hands on with `FORWARD_RESULT`.
 
+### Same-APK process identity (prototype boundary)
+
+The runtime has a process identity hook for a future child-JVM launcher: a JVM started with
+`-Dapksim.processName=PACKAGE:remote` reports that explicit process name through
+`Process.myProcessName()` and the runtime's process-start bookkeeping. A short name such as
+`:remote` is expanded against the APK package name. Without the override, the Manifest's
+application process remains authoritative.
+
+This is only the identity hand-off primitive. It does not launch the child JVM, publish its
+components, create a distinct Android UID, share app storage safely, or route same-APK Binder
+calls. Those remain unsupported until the process manager and IPC broker are implemented and
+tested. The instrumentation contract test checks name resolution, not real process isolation.
+
 ### Services across apps
 
 `bindService` with an intent for another app's exported service (explicit, or by its filters with the package set, as
