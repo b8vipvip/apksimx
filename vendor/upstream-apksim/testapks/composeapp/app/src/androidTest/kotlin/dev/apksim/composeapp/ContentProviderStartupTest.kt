@@ -84,7 +84,16 @@ class ContentProviderStartupTest {
   @Test
   fun otherProcessProviderIsNotCreatedInMainProcessOnFirstUse() {
     val ctx = ApplicationProvider.getApplicationContext<Context>()
-    val uri = Uri.parse("content://${ctx.packageName}.otherprocess")
+    val authority = "${ctx.packageName}.otherprocess"
+    val uri = Uri.parse("content://$authority")
+    val info = ctx.packageManager.resolveContentProvider(authority, 0)
+    assertNotNull("the secondary-process provider declaration must remain discoverable", info)
+    assertEquals("${ctx.packageName}:other", info!!.processName)
+    assertEquals(
+      "the current runtime must report its actual main process, not pretend the provider has a separate PID",
+      ctx.packageName,
+      android.os.Process.myProcessName(),
+    )
     assertFalse("OtherProcessProvider.onCreate must not run at startup", OtherProcessProvider.created)
     try {
       ctx.contentResolver.call(uri, "ping", null, null)
