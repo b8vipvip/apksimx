@@ -7,7 +7,7 @@ from typing import Any
 MACHINES = {3: "x86", 40: "armeabi-v7a", 62: "x86_64", 183: "arm64-v8a"}
 
 
-def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool) -> dict[str, Any]:
+def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool, segments: list[tuple[int, int, int, int]]) -> dict[str, Any]:
     """Read .dynsym through section headers when present.
 
     Stripped ELF files may omit section headers; in that case the caller gets
@@ -26,12 +26,7 @@ def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool) -> dict[str, 
         shfmt, symfmt = endian + "IIIIIIIIII", endian + "IIIBBH"
     shsize = struct.calcsize(shfmt)
     if shnum == 0 or shoff == 0:
-        return {
-            "dynamic_symbol_table_present": False,
-            "dynamic_symbols_inspected": False,
-            "undefined_symbols": [],
-            "exported_symbols": [],
-        }
+        return _inspect_dynamic_symbols_from_segments(data, endian, is64, segments)
     if shentsize < shsize:
         raise ValueError("invalid ELF section header size")
     if shoff > len(data) or shnum > (len(data) - shoff) // shentsize:
@@ -49,12 +44,7 @@ def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool) -> dict[str, 
 
     dynsym = next((item for item in sections if item[0] == 11), None)
     if dynsym is None:
-        return {
-            "dynamic_symbol_table_present": False,
-            "dynamic_symbols_inspected": True,
-            "undefined_symbols": [],
-            "exported_symbols": [],
-        }
+        return _inspect_dynamic_symbols_from_segments(data, endian, is64, segments)
 
     _, sym_offset, sym_size, str_index, sym_entry_size = dynsym
     if str_index >= len(sections):
@@ -92,6 +82,132 @@ def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool) -> dict[str, 
         else:
             exported.add(name)
 
+    return {
+        "dynamic_symbol_table_present": True,
+        "dynamic_symbols_inspected": True,
+        "undefined_symbols": sorted(undefined),
+        "exported_symbols": sorted(exported),
+    }
+
+
+def _inspect_dynamic_symbols_from_segments(
+    data: bytes, endian: str, is64: bool, segments: list[tuple[int, int, int, int]]
+) -> dict[str, Any]:
+    """Recover .dynsym from PT_DYNAMIC and DT_GNU_HASH/DT_HASH when section headers are absent."""
+    dyn = next((item for item in segments if item[0] == 2), None)
+    if dyn is None:
+        return {
+            "dynamic_symbol_table_present": False,
+            "dynamic_symbols_inspected": False,
+            "undefined_symbols": [],
+            "exported_symbols": [],
+        }
+    _, dyn_offset, _, dyn_size = dyn
+    dynfmt = endian + ("qQ" if is64 else "iI")
+    dyn_entry_size = struct.calcsize(dynfmt)
+    if dyn_offset > len(data) or dyn_size > len(data) - dyn_offset or dyn_size % dyn_entry_size:
+        raise ValueError("ELF dynamic segment exceeds file bounds")
+    tags: dict[int, int] = {}
+    for pos in range(dyn_offset, dyn_offset + dyn_size, dyn_entry_size):
+        tag, value = struct.unpack(dynfmt, data[pos:pos + dyn_entry_size])
+        if tag == 0:
+            break
+        tags.setdefault(tag, value)
+
+    def vaddr_to_offset(address: int) -> int | None:
+        for p_type, p_offset, p_vaddr, p_filesz in segments:
+            if p_type == 1 and p_vaddr <= address < p_vaddr + p_filesz:
+                return p_offset + address - p_vaddr
+        return None
+
+    symtab_addr = tags.get(6)  # DT_SYMTAB
+    strtab_addr = tags.get(5)  # DT_STRTAB
+    strtab_size = tags.get(10)  # DT_STRSZ
+    syment = tags.get(11)  # DT_SYMENT
+    if symtab_addr is None or strtab_addr is None or strtab_size is None or syment is None:
+        return {
+            "dynamic_symbol_table_present": False,
+            "dynamic_symbols_inspected": False,
+            "undefined_symbols": [],
+            "exported_symbols": [],
+        }
+    sym_offset = vaddr_to_offset(symtab_addr)
+    str_offset = vaddr_to_offset(strtab_addr)
+    if sym_offset is None or str_offset is None:
+        raise ValueError("ELF dynamic symbol or string table is outside loadable segments")
+
+    symbol_count = None
+    hash_addr = tags.get(4)  # DT_HASH (SysV)
+    if hash_addr is not None:
+        hash_offset = vaddr_to_offset(hash_addr)
+        if hash_offset is None or hash_offset + 8 > len(data):
+            raise ValueError("ELF SysV hash table exceeds file bounds")
+        _, symbol_count = struct.unpack(endian + "II", data[hash_offset:hash_offset + 8])
+    else:
+        gnu_hash_addr = tags.get(0x6FFFFEF5)  # DT_GNU_HASH
+        gnu_hash_offset = vaddr_to_offset(gnu_hash_addr) if gnu_hash_addr is not None else None
+        if gnu_hash_offset is not None:
+            if gnu_hash_offset + 16 > len(data):
+                raise ValueError("ELF GNU hash header exceeds file bounds")
+            bucket_count, symbol_offset, bloom_count, _ = struct.unpack(
+                endian + "IIII", data[gnu_hash_offset:gnu_hash_offset + 16]
+            )
+            word_size = 8 if is64 else 4
+            buckets_offset = gnu_hash_offset + 16 + bloom_count * word_size
+            chains_offset = buckets_offset + bucket_count * 4
+            if buckets_offset > len(data) or bucket_count > (len(data) - buckets_offset) // 4:
+                raise ValueError("ELF GNU hash buckets exceed file bounds")
+            highest = 0
+            for index in range(bucket_count):
+                bucket = struct.unpack(endian + "I", data[buckets_offset + index * 4:buckets_offset + index * 4 + 4])[0]
+                if bucket < symbol_offset:
+                    continue
+                symbol_index = bucket
+                while True:
+                    chain_index = symbol_index - symbol_offset
+                    chain_pos = chains_offset + chain_index * 4
+                    if chain_pos + 4 > len(data):
+                        raise ValueError("ELF GNU hash chain exceeds file bounds")
+                    chain = struct.unpack(endian + "I", data[chain_pos:chain_pos + 4])[0]
+                    highest = max(highest, symbol_index)
+                    if chain & 1:
+                        break
+                    symbol_index += 1
+            symbol_count = max(symbol_offset, highest + 1)
+
+    if symbol_count is None:
+        return {
+            "dynamic_symbol_table_present": True,
+            "dynamic_symbols_inspected": False,
+            "undefined_symbols": [],
+            "exported_symbols": [],
+        }
+    symfmt = endian + ("IBBHQQ" if is64 else "IIIBBH")
+    minimum = struct.calcsize(symfmt)
+    if syment < minimum or symbol_count > (len(data) - sym_offset) // syment:
+        raise ValueError("ELF dynamic symbol table exceeds file bounds")
+    if str_offset > len(data) or strtab_size > len(data) - str_offset:
+        raise ValueError("ELF dynamic symbol string table exceeds file bounds")
+    strings = data[str_offset:str_offset + strtab_size]
+    undefined, exported = set(), set()
+    for pos in range(sym_offset, sym_offset + symbol_count * syment, syment):
+        values = struct.unpack(symfmt, data[pos:pos + minimum])
+        if is64:
+            name_offset, info, other, section_index, _, _ = values
+        else:
+            name_offset, _, _, info, other, section_index = values
+        if name_offset == 0 or info >> 4 not in (1, 2) or name_offset >= len(strings):
+            continue
+        end = strings.find(bytes((0,)), name_offset)
+        if end < 0:
+            continue
+        name = strings[name_offset:end].decode("utf-8", errors="replace")
+        if not name:
+            continue
+        if section_index == 0:
+            undefined.add(name)
+        elif other & 0x3 in (0, 3):
+            exported.add(name)
     return {
         "dynamic_symbol_table_present": True,
         "dynamic_symbols_inspected": True,
@@ -177,7 +293,7 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
                     if end >= 0:
                         needed.append(data[start:end].decode("utf-8", errors="replace"))
 
-    symbol_report = _inspect_dynamic_symbols(data, endian, is64)
+    symbol_report = _inspect_dynamic_symbols(data, endian, is64, segments)
     return {
         "class": "ELF64" if is64 else "ELF32",
         "byte_order": "little" if encoding == 1 else "big",

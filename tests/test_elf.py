@@ -98,3 +98,52 @@ def test_rejects_dynamic_symbol_table_outside_file():
     struct.pack_into("<Q", data, 640 + 24, 0x100000)
     with pytest.raises(ValueError, match="dynamic symbol table exceeds"):
         inspect_elf(bytes(data))
+
+
+def make_elf64_stripped_with_gnu_hash():
+    data = bytearray(1536)
+    data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 18, 183)
+    struct.pack_into("<Q", data, 32, 64)
+    struct.pack_into("<HH", data, 54, 56, 2)
+    # PT_LOAD maps virtual addresses starting at 0x400000 to file offset 512.
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 1024, 1024, 4096)
+    # PT_DYNAMIC is stored at file offset 256.
+    struct.pack_into("<IIQQQQQQ", data, 120, 2, 6, 256, 0x3fff00, 0, 96, 96, 8)
+    dynamic = [
+        (5, 0x400200), (10, 12), (6, 0x400100), (11, 24),
+        (0x6FFFFEF5, 0x400300), (0, 0),
+    ]
+    for index, entry in enumerate(dynamic):
+        struct.pack_into("<qQ", data, 256 + index * 16, *entry)
+    # .dynsym: null entry and one undefined import.
+    struct.pack_into("<IBBHQQ", data, 768, 0, 0, 0, 0, 0, 0)
+    struct.pack_into("<IBBHQQ", data, 792, 1, 0x12, 0, 0, 0, 0)
+    data[1024:1036] = b"\x00libfoo.so\x00"
+    # GNU hash: one bucket, first hashed symbol is index 1, one bloom word, one terminal chain entry.
+    struct.pack_into("<IIII", data, 1280, 1, 1, 1, 5)
+    struct.pack_into("<Q", data, 1296, 0)
+    struct.pack_into("<I", data, 1304, 1)
+    struct.pack_into("<I", data, 1308, 1)
+    return bytes(data)
+
+
+def test_reads_dynamic_symbols_from_gnu_hash_when_section_headers_are_absent():
+    result = inspect_elf(make_elf64_stripped_with_gnu_hash())
+    assert result["dynamic_symbol_table_present"] is True
+    assert result["dynamic_symbols_inspected"] is True
+    assert result["undefined_symbols"] == ["libfoo.so"]
+    assert result["exported_symbols"] == []
+
+
+def test_reads_dynamic_symbols_from_sysv_hash_when_section_headers_are_absent():
+    data = bytearray(make_elf64_stripped_with_gnu_hash())
+    struct.pack_into("<qQ", data, 256 + 4 * 16, 4, 0x400300)
+    # SysV hash header: one bucket, two dynamic symbols (including STN_UNDEF).
+    struct.pack_into("<II", data, 1280, 1, 2)
+    struct.pack_into("<I", data, 1288, 1)
+    struct.pack_into("<II", data, 1292, 0, 0)
+    result = inspect_elf(bytes(data))
+    assert result["dynamic_symbol_table_present"] is True
+    assert result["dynamic_symbols_inspected"] is True
+    assert result["undefined_symbols"] == ["libfoo.so"]
