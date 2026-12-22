@@ -147,3 +147,44 @@ def test_reads_dynamic_symbols_from_sysv_hash_when_section_headers_are_absent():
     assert result["dynamic_symbol_table_present"] is True
     assert result["dynamic_symbols_inspected"] is True
     assert result["undefined_symbols"] == ["libfoo.so"]
+
+
+def test_resolves_versioned_undefined_symbol_from_verneed():
+    data = bytearray(make_elf64_stripped_with_gnu_hash())
+    # Expand PT_DYNAMIC to include DT_VERSYM, DT_VERNEED and DT_VERNEEDNUM.
+    struct.pack_into("<Q", data, 120 + 32, 144)
+    struct.pack_into("<Q", data, 120 + 40, 144)
+    entries = [
+        (5, 0x400200), (10, 31), (6, 0x400100), (11, 24),
+        (0x6FFFFEF5, 0x400300), (0x6FFFFFF0, 0x400340),
+        (0x6FFFFFFE, 0x400360), (0x6FFFFFFF, 1), (0, 0),
+    ]
+    for index, entry in enumerate(entries):
+        struct.pack_into("<qQ", data, 256 + index * 16, *entry)
+    strings = b"\x00foo_init\x00libfoo.so\x00LIBFOO_1.0\x00"
+    data[1024:1024 + len(strings)] = strings
+    struct.pack_into("<IBBHQQ", data, 792, 1, 0x12, 0, 0, 0, 0)
+    # Version symbol index 2 for dynsym[1].
+    struct.pack_into("<HH", data, 1344, 0, 2)
+    # Elf_Verneed: version=1, cnt=1, file=libfoo.so, aux=16, next=0.
+    struct.pack_into("<HHIII", data, 1376, 1, 1, 10, 16, 0)
+    # Elf_Vernaux: hash=0, flags=0, other=2, name=LIBFOO_1.0, next=0.
+    struct.pack_into("<IHHII", data, 1392, 0, 0, 2, 20, 0)
+    result = inspect_elf(bytes(data))
+    assert result["symbol_version_table_present"] is True
+    assert result["symbol_versions_inspected"] is True
+    assert result["symbol_versions"] == [{
+        "symbol_index": 1,
+        "symbol": "foo_init",
+        "version_index": 2,
+        "version": "LIBFOO_1.0",
+        "library": "libfoo.so",
+    }]
+    assert result["unresolved_symbol_version_indices"] == []
+
+
+def test_reports_missing_symbol_version_table_explicitly():
+    result = inspect_elf(make_elf64_stripped_with_gnu_hash())
+    assert result["symbol_version_table_present"] is False
+    assert result["symbol_versions_inspected"] is False
+    assert result["symbol_versions"] == []

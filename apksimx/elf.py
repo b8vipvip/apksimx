@@ -82,11 +82,13 @@ def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool, segments: lis
         else:
             exported.add(name)
 
+    version_report = _inspect_symbol_versions(data, endian, is64, segments, sym_size // sym_entry_size)
     return {
         "dynamic_symbol_table_present": True,
         "dynamic_symbols_inspected": True,
         "undefined_symbols": sorted(undefined),
         "exported_symbols": sorted(exported),
+        **version_report,
     }
 
 
@@ -130,6 +132,9 @@ def _inspect_dynamic_symbols_from_segments(
             "dynamic_symbols_inspected": False,
             "undefined_symbols": [],
             "exported_symbols": [],
+            "symbol_version_table_present": False,
+            "symbol_versions_inspected": False,
+            "symbol_versions": [],
         }
     sym_offset = vaddr_to_offset(symtab_addr)
     str_offset = vaddr_to_offset(strtab_addr)
@@ -181,6 +186,9 @@ def _inspect_dynamic_symbols_from_segments(
             "dynamic_symbols_inspected": False,
             "undefined_symbols": [],
             "exported_symbols": [],
+            "symbol_version_table_present": False,
+            "symbol_versions_inspected": False,
+            "symbol_versions": [],
         }
     symfmt = endian + ("IBBHQQ" if is64 else "IIIBBH")
     minimum = struct.calcsize(symfmt)
@@ -208,13 +216,142 @@ def _inspect_dynamic_symbols_from_segments(
             undefined.add(name)
         elif other & 0x3 in (0, 3):
             exported.add(name)
+    version_report = _inspect_symbol_versions(data, endian, is64, segments, symbol_count)
     return {
         "dynamic_symbol_table_present": True,
         "dynamic_symbols_inspected": True,
         "undefined_symbols": sorted(undefined),
         "exported_symbols": sorted(exported),
+        **version_report,
     }
 
+
+
+def _inspect_symbol_versions(
+    data: bytes, endian: str, is64: bool,
+    segments: list[tuple[int, int, int, int]], symbol_count: int,
+) -> dict[str, Any]:
+    """Resolve DT_VERSYM entries through DT_VERNEED and DT_VERDEF records."""
+    dynamic = next((item for item in segments if item[0] == 2), None)
+    if dynamic is None:
+        return {"symbol_version_table_present": False, "symbol_versions_inspected": False, "symbol_versions": []}
+    _, dyn_offset, _, dyn_size = dynamic
+    dyn_fmt = endian + ("qQ" if is64 else "iI")
+    dyn_size_entry = struct.calcsize(dyn_fmt)
+    if dyn_offset > len(data) or dyn_size > len(data) - dyn_offset or dyn_size % dyn_size_entry:
+        raise ValueError("ELF dynamic segment exceeds file bounds")
+    tags: dict[int, int] = {}
+    for pos in range(dyn_offset, dyn_offset + dyn_size, dyn_size_entry):
+        tag, value = struct.unpack(dyn_fmt, data[pos:pos + dyn_size_entry])
+        if tag == 0:
+            break
+        tags.setdefault(tag, value)
+
+    versym_addr = tags.get(0x6FFFFFF0)  # DT_VERSYM
+    if versym_addr is None:
+        return {"symbol_version_table_present": False, "symbol_versions_inspected": False, "symbol_versions": []}
+
+    def vaddr_to_offset(address: int, size: int = 1) -> int:
+        for p_type, p_offset, p_vaddr, p_filesz in segments:
+            if p_type == 1 and p_vaddr <= address and address + size <= p_vaddr + p_filesz:
+                offset = p_offset + address - p_vaddr
+                if offset <= len(data) and size <= len(data) - offset:
+                    return offset
+        raise ValueError("ELF version table is outside loadable segments")
+
+    strtab_addr, strtab_size = tags.get(5), tags.get(10)
+    if strtab_addr is None or strtab_size is None:
+        raise ValueError("ELF symbol version table has no dynamic string table")
+    strtab_offset = vaddr_to_offset(strtab_addr, strtab_size)
+    strings = data[strtab_offset:strtab_offset + strtab_size]
+
+    def string_at(offset: int) -> str:
+        if offset >= len(strings):
+            raise ValueError("ELF version string offset exceeds DT_STRSZ")
+        end = strings.find(bytes((0,)), offset)
+        if end < 0:
+            raise ValueError("ELF version string is not NUL terminated")
+        return strings[offset:end].decode("utf-8", errors="replace")
+
+    version_names: dict[int, tuple[str, str]] = {}
+    verneed_addr, verneed_count = tags.get(0x6FFFFFFE), tags.get(0x6FFFFFFF)
+    if verneed_addr is not None:
+        cursor = vaddr_to_offset(verneed_addr, 16)
+        for _ in range(verneed_count or 0):
+            if cursor + 16 > len(data):
+                raise ValueError("ELF version-needed record exceeds file bounds")
+            version, count, file_offset, aux_offset, next_offset = struct.unpack(
+                endian + "HHIII", data[cursor:cursor + 16]
+            )
+            library = string_at(file_offset)
+            aux = cursor + aux_offset
+            for _ in range(count):
+                if aux + 16 > len(data):
+                    raise ValueError("ELF version-needed auxiliary record exceeds file bounds")
+                _, _, other, name_offset, aux_next = struct.unpack(
+                    endian + "IHHII", data[aux:aux + 16]
+                )
+                version_names[other & 0x7FFF] = (string_at(name_offset), library)
+                if aux_next == 0:
+                    break
+                aux += aux_next
+            if next_offset == 0:
+                break
+            cursor += next_offset
+
+    verdef_addr, verdef_count = tags.get(0x6FFFFFFC), tags.get(0x6FFFFFFD)
+    if verdef_addr is not None:
+        cursor = vaddr_to_offset(verdef_addr, 20)
+        for _ in range(verdef_count or 0):
+            if cursor + 20 > len(data):
+                raise ValueError("ELF version-definition record exceeds file bounds")
+            _, _, index, count, _, aux_offset, next_offset = struct.unpack(
+                endian + "HHHHIII", data[cursor:cursor + 20]
+            )
+            aux = cursor + aux_offset
+            if count and aux + 8 <= len(data):
+                name_offset, _ = struct.unpack(endian + "II", data[aux:aux + 8])
+                version_names[index & 0x7FFF] = (string_at(name_offset), "self")
+            if next_offset == 0:
+                break
+            cursor += next_offset
+
+    versym_offset = vaddr_to_offset(versym_addr, symbol_count * 2)
+    versym_fmt = endian + "H"
+    symtab_addr, syment = tags.get(6), tags.get(11)
+    if symtab_addr is None or syment is None:
+        raise ValueError("ELF symbol version table has no dynamic symbol table")
+    symfmt = endian + ("IBBHQQ" if is64 else "IIIBBH")
+    sym_min = struct.calcsize(symfmt)
+    symtab_offset = vaddr_to_offset(symtab_addr, symbol_count * syment)
+    versions = []
+    unresolved = set()
+    for index in range(symbol_count):
+        version_index = struct.unpack(versym_fmt, data[versym_offset + index * 2:versym_offset + index * 2 + 2])[0] & 0x7FFF
+        if version_index <= 1:
+            continue
+        if version_index not in version_names:
+            unresolved.add(version_index)
+            continue
+        values = struct.unpack(symfmt, data[symtab_offset + index * syment:symtab_offset + index * syment + sym_min])
+        name_offset = values[0]
+        if name_offset >= len(strings):
+            continue
+        name = string_at(name_offset)
+        version_name, library = version_names[version_index]
+        versions.append({
+            "symbol_index": index,
+            "symbol": name,
+            "version_index": version_index,
+            "version": version_name,
+            "library": library,
+        })
+    return {
+        "symbol_version_table_present": True,
+        "symbol_versions_inspected": True,
+        "symbol_versions": versions,
+        "unresolved_symbol_version_indices": sorted(unresolved),
+    }
 
 def inspect_elf(data: bytes) -> dict[str, Any]:
     """Identify ELF ABI and extract DT_NEEDED names without external packages."""
