@@ -40,6 +40,9 @@ def start_element(strings, name, attrs):
             raw_index = strings.index(item[3]) if len(item) >= 4 else 0xFFFFFFFF
             struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), raw_index)
             struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 0x01, value)
+        elif len(item) >= 3 and item[2] == "boolean":
+            struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), 0xFFFFFFFF)
+            struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 0x12, int(bool(value)))
         else:
             struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), strings.index(value))
             struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 3, strings.index(value))
