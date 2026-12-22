@@ -176,10 +176,8 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
         resolved = resolve_process(attrs.get("process"))
         if resolved:
             process_names.add(resolved)
-        component = {
-            "type": element_name,
-            key: attrs[key] for key in component_fields if key in attrs
-        }
+        component = {"type": element_name}
+        component.update({key: attrs[key] for key in component_fields if key in attrs})
         component["resolved_process"] = resolved
         components.append(component)
 
