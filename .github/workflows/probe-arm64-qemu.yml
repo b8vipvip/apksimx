@@ -1,6 +1,9 @@
 name: Probe ARM64 APKSIM on x86_64 with QEMU
 
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/probe-arm64-qemu.yml']
   workflow_dispatch:
     inputs:
       image_version:
@@ -23,7 +26,7 @@ jobs:
 
       - name: Pull pinned ARM64 image
         env:
-          IMAGE_VERSION: ${{ inputs.image_version }}
+          IMAGE_VERSION: ${{ inputs.image_version || '0.102.0' }}
         run: |
           set -euo pipefail
           docker pull --platform linux/arm64 "ghcr.io/aglose/apksim:${IMAGE_VERSION}-arm64"
