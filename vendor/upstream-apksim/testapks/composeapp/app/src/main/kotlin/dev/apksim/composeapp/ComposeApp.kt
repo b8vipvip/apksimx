@@ -47,6 +47,7 @@ open class ComposeApp : Application() {
     peerAtCreate = try { packageManager.getPackageInfo("dev.apksim.peer", 0); true } catch (e: Exception) { false }
     vibrateAtCreate = checkSelfPermission(Manifest.permission.VIBRATE)
     providerBeforeCreate = StartupProvider.created
+    providerInitOrderAtCreate = InitOrderProviderTrace.events.toList()
     // A device or emulator refuses an app without privileged access (SecurityException); apksim answers.
     serialAtCreate = try { Build.getSerial() } catch (e: SecurityException) { null }
     cameraAnyAtCreate = packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
@@ -191,6 +192,8 @@ open class ComposeApp : Application() {
     @Volatile var androidIdAtCreate: String? = null
     @Volatile var vibrateAtCreate: Int? = null
     @Volatile var providerBeforeCreate = false
+    /** Provider onCreate order observed at the first line of Application.onCreate. */
+    @Volatile var providerInitOrderAtCreate: List<String> = emptyList()
     @Volatile var serialAtCreate: String? = null
     @Volatile var cameraAnyAtCreate: Boolean? = null
     @Volatile var modelAtCreate: String? = null
