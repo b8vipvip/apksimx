@@ -312,3 +312,56 @@ def test_runtime_compatibility_flags_provider_in_secondary_process_as_unsupporte
     assert compatibility["declared_process_count"] == 2
     assert compatibility["requires_multiple_processes"] is True
     assert compatibility["multi_process_status"] == "unsupported"
+
+
+def test_provider_read_and_write_permissions_are_preserved():
+    strings = [
+        "manifest", "package", "com.example.app", "provider", "name",
+        "com.example.DataProvider", "authorities", "com.example.data",
+        "readPermission", "com.example.READ", "writePermission", "com.example.WRITE",
+    ]
+    data = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("provider", [
+            ("name", "com.example.DataProvider"),
+            ("authorities", "com.example.data"),
+            ("readPermission", "com.example.READ"),
+            ("writePermission", "com.example.WRITE"),
+        ]),
+    ])
+    result = parse_binary_manifest(data)
+    provider = result["providers"][0]
+    assert provider["readPermission"] == "com.example.READ"
+    assert provider["writePermission"] == "com.example.WRITE"
+    component = result["components"][0]
+    assert component["readPermission"] == "com.example.READ"
+    assert component["writePermission"] == "com.example.WRITE"
+
+
+def test_application_process_is_included_without_components():
+    strings = ["manifest", "package", "com.example.app", "application", "process", ":main"]
+    data = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("application", [("process", ":main")]),
+    ])
+    result = parse_binary_manifest(data)
+    assert result["processes"] == ["com.example.app:main"]
+    assert result["process_groups"] == {"com.example.app:main": []}
+    assert result["has_multiple_processes"] is False
+    assert result["runtime_compatibility"]["declared_process_count"] == 1
+
+
+def test_application_process_counts_toward_multiple_process_requirement():
+    strings = [
+        "manifest", "package", "com.example.app", "application", "process", ":main",
+        "service", "name", "com.example.SyncService",
+    ]
+    data = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("application", [("process", ":main")]),
+        ("service", [("name", "com.example.SyncService"), ("process", "com.example.app:sync")]),
+    ])
+    result = parse_binary_manifest(data)
+    assert result["processes"] == ["com.example.app:main", "com.example.app:sync"]
+    assert result["has_multiple_processes"] is True
+    assert result["runtime_compatibility"]["requires_multiple_processes"] is True
