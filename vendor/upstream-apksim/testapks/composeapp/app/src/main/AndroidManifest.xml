@@ -587,6 +587,8 @@
         <provider android:name=".SharedProvider" android:authorities="${applicationId}.shared" android:exported="false"
             android:grantUriPermissions="true" />
         <provider android:name=".StartupProvider" android:authorities="${applicationId}.startup" android:exported="false" />
+        <!-- Contract fixture: attachInfo, onCreate, authority resolution, CRUD and call. -->
+        <provider android:name=".LifecycleContractProvider" android:authorities="${applicationId}.lifecycle" android:exported="false" />
         <!-- Refuses a second onCreate in one process, as LeakCanary's installer does (issue 353). -->
         <provider android:name=".OnceOnlyProvider" android:authorities="${applicationId}.onceonly" android:exported="false" />
         <!-- Runs in another process: must never be created in the app's main process, even on first use (issue 799). -->
