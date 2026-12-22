@@ -132,6 +132,9 @@ def _inspect_dynamic_symbols_from_segments(
             "dynamic_symbols_inspected": False,
             "undefined_symbols": [],
             "exported_symbols": [],
+            "symbol_version_table_present": False,
+            "symbol_versions_inspected": False,
+            "symbol_versions": [],
         }
     sym_offset = vaddr_to_offset(symtab_addr)
     str_offset = vaddr_to_offset(strtab_addr)
@@ -183,6 +186,9 @@ def _inspect_dynamic_symbols_from_segments(
             "dynamic_symbols_inspected": False,
             "undefined_symbols": [],
             "exported_symbols": [],
+            "symbol_version_table_present": False,
+            "symbol_versions_inspected": False,
+            "symbol_versions": [],
         }
     symfmt = endian + ("IBBHQQ" if is64 else "IIIBBH")
     minimum = struct.calcsize(symfmt)
@@ -210,11 +216,13 @@ def _inspect_dynamic_symbols_from_segments(
             undefined.add(name)
         elif other & 0x3 in (0, 3):
             exported.add(name)
+    version_report = _inspect_symbol_versions(data, endian, is64, segments, symbol_count)
     return {
         "dynamic_symbol_table_present": True,
         "dynamic_symbols_inspected": True,
         "undefined_symbols": sorted(undefined),
         "exported_symbols": sorted(exported),
+        **version_report,
     }
 
 
