@@ -17,6 +17,7 @@ import java.io.FileNotFoundException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -70,6 +71,53 @@ class ServiceAnswersTest {
       assertEquals("$f", StorageManager.UUID_DEFAULT, storage.getUuidForPath(f!!))
     }
     assertThrows(FileNotFoundException::class.java) { storage.getUuidForPath(File("/system")) }
+  }
+
+  @Test
+  fun appSpecificExternalDirectoriesAreStableAndWritable() {
+    val externalFiles = context.getExternalFilesDir(null)
+    val documents = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
+    val externalCache = context.externalCacheDir
+    assertNotNull("external files directory", externalFiles)
+    assertNotNull("external documents directory", documents)
+    assertNotNull("external cache directory", externalCache)
+
+    val filesDir = externalFiles!!
+    val documentsDir = documents!!
+    val cacheDir = externalCache!!
+    assertTrue("external files directory exists: $filesDir", filesDir.isDirectory)
+    assertTrue("external documents directory exists: $documentsDir", documentsDir.isDirectory)
+    assertTrue("external cache directory exists: $cacheDir", cacheDir.isDirectory)
+    assertEquals("external files path must be stable", filesDir.canonicalFile, context.getExternalFilesDir(null)!!.canonicalFile)
+    assertEquals("primary external files directory list", filesDir.canonicalFile, context.getExternalFilesDirs(null).first().canonicalFile)
+    assertTrue("documents directory must be inside app-specific files", documentsDir.canonicalPath.startsWith(filesDir.canonicalPath + File.separator))
+
+    val payload = "apksim-storage-roundtrip"
+    val filesProbe = File(filesDir, "apksim-storage-probe.txt")
+    val cacheProbe = File(cacheDir, "apksim-storage-cache-probe.txt")
+    try {
+      filesProbe.writeText(payload)
+      cacheProbe.writeText(payload)
+      assertEquals(payload, filesProbe.readText())
+      assertEquals(payload, cacheProbe.readText())
+    } finally {
+      filesProbe.delete()
+      cacheProbe.delete()
+    }
+  }
+
+  @Test
+  fun internalAppDirectoriesAreDistinctAndWritable() {
+    val directories = listOf(context.filesDir, context.cacheDir, context.noBackupFilesDir, context.codeCacheDir)
+    assertTrue("all internal app directories must exist", directories.all { it.isDirectory })
+    assertEquals("filesDir and cacheDir must not alias", false, context.filesDir.canonicalFile == context.cacheDir.canonicalFile)
+    val probe = File(context.noBackupFilesDir, "apksim-no-backup-probe.txt")
+    try {
+      probe.writeText("persistent-app-private-data")
+      assertEquals("persistent-app-private-data", probe.readText())
+    } finally {
+      probe.delete()
+    }
   }
 
   @Test
