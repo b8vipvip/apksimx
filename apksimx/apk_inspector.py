@@ -125,7 +125,11 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
         manifest_errors = []
         if "AndroidManifest.xml" in names:
             try:
-                manifest_report = parse_binary_manifest(archive.read("AndroidManifest.xml"))
+                resources_arsc = archive.read("resources.arsc") if "resources.arsc" in names else None
+                manifest_report = parse_binary_manifest(
+                    archive.read("AndroidManifest.xml"),
+                    resources_arsc=resources_arsc,
+                )
             except (AxmlError, UnicodeError) as exc:
                 manifest_errors.append(str(exc))
         else:
@@ -153,6 +157,7 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             "limitations": [
                 "Static inspection does not prove runtime compatibility.",
                 "Manifest metadata is extracted from Android binary XML; unsupported chunk types are ignored.",
+                "String-valued process references are resolved from resources.arsc when present; complex, sparse and offset16 resource entries are not resolved.",
                 "DT_NEEDED dependencies, JNI calls, dynamic loading and split delivery are not fully resolved.",
                 "An ABI match does not imply Android framework or device-service compatibility.",
             ],
