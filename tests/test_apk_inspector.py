@@ -66,3 +66,27 @@ def test_cli_exit_code_for_blocker(tmp_path, capsys):
     assert main([str(apk), "--fail-on-blocker"]) == 2
     output = json.loads(capsys.readouterr().out)
     assert output["host_abi"] == "x86_64"
+
+
+def test_inspector_passes_resources_arsc_to_manifest_parser(tmp_path, monkeypatch):
+    import apksimx.apk_inspector as inspector
+
+    apk = tmp_path / "resource-manifest.apk"
+    make_apk(apk, {
+        "AndroidManifest.xml": b"binary-manifest",
+        "resources.arsc": b"compiled-resource-table",
+    })
+    captured = {}
+
+    def parse_manifest(manifest, resources_arsc=None):
+        captured["manifest"] = manifest
+        captured["resources_arsc"] = resources_arsc
+        return {"process_resolution_complete": True}
+
+    monkeypatch.setattr(inspector, "parse_binary_manifest", parse_manifest)
+    report = inspector.inspect_apk(str(apk))
+    assert captured == {
+        "manifest": b"binary-manifest",
+        "resources_arsc": b"compiled-resource-table",
+    }
+    assert report["manifest"]["process_resolution_complete"] is True

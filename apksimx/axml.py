@@ -86,7 +86,101 @@ def _typed_value(data_type: int, data: int, strings: list[str]) -> Any:
     return data
 
 
-def parse_binary_manifest(data: bytes) -> dict[str, Any]:
+
+RES_TABLE_TYPE = 0x0002
+RES_TABLE_PACKAGE_TYPE = 0x0200
+RES_TABLE_TYPE_TYPE = 0x0201
+
+
+def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
+    """Resolve simple string resources from a compiled Android resource table.
+
+    Complex bags, sparse/offset16 type chunks and non-string values are skipped
+    deliberately; unresolved references remain visible to callers.
+    """
+    if len(data) < 12 or _u16(data, 0) != RES_TABLE_TYPE:
+        raise AxmlError("not an Android resource table")
+    table_header = _u16(data, 2)
+    table_size = _u32(data, 4)
+    package_count = _u32(data, 8)
+    if table_header < 12 or table_size > len(data) or table_size < table_header:
+        raise AxmlError("invalid resource table header")
+
+    global_strings: list[str] = []
+    result: dict[int, str] = {}
+    offset = table_header
+    packages_seen = 0
+    while offset + 8 <= table_size:
+        chunk_type = _u16(data, offset)
+        header_size = _u16(data, offset + 2)
+        chunk_size = _u32(data, offset + 4)
+        if header_size < 8 or chunk_size < header_size or offset + chunk_size > table_size:
+            raise AxmlError("invalid resource table chunk bounds")
+        chunk = data[offset:offset + chunk_size]
+
+        if chunk_type == RES_STRING_POOL_TYPE and not global_strings:
+            global_strings = _parse_string_pool(chunk)
+        elif chunk_type == RES_TABLE_PACKAGE_TYPE:
+            if header_size < 284 or len(chunk) < 284:
+                raise AxmlError("truncated resource package header")
+            package_id = _u32(chunk, 8)
+            type_strings_offset = _u32(chunk, 268)
+            type_id_offset = _u32(chunk, 284) if header_size >= 288 else 0
+            if type_strings_offset >= chunk_size:
+                raise AxmlError("package type string pool offset outside package")
+            child = type_strings_offset
+            while child + 8 <= chunk_size:
+                child_type = _u16(chunk, child)
+                child_header = _u16(chunk, child + 2)
+                child_size = _u32(chunk, child + 4)
+                if child_header < 8 or child_size < child_header or child + child_size > chunk_size:
+                    raise AxmlError("invalid package child chunk bounds")
+                if child_type == RES_TABLE_TYPE_TYPE:
+                    if child_header < 20:
+                        raise AxmlError("truncated resource type chunk")
+                    type_id = chunk[child + 8]
+                    flags = chunk[child + 9]
+                    entry_count = _u32(chunk, child + 12)
+                    entries_start = _u32(chunk, child + 16)
+                    if flags & 0x03:
+                        child += child_size
+                        continue
+                    if child_header + entry_count * 4 > child_size or entries_start > child_size:
+                        raise AxmlError("invalid resource type entry offsets")
+                    full_type_id = type_id + type_id_offset
+                    if not 0 < full_type_id <= 0xFF:
+                        child += child_size
+                        continue
+                    for entry_index in range(entry_count):
+                        relative = _u32(chunk, child + child_header + entry_index * 4)
+                        if relative == NO_INDEX:
+                            continue
+                        entry_pos = child + entries_start + relative
+                        if entry_pos + 8 > child + child_size:
+                            raise AxmlError("resource entry outside type chunk")
+                        entry_size = _u16(chunk, entry_pos)
+                        entry_flags = _u16(chunk, entry_pos + 2)
+                        if entry_size < 8 or entry_pos + entry_size + 8 > child + child_size:
+                            raise AxmlError("invalid resource entry size")
+                        if entry_flags & 0x01:
+                            continue
+                        value_pos = entry_pos + entry_size
+                        value_size = _u16(chunk, value_pos)
+                        value_type = chunk[value_pos + 3]
+                        value_data = _u32(chunk, value_pos + 4)
+                        if value_size < 8 or value_type != 0x03 or value_data >= len(global_strings):
+                            continue
+                        resource_id = (package_id << 24) | (full_type_id << 16) | entry_index
+                        result[resource_id] = global_strings[value_data]
+                child += child_size
+            packages_seen += 1
+        offset += chunk_size
+
+    if packages_seen != package_count:
+        raise AxmlError("resource table package count mismatch")
+    return result
+
+def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> dict[str, Any]:
     """Extract package, SDK levels, permissions and selected application flags."""
     if len(data) < 8 or _u16(data, 0) != 0x0003:
         raise AxmlError("not an Android binary XML document")
@@ -151,13 +245,23 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
         and attrs.get("name") is not None
     })
     package_name = manifest_attrs.get("package")
+    resource_strings = parse_resource_table_string_values(resources_arsc) if resources_arsc else {}
     application_process = app_attrs.get("process")
+
+    def resolve_resource(value: Any) -> Any:
+        if isinstance(value, str) and value.startswith("@0x"):
+            try:
+                return resource_strings.get(int(value[1:], 16), value)
+            except ValueError:
+                return value
+        return value
 
     def resolve_process(value: Any) -> str | None:
         if value is None or value == "":
             value = application_process
         if value is None or value == "":
             return package_name
+        value = resolve_resource(value)
         value = str(value)
         if value.startswith(("@0x", "?0x")):
             return None
@@ -167,14 +271,13 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
 
     unresolved_process_refs = set()
     if isinstance(application_process, str) and application_process.startswith(("@0x", "?0x")):
-        unresolved_process_refs.add(application_process)
+        if resolve_resource(application_process) == application_process:
+            unresolved_process_refs.add(application_process)
 
     component_tags = {"activity", "activity-alias", "service", "receiver", "provider"}
     components = []
     process_names = set()
     resolved_app_process = resolve_process(application_process)
-    if resolved_app_process:
-        process_names.add(resolved_app_process)
     component_fields = (
         "name", "process", "exported", "permission", "authorities", "enabled",
         "directBootAware", "isolatedProcess", "targetActivity", "launchMode", "initOrder",
@@ -187,7 +290,8 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
         effective_process = declared_process if declared_process not in (None, "") else application_process
         resolved = resolve_process(declared_process)
         if isinstance(effective_process, str) and effective_process.startswith(("@0x", "?0x")):
-            unresolved_process_refs.add(effective_process)
+            if resolve_resource(effective_process) == effective_process:
+                unresolved_process_refs.add(effective_process)
         if resolved:
             process_names.add(resolved)
         component = {"type": element_name}
