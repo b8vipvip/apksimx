@@ -161,7 +161,7 @@ def test_resolves_versioned_undefined_symbol_from_verneed():
     ]
     for index, entry in enumerate(entries):
         struct.pack_into("<qQ", data, 256 + index * 16, *entry)
-    strings = b"\\x00foo_init\\x00libfoo.so\\x00LIBFOO_1.0\\x00"
+    strings = b"\x00foo_init\x00libfoo.so\x00LIBFOO_1.0\x00"
     data[1024:1024 + len(strings)] = strings
     struct.pack_into("<IBBHQQ", data, 792, 1, 0x12, 0, 0, 0, 0)
     # Version symbol index 2 for dynsym[1].
