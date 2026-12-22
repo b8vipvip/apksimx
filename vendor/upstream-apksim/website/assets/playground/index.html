@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Playground · apksim</title>
+<meta name="description" content="Try apksim in your browser: run the sample Android APK live, or launch a Google Play build on your own Apple Silicon Mac.">
+<!-- The page stays out of search results (noindex above), but its address is what people pass on: a link preview. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="apksim">
+<meta property="og:title" content="apksim playground: try an Android APK in your browser">
+<meta property="og:description" content="Run the sample Android APK live, or launch a Google Play build on your own Apple Silicon Mac. No emulator.">
+<meta property="og:image" content="https://apksim.dev/latest/site-assets/social-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../logo.svg">
+<link rel="stylesheet" href="playground.css?v=6">
+<script>
+  const root = document.documentElement;
+  if (new URLSearchParams(location.search).has("embed")) root.classList.add("embed");
+  // The site's explicit theme can differ from the browser's preferred scheme.
+  const palette = window.frameElement?.closest("[data-md-color-scheme]");
+  const preference = matchMedia("(prefers-color-scheme: dark)");
+  function syncPalette() {
+    root.classList.toggle("night", palette ? palette.dataset.mdColorScheme === "slate" : preference.matches);
+  }
+  syncPalette();
+  if (palette) new MutationObserver(syncPalette).observe(palette, {attributeFilter:["data-md-color-scheme"]});
+  else preference.addEventListener("change", syncPalette);
+</script>
+<script defer src="demo.js?v=2"></script>
+<script defer src="live.js?v=5"></script>
+<script defer src="launch.js?v=5"></script>
+</head>
+<body>
+<header class="mast">
+  <a href="../../" class="wordmark"><img src="../logo.svg" width="36" height="36" alt="">apksim</a>
+  <span>Playground</span>
+  <a href="../../quickstart/">Install apksim ↗</a>
+</header>
+<main>
+  <section class="studio" aria-label="Android sample playground">
+    <div class="toolbar">
+      <button id="live"><svg width="12" height="14" viewBox="0 0 12 14" aria-hidden="true"><path fill="currentColor" d="M1 0l11 7-11 7Z"/></svg>Run live APK</button>
+      <button hidden id="end">■ Stop</button>
+      <div class="tools" role="group" aria-label="Demo controls">
+        <button hidden id="previous" aria-label="Android back" title="Android back">←</button>
+        <button hidden id="turn" aria-label="Rotate device" title="Rotate device">⟳</button>
+        <button hidden id="night" aria-label="Dark app theme" aria-pressed="false" title="Light or dark app">◐</button>
+        <button data-action="theme" aria-label="Dark app theme" aria-pressed="false" title="Light or dark app"></button>
+        <button data-action="reset" aria-label="Reset demo" title="Reset demo"></button>
+        <button class="expand" data-action="expand" title="Expand demo"></button>
+      </div>
+    </div>
+    <div class="caption" id="hint"></div>
+    <div class="caption" id="connection" role="status" hidden></div>
+    <div class="caption" id="unavailable" hidden>
+      <span role="status">Live unavailable · Web preview</span>
+      <a href="../../quickstart/" target="_top">Install locally ↗</a>
+    </div>
+    <div class="phone">
+      <canvas id="stream" tabindex="0" hidden aria-label="Live ComposeApp. Use touch, mouse or keyboard."></canvas>
+      <div class="boot">
+        <svg viewBox="0 0 200 164" aria-hidden="true">
+          <defs>
+            <linearGradient id="tile" x2="0.8" y2="1">
+              <stop stop-color="#dfd3ff"/><stop offset="1" stop-color="#9975ff"/>
+            </linearGradient>
+            <linearGradient id="edge">
+              <stop stop-color="#7752d9"/><stop offset=".5" stop-color="#5435a5"/><stop offset="1" stop-color="#382074"/>
+            </linearGradient>
+            <g id="layer">
+              <path fill="url(#edge)" d="M37 52v10q0 4 6 7l49 25q8 4 16 0l49-25q6-3 6-7V52Z"/>
+              <path fill="url(#tile)" stroke="#e4daff" stroke-width="1.5" d="M43 45l49-25q8-4 16 0l49 25q12 7 0 14l-49 25q-8 4-16 0L43 59q-12-7 0-14Z"/>
+              <path stroke="#c1fd92" stroke-width="3" stroke-linecap="round" d="M139 73l9-4.5m6-3 .2-.1"/>
+            </g>
+          </defs>
+          <ellipse cx="100" cy="136" rx="52" ry="12" fill="#472096" opacity=".16"/>
+          <use href="#layer" y="48"/>
+          <use href="#layer" y="25" class="middle"/>
+          <g class="top">
+            <use href="#layer"/>
+            <path fill="#39236f" d="M100 29l7 9 20-2-4 11 16 5-16 5 4 11-20-2-7 9-7-9-20 2 4-11-16-5 16-5-4-11 20 2Z"/>
+            <path fill="#c1fd92" stroke="#c1fd92" stroke-linejoin="round" stroke-width="3" d="M93 45l19 7-19 7Z"/>
+          </g>
+          <path class="glint" fill="currentColor" d="M42 10q1 12 11 13-10 1-11 13-1-12-11-13 10-1 11-13ZM176 83q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Z"/>
+          <path class="glint" fill="currentColor" d="M154 9q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9ZM24 96q1 8 8 9-7 1-8 9-1-8-8-9 7-1 8-9Z"/>
+        </svg>
+        <div role="status" aria-atomic="true">
+          <strong id="phase"></strong>
+          <div id="stages" aria-hidden="true"><i></i><i></i><i></i></div>
+          <p id="detail"></p>
+        </div>
+      </div>
+      <div class="glass">
+        <div class="status" aria-hidden="true">9:41<span></span><svg width="38" height="12" viewBox="0 0 38 12" fill="currentColor"><path d="M0 3Q7-2 14 3L7 11ZM15 11L24 1V11Z"/><rect x="29" y="2" width="7" height="9" rx="1"/><path d="M31 1h3v2h-3z"/></svg></div>
+        <div class="bar"><strong>ComposeApp</strong><button data-action="menu" aria-expanded="false" aria-label="Sample menu">⋮</button></div>
+        <div id="menu" hidden><button data-action="clear">Clear saved places</button><button data-action="zero">Reset counter</button></div>
+        <div id="screen"></div>
+        <button id="fab" tabindex="0" data-action="count" aria-label="Increase counter">+</button>
+        <nav aria-label="Sample screens"></nav>
+        <div class="gesture"></div>
+        <output id="toast" aria-live="polite"></output>
+      </div>
+    </div>
+    <noscript>
+      <style>.phone,.toolbar,.caption,.mast,.launcher{display:none}main{display:block;padding:0}.studio{height:100svh;padding:0;top:0}</style>
+      <img src="../showcase/pair.webp" width="600" height="574" style="width:100%;height:auto" alt="The sample in dark and light mode">
+      Enable JavaScript to try the demo.
+    </noscript>
+  </section>
+  <section class="launcher">
+    <div class="kicker">LOCAL SIMULATOR</div>
+    <h1>Launch the simulator.</h1>
+    <p>Choose <strong>Run live APK</strong> to stream ComposeApp from Cloud Run for up to five minutes. No install required. Use sample data only. If the monthly limit is reached, the preview still works in your browser.</p>
+    <h2>Run locally on your Mac</h2>
+    <form id="launch">
+      <fieldset>
+        <legend>App source</legend>
+        <label><input type="radio" name="source" value="sample" checked>Sample APK</label>
+        <label><input type="radio" name="source" value="mirror">Play link</label>
+        <label><input type="radio" name="source" value="device">Play device</label>
+        <label><input type="radio" name="source" value="publisher">Play Console</label>
+      </fieldset>
+      <p id="sample">Launch the original ComposeApp from the latest apksim release. Try rotation, keyboard input and device controls.</p>
+      <div id="play" hidden>
+        <label for="listing">Google Play link or package name</label>
+        <input type="text" id="listing" placeholder="https://play.google.com/store/apps/details?id=…" autocapitalize="none" spellcheck="false" maxlength="1024" autocomplete="off">
+        <div id="mirror" hidden>
+          <p>No phone needed. Paste your link to find a build. The local helper checks the package and publisher before starting Docker.</p>
+          <div id="providers" hidden>
+            <p id="known" hidden>The helper checks 1Password against <a href="https://1password.com/.well-known/assetlinks.json" target="_blank" rel="noopener noreferrer">the publisher’s certificate ↗</a>. For automatic download, follow the <a href="../../browser-tab/#run-a-google-play-build-on-your-own-mac" target="_blank" rel="noopener">Chrome and Playwright setup ↗</a>. Otherwise download the bundle below and select it when prompted.</p>
+            <div class="manual">
+              <a id="apkMirror" target="_blank" rel="noopener noreferrer">APKMirror ↗</a>
+              <a id="apkPure" target="_blank" rel="noopener noreferrer">APKPure ↗</a>
+            </div>
+            <p>For manual import, download an ARM64 APK, XAPK or unencrypted APKM.</p>
+            <div id="custom">
+              <label for="signer">Publisher’s signing certificate (SHA-256)</label>
+              <input id="signer" type="text" autocomplete="off" spellcheck="false" placeholder="64 hex digits, with or without colons">
+              <p>Use a fingerprint from the publisher, independent of the download site.</p>
+            </div>
+          </div>
+        </div>
+        <div id="publisher" hidden>
+          <label for="version">Bundle version code</label>
+          <input id="version" type="text" placeholder="e.g. 42" inputmode="numeric" maxlength="10">
+          <p>For your own published app. The helper downloads the signed universal APK using your local <a href="https://developers.google.com/android-publisher/getting_started">Play Developer API access</a>. Use a service account invited to the app in Play Console. Configure <a href="https://cloud.google.com/docs/authentication/application-default-credentials">Application Default Credentials</a> locally and install <code>google-auth[requests]</code> in your Python virtual environment.</p>
+        </div>
+        <p id="device">Install the app through Google Play on an Android device you control. Connect it to your Mac and authorize <a href="https://developer.android.com/tools/adb">adb</a>. The helper checks the recorded installer and copies the installed APK and splits.</p>
+        <p class="notice">A listing alone cannot supply an APK or guarantee its safety. Only run apps you trust and have permission to use. Some apps require unsupported <a href="../../limitations/">Google services</a>.</p>
+      </div>
+      <button class="primary" id="prepare" type="submit">Prepare launch <span>→</span></button>
+      <p id="error" role="alert"></p>
+    </form>
+    <div id="ready" hidden>
+      <h2>Start on your Mac</h2>
+      <p id="dockerSetup" hidden>Start Docker on your Apple Silicon Mac. With Python 3.9+, Java and Android SDK Build Tools installed, paste this command into Terminal. Choose your download if prompted. The public Docker image needs the new class loader fix. Older releases stop before launch. Use sample data only.</p>
+      <p id="localSetup">With <a href="../../quickstart/">apksim</a> 0.89.0+ and Python 3.9+ installed, paste the command into Terminal. It downloads and verifies the helper, then opens the app with network access.</p>
+      <button type="button" class="primary" id="copy">Copy launch command</button>
+      <details id="steps">
+        <summary>View command</summary>
+        <pre class="command"><code></code></pre>
+      </details>
+      <p>Keep Terminal open. Press Ctrl+C to stop the simulator.</p>
+      <div class="manual">
+        <a href="apksim-play.py" download="apksim-play.py">Download Python helper</a>
+        <a href="https://github.com/aglose/apksim/blob/main/website/assets/playground/apksim-play.py" target="_blank" rel="noopener">View source ↗</a>
+      </div>
+    </div>
+    <footer>Google Play builds and credentials stay on your Mac. <a href="../../serve/">Browser guide ↗</a></footer>
+  </section>
+</main>
+</body>
+</html>

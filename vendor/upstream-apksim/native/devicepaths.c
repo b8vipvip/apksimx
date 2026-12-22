@@ -1,0 +1,1338 @@
+// External storage at a device's path (dev.apksim.DevicePaths). An app reads where its external storage is from the
+// framework (Environment.getExternalStorageDirectory, Context.getExternalFilesDir) and shows it, writes it in files and
+// hands it to libraries: it used to be the host folder of the instance's data slot
+// (/Users/NAME/.apksim/cache/data/PKG/crawl-0.device/sdcard), which differs between instances and names the host's
+// user. Now the framework answers /storage/emulated/0, as on a device, and this library, in every apksim JVM
+// (DYLD_INSERT_LIBRARIES on macOS, LD_PRELOAD on Linux, for an instance's JVM: the launcher), rewrites a path under /storage/emulated/0,
+// /storage/self/primary, /sdcard or /mnt/sdcard to that host folder in each file call the process makes, whoever makes
+// it (the JDK's java.io and java.nio, Robolectric's SQLite, the ELF loader's bionic shim for the app's own native code).
+// realpath given a device path answers a device path, so getCanonicalPath shows nothing of the host either, and getcwd
+// in external storage answers its device path. A device path is folded lexically (".." included) first, as the device's
+// kernel would resolve it, and /storage, /storage/emulated and /storage/self exist: a skeleton folder Java makes.
+//
+// Nothing is rewritten until Java names the folders (DevicePaths.map, once the data slot is taken): until then, and for
+// every path outside /storage, /sdcard and /mnt/sdcard, each call is passed on unchanged. Not mapped: a relative path
+// that climbs out of external storage after a chdir into it (".." from its top reaches the slot's host folder), symlink targets (readlink of a link made with a device
+// target answers the host path it was written as), a descriptor's path (fcntl F_GETPATH, /proc/self/fd), the entries
+// fts_read walks (its root is mapped, its entries keep host paths), and child processes (exec'd programs start without
+// the mapping).
+//
+// The same calls serve the files of /proc an app reads about itself ("/proc" below): a Mac has none, and Linux's
+// describe the JVM. And, on a Mac, those under /sys/devices/system/cpu ("The processors" below).
+#include <jni.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dirent.h>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#ifdef __APPLE__
+#include <sys/attr.h>
+#include <sys/mount.h>
+#include <sys/clonefile.h>
+#include <copyfile.h>
+#include <sys/xattr.h>
+#include <libproc.h>
+#include <sys/resource.h>
+#include <time.h>
+#else
+#include <sys/mman.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
+#include <sys/xattr.h>
+#include <utime.h>
+#include <stdint.h>
+#include <sys/inotify.h>
+#endif
+
+// Device paths that name external storage itself (aliases of DEVICE_ROOT on a device), and the root they all live under.
+static const char *const ALIASES[] = {"/storage/self/primary", "/sdcard", "/mnt/sdcard"};
+#define DEVICE_ROOT "/storage/emulated/0"
+
+static char host[PATH_MAX];      // the slot's sdcard folder, as Java named it
+static size_t host_len;
+static char host_real[PATH_MAX]; // the same, as realpath gives it (/tmp is /private/tmp on macOS)
+static size_t host_real_len;
+static char skel[PATH_MAX];      // a folder holding storage/emulated/0, storage/self/primary: /storage's ancestors on the host
+static size_t skel_len;
+static char skel_real[PATH_MAX];
+static size_t skel_real_len;
+static volatile int active;
+
+// /proc on a Mac: a folder with proc/self and its files, empty, for what only looks (map_proc), and beside it
+// sys/devices/system/cpu; "" before the first look.
+static volatile int proc_on;
+static char proc_root[PATH_MAX];
+static size_t proc_root_len;
+static char proc_root_real[PATH_MAX];
+static size_t proc_root_real_len;
+
+/** Whether [p] is [root] or below it. */
+static int under(const char *p, const char *root) {
+  size_t n = strlen(root);
+  return strncmp(p, root, n) == 0 && (p[n] == 0 || p[n] == '/');
+}
+
+/** Whether this call's path may be a device one: /storage, /sdcard or /mnt/sdcard, or below them. */
+static int device_path(const char *p) {
+  return p && p[0] == '/' && (under(p, "/storage") || under(p, "/sdcard") || under(p, "/mnt/sdcard"));
+}
+
+#define CPU_DIR "/sys/devices/system/cpu"
+#ifdef __APPLE__
+/** Whether [p] is in one of the kernel's folders a Mac lacks and this library has: /proc and the processors'. */
+static int kernels(const char *p) { return under(p, "/proc") || under(p, CPU_DIR); }
+#endif
+
+/** Whether this call's path is one of the kernel's that is served here: none on Linux, which has its own. */
+static int proc_path(const char *p) {
+#ifdef __APPLE__
+  return proc_on && p && p[0] == '/' && kernels(p);
+#else
+  (void)p;
+  return 0;
+#endif
+}
+static const char *map_proc(const char *p, char *buf);
+
+/** Whether the answer to a call on [p] has to be turned back into a device path. */
+static int answers_device(const char *p) { return (active && device_path(p)) || proc_path(p); }
+
+/** [in] (absolute) folded lexically into [out]: "//", "." and ".." taken out, a trailing '/' kept. 0 when too long. */
+static int fold(const char *in, char *out) {
+  size_t o = 0;
+  const char *s = in;
+  while (*s) {
+    while (*s == '/') s++;
+    if (!*s) break;
+    const char *e = s;
+    while (*e && *e != '/') e++;
+    size_t n = (size_t)(e - s);
+    if (n == 2 && s[0] == '.' && s[1] == '.') {
+      while (o > 0 && out[o - 1] != '/') o--;
+      if (o > 0) o--;
+    } else if (!(n == 1 && s[0] == '.')) {
+      if (o + 1 + n + 2 > PATH_MAX) return 0;
+      out[o++] = '/';
+      memcpy(out + o, s, n);
+      o += n;
+    }
+    s = e;
+  }
+  size_t len = strlen(in);
+  if (o == 0) out[o++] = '/';
+  else if (in[len - 1] == '/') out[o++] = '/';
+  out[o] = 0;
+  return 1;
+}
+
+/** [base] followed by [rest] into [buf]; 0 when too long. */
+static int join(char *buf, const char *base, size_t base_len, const char *rest) {
+  size_t r = strlen(rest);
+  if (base_len + r + 1 > PATH_MAX) return 0;
+  memcpy(buf, base, base_len);
+  memcpy(buf + base_len, rest, r + 1);
+  return 1;
+}
+
+/**
+ * [p] on the host, in [buf], or [p] unchanged. A device path is taken to DEVICE_ROOT's form (an alias's prefix replaced)
+ * and folded lexically, as the device's kernel would resolve it through its folders: what is then under DEVICE_ROOT is
+ * in the slot's sdcard folder, the rest of /storage (its ancestors, /storage/self) in the skeleton folder, and a path
+ * that climbed out of /storage is that host path, as on a device.
+ */
+static const char *map(const char *p, char *buf) {
+  if (proc_path(p)) return map_proc(p, buf);
+  if (!active || !device_path(p)) return p;
+  char d[PATH_MAX], f[PATH_MAX];
+  const char *src = p;
+  for (size_t i = 0; i < sizeof ALIASES / sizeof ALIASES[0]; i++) {
+    if (under(p, ALIASES[i])) {
+      if (!join(d, DEVICE_ROOT, strlen(DEVICE_ROOT), p + strlen(ALIASES[i]))) return p;
+      src = d;
+      break;
+    }
+  }
+  if (!fold(src, f)) return p;  // too long to map: the call fails on the device path, as it would
+  if (under(f, DEVICE_ROOT)) return join(buf, host, host_len, f + strlen(DEVICE_ROOT)) ? buf : p;
+  if (under(f, "/storage")) return skel_len && join(buf, skel, skel_len, f) ? buf : p;
+  memcpy(buf, f, strlen(f) + 1);
+  return buf;
+}
+
+/** [out] starting with [base] (len) gets [put] in its place; whether it did. */
+static int swap_prefix(char *out, const char *base, size_t len, const char *put) {
+  if (!len || strncmp(out, base, len) != 0 || (out[len] != 0 && out[len] != '/')) return 0;
+  size_t pl = strlen(put), rest = strlen(out + len);
+  if (pl + rest + 1 > PATH_MAX) return 1;
+  memmove(out + pl, out + len, rest + 1);
+  memcpy(out, put, pl);
+  if (!out[0]) out[0] = '/', out[1] = 0;
+  return 1;
+}
+
+/** A host path a call answered ([out], PATH_MAX long) back as the device path it stands for, when it is one. */
+static void unmap(char *out) {
+  if (!out) return;
+  if (proc_on && (swap_prefix(out, proc_root_real, proc_root_real_len, "") || swap_prefix(out, proc_root, proc_root_len, ""))) return;
+  if (!active) return;
+  if (swap_prefix(out, host_real, host_real_len, DEVICE_ROOT) || swap_prefix(out, host, host_len, DEVICE_ROOT)) return;
+  if (swap_prefix(out, skel_real, skel_real_len, "") || swap_prefix(out, skel, skel_len, "")) return;
+}
+
+/** After mkstemp and the like on a mapped template: the X's (in the last [tail] bytes) copied back into [t]. */
+static void filled(char *t, const char *b, size_t tail) {
+  size_t tl = strlen(t), bl = strlen(b);
+  if (tail > tl) tail = tl;
+  if (tail > bl) tail = bl;
+  memcpy(t + tl - tail, b + bl - tail, tail);
+}
+
+#include <glob.h>
+#include <ftw.h>
+#include <fts.h>
+
+/** glob's matches back at their device paths (each a fresh string: globfree frees them one by one). */
+static void unmap_glob(glob_t *g) {
+  for (size_t i = 0; i < g->gl_pathc; i++) {
+    char *e = g->gl_pathv[g->gl_offs + i];
+    if (!e) continue;
+    char t[PATH_MAX];
+    size_t n = strlen(e);
+    if (n + 1 > PATH_MAX) continue;
+    memcpy(t, e, n + 1);
+    unmap(t);
+    if (strcmp(t, e) == 0) continue;
+    char *c = strdup(t);
+    if (!c) continue;
+    free(e);
+    g->gl_pathv[g->gl_offs + i] = c;
+  }
+}
+
+// nftw's and ftw's callbacks see device paths: the caller's callback is called through these (one walk per thread).
+static __thread int (*nftw_fn)(const char *, const struct stat *, int, struct FTW *);
+static __thread int (*ftw_fn)(const char *, const struct stat *, int);
+static int nftw_tramp(const char *p, const struct stat *s, int flag, struct FTW *f) {
+  char t[PATH_MAX];
+  size_t n = strlen(p);
+  if (n + 1 > PATH_MAX) return nftw_fn(p, s, flag, f);
+  memcpy(t, p, n + 1);
+  unmap(t);
+  struct FTW g = *f;
+  g.base += (int)strlen(t) - (int)n;
+  return nftw_fn(t, s, flag, &g);
+}
+static int ftw_tramp(const char *p, const struct stat *s, int flag) {
+  char t[PATH_MAX];
+  size_t n = strlen(p);
+  if (n + 1 > PATH_MAX) return ftw_fn(p, s, flag);
+  memcpy(t, p, n + 1);
+  unmap(t);
+  return ftw_fn(t, s, flag);
+}
+
+/** fts_open's paths mapped into [store] (the caller's array when nothing changes). Its entries' paths stay host ones. */
+static char *const *fts_paths(char *const *argv, char **store, char (*bufs)[PATH_MAX], size_t max) {
+  size_t i = 0;
+  int changed = 0;
+  for (; argv && argv[i]; i++) {
+    if (i + 1 >= max) return argv;
+    const char *m = map(argv[i], bufs[i]);
+    changed |= m != argv[i];
+    store[i] = (char *)m;
+  }
+  store[i] = NULL;
+  return changed ? store : argv;
+}
+#define FTS_MAX 16
+
+#ifdef __APPLE__
+// dyld's interposing: calls from every other image go to the replacement; calls made here reach the original.
+#define INTERPOSE(replacement, replacee)                                                                          \
+  __attribute__((used)) static struct { const void *r; const void *e; } interpose_##replacee                       \
+      __attribute__((section("__DATA,__interpose"))) = {(const void *)(unsigned long)&replacement,               \
+                                                        (const void *)(unsigned long)&replacee};
+#define REAL(name) name
+#else
+// LD_PRELOAD: these definitions come first in the global scope; the originals are the next ones (RTLD_NEXT).
+#define REAL(name) real_##name()
+#define NEXT(ret, name, ...)                                                                                       \
+  static ret (*real_##name(void))(__VA_ARGS__) {                                                                \
+    static ret (*f)(__VA_ARGS__);                                                                               \
+    if (!f) f = (ret(*)(__VA_ARGS__))dlsym(RTLD_NEXT, #name);                                                   \
+    return f;                                                                                                   \
+  }
+#endif
+
+// ---------------------------------------------------------------- /proc
+//
+// Startup metrics take the process's start from /proc/self/stat in Application.onCreate, CPU meters its times, crash
+// reporters its status (issue 1057). Linux has the files, but they are the JVM's: its name, the host's user, and a start
+// in ticks since the host's boot, where the app's clock (SystemClock) starts with the instance. A Mac has none, and the
+// open threw. Java names the process (DevicePaths.processStarts) before the app's first code runs, its Application's static
+// initializer included.
+//
+// The files, written afresh at each open: stat, status and comm of this process on both, and on a Mac statm, cmdline,
+// and /proc/meminfo (its figures are those at the process's start) and cpuinfo. Asking about one (stat, access, opendir)
+// reaches an empty file, as long as a device says they are. Nothing there can be written, made, renamed or deleted
+// (proc_refuses). Everything else under /proc is not found on a Mac, among it what a device refuses an app (/proc/stat,
+// uptime, loadavg: SELinux), and /proc/self/maps, which native hooking libraries would patch code by.
+//
+// Two clocks: Java's SystemClock is Robolectric's, the app's native code reads the host's. The start is on the clock of
+// whoever opens the file, the JDK's file calls or anybody else (from_java). So on Linux only the JDK's opens are served:
+// native code has the kernel's file, whose start fits its clock, and so has the JVM; the JDK's own ProcessHandle, which
+// must also see the kernel's start, reads it with fopen.
+
+static pthread_mutex_t proc_lock = PTHREAD_MUTEX_INITIALIZER;
+static char app_name[256], app_comm[16];
+static long long proc_start;         // ticks (100 a second) on SystemClock.elapsedRealtime
+static int app_uid;
+#ifdef __APPLE__
+static long long proc_start_native;  // the same moment on the clock the app's native code reads (bionic.c clock_a2d)
+static long long mem_total_kb, mem_available_kb, mem_free_kb;
+static int proc_cpus;                // Runtime.availableProcessors()
+#endif
+#define PROC_MAX 32768
+static char proc_buf[PROC_MAX];  // under proc_lock: on the stack it would be in the frame of every open
+
+/** Whether a call that returns to [caller] is one of java.io's or java.nio's. */
+static int from_java(const void *caller) {
+  Dl_info d;
+  return dladdr(caller, &d) && d.dli_fname && (strstr(d.dli_fname, "/libjava.") || strstr(d.dli_fname, "/libnio."));
+}
+
+enum { P_NONE, P_STAT, P_STATUS, P_COMM, P_STATM, P_CMDLINE, P_MEMINFO, P_CPUINFO };
+
+/** Which served file [p] is. */
+static int proc_file(const char *p) {
+  if (!proc_on || !p || strncmp(p, "/proc", 5) != 0) return P_NONE;
+  char f[PATH_MAX], me[32];
+  if (!fold(p, f)) return P_NONE;
+  const char *r = NULL;
+  size_t n = (size_t)snprintf(me, sizeof me, "/proc/%d/", (int)getpid());
+  if (!strncmp(f, "/proc/self/", 11)) r = f + 11;
+  else if (!strncmp(f, me, n)) r = f + n;
+  if (r) {
+    if (!strcmp(r, "stat")) return P_STAT;
+    if (!strcmp(r, "status")) return P_STATUS;
+    if (!strcmp(r, "comm")) return P_COMM;
+#ifdef __APPLE__
+    if (!strcmp(r, "statm")) return P_STATM;
+    if (!strcmp(r, "cmdline")) return P_CMDLINE;
+  } else if (!strcmp(f, "/proc/meminfo")) {
+    return P_MEMINFO;
+  } else if (!strcmp(f, "/proc/cpuinfo")) {
+    return P_CPUINFO;
+#endif
+  }
+  return P_NONE;
+}
+
+#ifdef __APPLE__
+/** The served file's text into [o] (PROC_MAX); its length. [java]: for the JDK, not native code. */
+static size_t proc_text(int file, int java, char *o) {
+  struct proc_taskinfo t = {0};
+  struct rusage u = {0};
+  int threads = 1;
+  if (file == P_STAT || file == P_STATUS || file == P_STATM) {
+    if (proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &t, sizeof t) == sizeof t && t.pti_threadnum > 0) threads = t.pti_threadnum;
+    getrusage(RUSAGE_SELF, &u);
+  }
+  long page = sysconf(_SC_PAGESIZE);
+  unsigned long long vsize = t.pti_virtual_size, rss = t.pti_resident_size;
+  int pid = (int)getpid(), ppid = (int)getppid(), n = 0;
+  switch (file) {
+    case P_STAT: {
+      errno = 0;
+      int nice = getpriority(PRIO_PROCESS, 0);
+      n = snprintf(o, PROC_MAX,
+          "%d (%s) R %d %d 0 0 -1 1077936448 %ld 0 %ld 0 %lld %lld 0 0 %d %d %d 0 %lld %llu %llu 18446744073709551615 "
+          "1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+          pid, app_comm, ppid, ppid, u.ru_minflt, u.ru_majflt,
+          u.ru_utime.tv_sec * 100LL + u.ru_utime.tv_usec / 10000, u.ru_stime.tv_sec * 100LL + u.ru_stime.tv_usec / 10000,
+          20 + nice, nice, threads, java ? proc_start : proc_start_native, vsize, rss / (unsigned long long)page);
+      break;
+    }
+    case P_STATUS: {
+      unsigned long long peak = (unsigned long long)u.ru_maxrss > rss ? (unsigned long long)u.ru_maxrss : rss;
+      n = snprintf(o, PROC_MAX,
+          "Name:\t%s\nUmask:\t0077\nState:\tR (running)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
+          "Uid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nVmPeak:\t%8llu kB\nVmSize:\t%8llu kB\nVmLck:\t%8d kB\n"
+          "VmPin:\t%8d kB\nVmHWM:\t%8llu kB\nVmRSS:\t%8llu kB\nVmSwap:\t%8d kB\nThreads:\t%d\n",
+          app_comm, pid, pid, ppid, app_uid, app_uid, app_uid, app_uid, app_uid, app_uid, app_uid, app_uid,
+          vsize >> 10, vsize >> 10, 0, 0, peak >> 10, rss >> 10, 0, threads);
+      break;
+    }
+    case P_COMM: n = snprintf(o, PROC_MAX, "%s\n", app_comm); break;
+    case P_STATM: n = snprintf(o, PROC_MAX, "%llu %llu 0 0 0 0 0\n", vsize / (unsigned long long)page, rss / (unsigned long long)page); break;
+    case P_CMDLINE:
+      n = (int)strlen(app_name) + 1;
+      memcpy(o, app_name, (size_t)n);
+      break;
+    case P_MEMINFO:
+      n = snprintf(o, PROC_MAX,
+          "MemTotal:       %8lld kB\nMemFree:        %8lld kB\nMemAvailable:   %8lld kB\nBuffers:        %8d kB\n"
+          "Cached:         %8lld kB\nSwapCached:     %8d kB\nSwapTotal:      %8d kB\nSwapFree:       %8d kB\n",
+          mem_total_kb, mem_free_kb, mem_available_kb, 0, mem_available_kb - mem_free_kb, 0, 0, 0);
+      break;
+    case P_CPUINFO:
+      // What Linux says on this processor (in a VM: no part number), with the features getauxval's HWCAP has (bionic.c open_auxv).
+      for (int i = 0; i < proc_cpus && n < PROC_MAX - 512; i++) {
+        n += snprintf(o + n, (size_t)(PROC_MAX - n),
+            "processor\t: %d\nBogoMIPS\t: 48.00\nFeatures\t: fp asimd aes pmull sha1 sha2 crc32 atomics fphp asimdhp jscvt "
+            "fcma lrcpc sha3 asimddp sha512 asimdfhm dit\nCPU implementer\t: 0x61\nCPU architecture: 8\nCPU variant\t: 0x0\n"
+            "CPU part\t: 0x000\nCPU revision\t: 0\n\n", i);
+      }
+      break;
+  }
+  return n < 0 ? 0 : n >= PROC_MAX ? PROC_MAX - 1 : (size_t)n;
+}
+
+/** A descriptor to read [n] bytes of [text] from: a file of this process's scratch folder, already unlinked. */
+static int text_fd(const char *text, size_t n, int flags) {
+  char t[PATH_MAX];
+  if (!join(t, proc_root, proc_root_len, "/open.XXXXXX")) return -1;
+  int w = mkstemp(t);
+  if (w < 0) return -1;
+  int fd = write(w, text, n) == (ssize_t)n ? open(t, O_RDONLY | (flags & (O_CLOEXEC | O_NONBLOCK))) : -1;
+  close(w);
+  unlink(t);
+  return fd;
+}
+
+/** The folder behind /proc, made at the first look: proc/PID with the served names, proc/self a link to it. */
+static int proc_folder(void) {
+  static int made;
+  pthread_mutex_lock(&proc_lock);
+  if (!made) {
+    static const char *const OWN[] = {"stat", "status", "comm", "statm", "cmdline"};
+    char d[PATH_MAX + 64], f[PATH_MAX + 96], me[16];
+    snprintf(me, sizeof me, "%d", (int)getpid());
+    mkdir(proc_root, 0700);
+    snprintf(d, sizeof d, "%s/proc", proc_root);
+    mkdir(d, 0755);
+    snprintf(f, sizeof f, "%s/self", d);
+    symlink(me, f);
+    for (int i = 0; i < 2; i++) {
+      snprintf(f, sizeof f, "%s/%s", d, i ? "meminfo" : "cpuinfo");
+      close(open(f, O_CREAT | O_WRONLY, 0444));
+    }
+    snprintf(d, sizeof d, "%s/proc/%s", proc_root, me);
+    mkdir(d, 0755);
+    for (size_t i = 0; i < sizeof OWN / sizeof OWN[0]; i++) {
+      snprintf(f, sizeof f, "%s/%s", d, OWN[i]);
+      close(open(f, O_CREAT | O_WRONLY, 0444));
+    }
+    if (realpath(proc_root, proc_root_real)) proc_root_real_len = strlen(proc_root_real);
+    made = access(f, F_OK) == 0;
+  }
+  int ok = made;
+  pthread_mutex_unlock(&proc_lock);
+  return ok;
+}
+
+// The processors. Native libraries count on Linux's lists of them in /sys/devices/system/cpu: cpuinfo (in ONNX Runtime,
+// XNNPACK, PyTorch) gives up without the possible and present ones or without /proc/cpuinfo, and ONNX Runtime 1.22's
+// static initializer then ended the process (issue 1045). They never change, so unlike /proc's these files hold their
+// text, in the same folder, written at the first look at one of them. Possible and present are all the processors sysconf
+// and sched_getcpu have here, one package, no hyperthreads; online are those /proc/cpuinfo has, fewer only under
+// -XX:ActiveProcessorCount. Not there: cpufreq (Apple Silicon has no such numbers to give), caches, cpuidle.
+
+/** The file [path] with [text]. A process that started its JVM again in place (standby.c nativeExec) finds the last one's. */
+static int cpu_file(const char *path, const char *text) {
+  char b[PATH_MAX];
+  if (!join(b, proc_root, proc_root_len, path)) return 0;
+  unlink(b);
+  int fd = open(b, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0444);
+  if (fd < 0) return 0;
+  size_t n = strlen(text);
+  int ok = write(fd, text, n) == (ssize_t)n;
+  return close(fd) == 0 && ok;
+}
+static int cpu_subfolder(const char *path) {
+  char b[PATH_MAX];
+  return join(b, proc_root, proc_root_len, path) && (mkdir(b, 0755) == 0 || errno == EEXIST);
+}
+/** Processors [from] to [to] as the kernel lists them: "0-7", "0" for one, an empty line for none. */
+static void cpu_list(char *out, size_t size, long from, long to) {
+  if (to > from) snprintf(out, size, "%ld-%ld\n", from, to);
+  else if (to == from) snprintf(out, size, "%ld\n", from);
+  else snprintf(out, size, "\n");
+}
+static int cpu_files(void) {
+  long on = proc_cpus > 0 ? proc_cpus : 1, n = sysconf(_SC_NPROCESSORS_CONF);
+  if (n < on) n = on;
+  char all[48], online[48], offline[48], last[24], own[24], path[128];
+  cpu_list(all, sizeof all, 0, n - 1);
+  cpu_list(online, sizeof online, 0, on - 1);
+  cpu_list(offline, sizeof offline, on, n - 1);
+  snprintf(last, sizeof last, "%ld\n", n - 1);
+  int ok = cpu_subfolder("/sys") && cpu_subfolder("/sys/devices") && cpu_subfolder("/sys/devices/system") && cpu_subfolder(CPU_DIR) &&
+           cpu_file(CPU_DIR "/possible", all) && cpu_file(CPU_DIR "/present", all) && cpu_file(CPU_DIR "/online", online) &&
+           cpu_file(CPU_DIR "/offline", offline) && cpu_file(CPU_DIR "/kernel_max", last);
+  for (long i = 0; ok && i < n; i++) {
+    size_t dir = (size_t)snprintf(path, sizeof path, CPU_DIR "/cpu%ld", i);
+    ok = cpu_subfolder(path);
+    snprintf(path + dir, sizeof path - dir, "/topology");
+    ok = ok && cpu_subfolder(path);
+    snprintf(own, sizeof own, "%ld\n", i);
+    const char *const files[][2] = {{"physical_package_id", "0\n"}, {"core_id", own}, {"core_siblings_list", all},
+                                    {"package_cpus_list", all}, {"thread_siblings_list", own}, {"core_cpus_list", own}};
+    for (size_t k = 0; ok && k < sizeof files / sizeof files[0]; k++) {
+      snprintf(path + dir, sizeof path - dir, "/topology/%s", files[k][0]);
+      ok = cpu_file(path, files[k][1]);
+    }
+  }
+  if (!ok) fprintf(stderr, "[apksim] could not write the processors' files (" CPU_DIR ") in %s\n", proc_root);
+  return ok;
+}
+/** Whether they are there: made once, below proc_folder's. */
+static int cpu_folder(void) {
+  static int tried, made;
+  pthread_mutex_lock(&proc_lock);
+  if (!tried) tried = 1, made = cpu_files();
+  int ok = made;
+  pthread_mutex_unlock(&proc_lock);
+  return ok;
+}
+
+/** [p], a proc_path, in the folder that stands for it. */
+static const char *map_proc(const char *p, char *buf) {
+  char f[PATH_MAX];
+  if (!fold(p, f)) return p;
+  if (!kernels(f)) {  // climbed out
+    memcpy(buf, f, strlen(f) + 1);
+    return buf;
+  }
+  return proc_folder() && (!under(f, CPU_DIR) || cpu_folder()) && join(buf, proc_root, proc_root_len, f) ? buf : p;
+}
+
+/** Whether [p] is one of the kernel's files or folders (proc_path), where a call that would change something is refused: 1 with errno set. */
+static int proc_refuses(const char *p) {
+  char f[PATH_MAX];
+  if (!proc_path(p) || !fold(p, f) || !kernels(f)) return 0;
+  errno = EACCES;
+  return 1;
+}
+/** Whether opening [p] with [flags] would write to or make a file there. A served file opened to be read is no longer here. */
+static int proc_refuses_open(const char *p, int flags) {
+  return ((flags & O_ACCMODE) != O_RDONLY || (flags & (O_CREAT | O_TRUNC))) && proc_refuses(p);
+}
+static int proc_refuses_mode(const char *p, const char *mode) { return mode && strpbrk(mode, "wa+") && proc_refuses(p); }
+
+/** A descriptor on the text of [p] if it is a served file opened to be read; -1 for the call to go on. */
+static int proc_open(const char *p, int flags, const void *caller) {
+  int file = proc_file(p);
+  if (!file || (flags & O_ACCMODE) != O_RDONLY || (flags & O_DIRECTORY) || !proc_folder()) return -1;
+  int java = from_java(caller);
+  pthread_mutex_lock(&proc_lock);
+  int fd = text_fd(proc_buf, proc_text(file, java, proc_buf), flags);
+  pthread_mutex_unlock(&proc_lock);
+  return fd;
+}
+static FILE *proc_fopen(const char *p, const char *mode) {
+  if (!mode || mode[0] != 'r' || strchr(mode, '+')) return NULL;
+  int fd = proc_open(p, O_RDONLY | (strchr(mode, 'e') ? O_CLOEXEC : 0), NULL);
+  FILE *f = fd < 0 ? NULL : fdopen(fd, "r");
+  if (fd >= 0 && !f) close(fd);
+  return f;
+}
+#else
+static const char *map_proc(const char *p, char *buf) { (void)buf; return p; }
+
+/** What the kernel says in [k] ([n] bytes, ended by a 0) as the app's process has it, into [o] (PROC_MAX); its length. */
+static size_t proc_text(int file, const char *k, size_t n, char *o) {
+  size_t w = 0;
+  if (file == P_COMM) return (size_t)snprintf(o, PROC_MAX, "%s\n", app_comm);
+  if (file == P_STAT) {
+    const char *open = strchr(k, '('), *after = strrchr(k, ')'), *at = after;
+    for (int field = 2; at && field < 22; field++) at = strchr(at + 1, ' ');  // at the space before field 22, the start
+    const char *rest = at ? strchr(at + 1, ' ') : NULL;
+    if (!open || !rest) return 0;
+    int r = snprintf(o, PROC_MAX, "%.*s(%s%.*s %lld%s", (int)(open - k), k, app_comm, (int)(at - after), after, proc_start, rest);
+    return r < 0 || r >= PROC_MAX ? 0 : (size_t)r;
+  }
+  for (const char *l = k; l < k + n;) {  // status
+    const char *e = strchr(l, '\n');
+    size_t len = e ? (size_t)(e - l) + 1 : strlen(l);
+    if (!len) break;
+    int r;
+    if (!strncmp(l, "Name:", 5)) r = snprintf(o + w, PROC_MAX - w, "Name:\t%s\n", app_comm);
+    else if (!strncmp(l, "Uid:", 4) || !strncmp(l, "Gid:", 4))
+      r = snprintf(o + w, PROC_MAX - w, "%.4s\t%d\t%d\t%d\t%d\n", l, app_uid, app_uid, app_uid, app_uid);
+    else r = snprintf(o + w, PROC_MAX - w, "%.*s", (int)len, l);
+    if (r < 0 || (size_t)r >= PROC_MAX - w) return 0;
+    w += (size_t)r;
+    l += len;
+  }
+  return w;
+}
+
+/** [fd], the kernel's own answer to opening [p], or in its place, for Java, a descriptor on what the app is told. */
+static int proc_served(int fd, const char *p, int flags, const void *caller) {
+  if (!proc_on || fd < 0 || (flags & O_ACCMODE) != O_RDONLY || (flags & (O_DIRECTORY | O_PATH)) != 0) return fd;
+  int file = proc_file(p);
+  if (!file || !from_java(caller)) return fd;
+  static char k[PROC_MAX];
+  size_t n = 0;
+  pthread_mutex_lock(&proc_lock);
+  for (ssize_t r; n < sizeof k - 1 && (r = read(fd, k + n, sizeof k - 1 - n)) > 0;) n += (size_t)r;
+  k[n] = 0;
+  size_t len = proc_text(file, k, n, proc_buf);
+  int m = len ? memfd_create("proc", flags & O_CLOEXEC ? MFD_CLOEXEC : 0) : -1;
+  int ok = m >= 0 && write(m, proc_buf, len) == (ssize_t)len && lseek(m, 0, SEEK_SET) == 0;
+  pthread_mutex_unlock(&proc_lock);
+  if (ok) {
+    close(fd);
+    return m;
+  }
+  if (m >= 0) close(m);
+  lseek(fd, 0, SEEK_SET);
+  return fd;
+}
+#endif
+
+// One path argument, the call's own return type and arguments. W: a call that changes what is there, -1 for the kernel's (proc_refuses).
+#ifdef __APPLE__
+#define WRAPW1(ret, name, params, args)                                                                            \
+  static ret dp_##name params {                                                                                 \
+    char b[PATH_MAX];                                                                                           \
+    if (proc_refuses(p)) return -1;                                                                             \
+    p = map(p, b);                                                                                              \
+    return name args;                                                                                           \
+  }                                                                                                             \
+  INTERPOSE(dp_##name, name)
+#define WRAP1(ret, name, params, args)                                                                             \
+  static ret dp_##name params {                                                                                 \
+    char b[PATH_MAX];                                                                                           \
+    p = map(p, b);                                                                                              \
+    return name args;                                                                                           \
+  }                                                                                                             \
+  INTERPOSE(dp_##name, name)
+#else
+#define WRAP1(ret, name, params, args, ...)                                                                        \
+  NEXT(ret, name, __VA_ARGS__)                                                                                  \
+  ret name params {                                                                                             \
+    char b[PATH_MAX];                                                                                           \
+    p = map(p, b);                                                                                              \
+    return real_##name() args;                                                                                  \
+  }
+#define WRAP2(ret, name, params, args, ...)                                                                        \
+  NEXT(ret, name, __VA_ARGS__)                                                                                  \
+  ret name params {                                                                                             \
+    char b1[PATH_MAX], b2[PATH_MAX];                                                                            \
+    p = map(p, b1);                                                                                             \
+    q = map(q, b2);                                                                                             \
+    return real_##name() args;                                                                                  \
+  }
+#endif
+
+#ifdef __APPLE__
+static int dp_open(const char *p, int flags, ...) {
+  mode_t mode = 0;
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  char b[PATH_MAX];
+  int served = proc_open(p, flags, __builtin_return_address(0));
+  if (served < 0 && proc_refuses_open(p, flags)) return -1;
+  return served >= 0 ? served : open(map(p, b), flags, mode);
+}
+INTERPOSE(dp_open, open)
+static int dp_openat(int fd, const char *p, int flags, ...) {
+  mode_t mode = 0;
+  if (flags & O_CREAT) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  char b[PATH_MAX];
+  int served = proc_open(p, flags, __builtin_return_address(0));
+  if (served < 0 && proc_refuses_open(p, flags)) return -1;
+  return served >= 0 ? served : openat(fd, map(p, b), flags, mode);
+}
+INTERPOSE(dp_openat, openat)
+// realpath of a device path answers a device path; on failure the buffer (the component that failed) too.
+static char *realpath_device(char *(*real)(const char *, char *), const char *p, char *out) {
+  char b[PATH_MAX];
+  int device = answers_device(p);
+  char *r = real(map(p, b), out);
+  if (r && device && !out) {
+    char *big = realloc(r, PATH_MAX);  // allocated to fit the host path: room for the device one
+    if (!big) return r;
+    r = big;
+  }
+  if (device) unmap(r ? r : out);
+  return r;
+}
+static char *dp_realpath(const char *p, char *out) { return realpath_device(realpath, p, out); }
+INTERPOSE(dp_realpath, realpath)
+// The headers name realpath and fopen's UNIX03 variants; code built otherwise (bionic_lookup's dlsym) gets the plain ones.
+extern char *realpath_plain(const char *, char *) __asm("_realpath");
+static char *dp_realpath_plain(const char *p, char *out) { return realpath_device(realpath_plain, p, out); }
+INTERPOSE(dp_realpath_plain, realpath_plain)
+extern FILE *fopen_unix03(const char *, const char *) __asm("_fopen$DARWIN_EXTSN");
+static FILE *dp_fopen_unix03(const char *p, const char *m) {
+  char b[PATH_MAX];
+  FILE *served = proc_fopen(p, m);
+  if (!served && proc_refuses_mode(p, m)) return NULL;
+  return served ? served : fopen_unix03(map(p, b), m);
+}
+INTERPOSE(dp_fopen_unix03, fopen_unix03)
+static char *dp_getcwd(char *buf, size_t size) {
+  char t[PATH_MAX];
+  if (!active || !getcwd(t, sizeof t)) return getcwd(buf, size);
+  unmap(t);
+  size_t n = strlen(t) + 1;
+  if (buf && !size) return errno = EINVAL, (char *)NULL;
+  if (size && size < n) return errno = ERANGE, (char *)NULL;
+  if (!buf && !(buf = malloc(size ? size : n))) return errno = ENOMEM, (char *)NULL;
+  memcpy(buf, t, n);
+  return buf;
+}
+INTERPOSE(dp_getcwd, getcwd)
+WRAP1(int, stat, (const char *p, struct stat *s), (p, s))
+WRAP1(int, lstat, (const char *p, struct stat *s), (p, s))
+static int dp_access(const char *p, int m) {
+  char b[PATH_MAX];
+  int r = access(map(p, b), m);
+  return !r && (m & W_OK) && proc_refuses(p) ? -1 : r;
+}
+INTERPOSE(dp_access, access)
+WRAPW1(int, mkdir, (const char *p, mode_t m), (p, m))
+WRAPW1(int, rmdir, (const char *p), (p))
+WRAPW1(int, unlink, (const char *p), (p))
+WRAP1(DIR *, opendir, (const char *p), (p))
+WRAPW1(int, chmod, (const char *p, mode_t m), (p, m))
+WRAPW1(int, chown, (const char *p, uid_t u, gid_t g), (p, u, g))
+WRAPW1(int, lchown, (const char *p, uid_t u, gid_t g), (p, u, g))
+WRAPW1(int, utimes, (const char *p, const struct timeval t[2]), (p, t))
+WRAPW1(int, lutimes, (const char *p, const struct timeval t[2]), (p, t))
+WRAP1(int, statfs, (const char *p, struct statfs *s), (p, s))
+WRAPW1(int, truncate, (const char *p, off_t n), (p, n))
+WRAP1(ssize_t, readlink, (const char *p, char *o, size_t n), (p, o, n))
+WRAP1(long, pathconf, (const char *p, int n), (p, n))
+WRAP1(int, chdir, (const char *p), (p))
+WRAPW1(int, mknod, (const char *p, mode_t m, dev_t d), (p, m, d))
+WRAPW1(int, mkfifo, (const char *p, mode_t m), (p, m))
+static FILE *dp_fopen(const char *p, const char *m) {
+  char b[PATH_MAX];
+  FILE *served = proc_fopen(p, m);
+  if (!served && proc_refuses_mode(p, m)) return NULL;
+  return served ? served : fopen(map(p, b), m);
+}
+INTERPOSE(dp_fopen, fopen)
+static FILE *dp_freopen(const char *p, const char *m, FILE *f) {
+  char b[PATH_MAX];
+  return proc_refuses_mode(p, m) ? NULL : freopen(map(p, b), m, f);
+}
+INTERPOSE(dp_freopen, freopen)
+WRAP1(int, getattrlist, (const char *p, void *a, void *b2, size_t n, unsigned int o), (p, a, b2, n, o))
+WRAPW1(int, setattrlist, (const char *p, void *a, void *b2, size_t n, unsigned int o), (p, a, b2, n, o))
+WRAP1(ssize_t, getxattr, (const char *p, const char *k, void *v, size_t n, u_int32_t pos, int o), (p, k, v, n, pos, o))
+WRAPW1(int, setxattr, (const char *p, const char *k, const void *v, size_t n, u_int32_t pos, int o), (p, k, v, n, pos, o))
+WRAPW1(int, removexattr, (const char *p, const char *k, int o), (p, k, o))
+WRAP1(ssize_t, listxattr, (const char *p, char *k, size_t n, int o), (p, k, n, o))
+static int dp_fstatat(int fd, const char *p, struct stat *s, int f) { char b[PATH_MAX]; return fstatat(fd, map(p, b), s, f); }
+INTERPOSE(dp_fstatat, fstatat)
+static int dp_faccessat(int fd, const char *p, int m, int f) { char b[PATH_MAX]; int r = faccessat(fd, map(p, b), m, f); return !r && (m & W_OK) && proc_refuses(p) ? -1 : r; }
+INTERPOSE(dp_faccessat, faccessat)
+static int dp_mkdirat(int fd, const char *p, mode_t m) { char b[PATH_MAX]; if (proc_refuses(p)) return -1; return mkdirat(fd, map(p, b), m); }
+INTERPOSE(dp_mkdirat, mkdirat)
+static int dp_unlinkat(int fd, const char *p, int f) { char b[PATH_MAX]; if (proc_refuses(p)) return -1; return unlinkat(fd, map(p, b), f); }
+INTERPOSE(dp_unlinkat, unlinkat)
+static int dp_fchmodat(int fd, const char *p, mode_t m, int f) { char b[PATH_MAX]; if (proc_refuses(p)) return -1; return fchmodat(fd, map(p, b), m, f); }
+INTERPOSE(dp_fchmodat, fchmodat)
+static int dp_fchownat(int fd, const char *p, uid_t u, gid_t g, int f) { char b[PATH_MAX]; if (proc_refuses(p)) return -1; return fchownat(fd, map(p, b), u, g, f); }
+INTERPOSE(dp_fchownat, fchownat)
+static int dp_utimensat(int fd, const char *p, const struct timespec t[2], int f) { char b[PATH_MAX]; if (proc_refuses(p)) return -1; return utimensat(fd, map(p, b), t, f); }
+INTERPOSE(dp_utimensat, utimensat)
+static ssize_t dp_readlinkat(int fd, const char *p, char *o, size_t n) { char b[PATH_MAX]; return readlinkat(fd, map(p, b), o, n); }
+INTERPOSE(dp_readlinkat, readlinkat)
+static int dp_rename(const char *p, const char *q) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  return proc_refuses(p) || proc_refuses(q) ? -1 : rename(map(p, b1), map(q, b2));
+}
+INTERPOSE(dp_rename, rename)
+static int dp_link(const char *p, const char *q) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  return proc_refuses(p) || proc_refuses(q) ? -1 : link(map(p, b1), map(q, b2));
+}
+INTERPOSE(dp_link, link)
+static int dp_symlink(const char *p, const char *q) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  return proc_refuses(q) ? -1 : symlink(map(p, b1), map(q, b2));
+}
+INTERPOSE(dp_symlink, symlink)
+static int dp_renameat(int f1, const char *p, int f2, const char *q) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (proc_refuses(p) || proc_refuses(q)) return -1;
+  return renameat(f1, map(p, b1), f2, map(q, b2));
+}
+INTERPOSE(dp_renameat, renameat)
+WRAPW1(int, remove, (const char *p), (p))
+static int dp_copyfile(const char *p, const char *q, copyfile_state_t st, copyfile_flags_t f) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (proc_refuses(q)) return -1;
+  return copyfile(map(p, b1), map(q, b2), st, f);
+}
+INTERPOSE(dp_copyfile, copyfile)
+static int dp_mkstemp(char *t) {
+  char b[PATH_MAX];
+  if (proc_refuses(t)) return -1;
+  if (map(t, b) == t) return mkstemp(t);
+  int fd = mkstemp(b);
+  if (fd >= 0) filled(t, b, 6);
+  return fd;
+}
+INTERPOSE(dp_mkstemp, mkstemp)
+static int dp_mkstemps(char *t, int sfx) {
+  char b[PATH_MAX];
+  if (proc_refuses(t)) return -1;
+  if (map(t, b) == t) return mkstemps(t, sfx);
+  int fd = mkstemps(b, sfx);
+  if (fd >= 0) filled(t, b, 6 + (size_t)sfx);
+  return fd;
+}
+INTERPOSE(dp_mkstemps, mkstemps)
+static int dp_mkostemp(char *t, int fl) {
+  char b[PATH_MAX];
+  if (proc_refuses(t)) return -1;
+  if (map(t, b) == t) return mkostemp(t, fl);
+  int fd = mkostemp(b, fl);
+  if (fd >= 0) filled(t, b, 6);
+  return fd;
+}
+INTERPOSE(dp_mkostemp, mkostemp)
+static int dp_mkostemps(char *t, int sfx, int fl) {
+  char b[PATH_MAX];
+  if (proc_refuses(t)) return -1;
+  if (map(t, b) == t) return mkostemps(t, sfx, fl);
+  int fd = mkostemps(b, sfx, fl);
+  if (fd >= 0) filled(t, b, 6 + (size_t)sfx);
+  return fd;
+}
+INTERPOSE(dp_mkostemps, mkostemps)
+static char *dp_mkdtemp(char *t) {
+  char b[PATH_MAX];
+  if (proc_refuses(t)) return NULL;
+  if (map(t, b) == t) return mkdtemp(t);
+  if (!mkdtemp(b)) return NULL;
+  filled(t, b, 6);
+  return t;
+}
+INTERPOSE(dp_mkdtemp, mkdtemp)
+// Calls libc makes inside itself (creat's open, scandir's opendir, glob's and fts's walks) never reach the
+// replacements above, so these take the path on the way in.
+WRAPW1(int, creat, (const char *p, mode_t m), (p, m))
+static int dp_scandir(const char *p, struct dirent ***l, int (*sel)(const struct dirent *),
+                      int (*cmp)(const struct dirent **, const struct dirent **)) {
+  char b[PATH_MAX];
+  return scandir(map(p, b), l, sel, cmp);
+}
+INTERPOSE(dp_scandir, scandir)
+static int dp_glob(const char *p, int f, int (*err)(const char *, int), glob_t *g) {
+  char b[PATH_MAX];
+  const char *m = map(p, b);
+  int r = glob(m, f, err, g);
+  if (m != p) unmap_glob(g);
+  return r;
+}
+INTERPOSE(dp_glob, glob)
+static int dp_nftw(const char *p, int (*fn)(const char *, const struct stat *, int, struct FTW *), int fds, int f) {
+  char b[PATH_MAX];
+  const char *m = map(p, b);
+  if (m == p) return nftw(p, fn, fds, f);
+  int (*was)(const char *, const struct stat *, int, struct FTW *) = nftw_fn;
+  nftw_fn = fn;
+  int r = nftw(m, nftw_tramp, fds, f);
+  nftw_fn = was;
+  return r;
+}
+INTERPOSE(dp_nftw, nftw)
+static int dp_ftw(const char *p, int (*fn)(const char *, const struct stat *, int), int fds) {
+  char b[PATH_MAX];
+  const char *m = map(p, b);
+  if (m == p) return ftw(p, fn, fds);
+  int (*was)(const char *, const struct stat *, int) = ftw_fn;
+  ftw_fn = fn;
+  int r = ftw(m, ftw_tramp, fds);
+  ftw_fn = was;
+  return r;
+}
+INTERPOSE(dp_ftw, ftw)
+static FTS *dp_fts_open(char *const *argv, int o, int (*cmp)(const FTSENT **, const FTSENT **)) {
+  char *store[FTS_MAX], bufs[FTS_MAX][PATH_MAX];
+  return fts_open(fts_paths(argv, store, bufs, FTS_MAX), o, cmp);
+}
+INTERPOSE(dp_fts_open, fts_open)
+static int dp_linkat(int f1, const char *p, int f2, const char *q, int fl) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (proc_refuses(p) || proc_refuses(q)) return -1;
+  return linkat(f1, map(p, b1), f2, map(q, b2), fl);
+}
+INTERPOSE(dp_linkat, linkat)
+static int dp_symlinkat(const char *p, int fd, const char *q) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (proc_refuses(q)) return -1;
+  return symlinkat(map(p, b1), fd, map(q, b2));
+}
+INTERPOSE(dp_symlinkat, symlinkat)
+static int dp_renamex_np(const char *p, const char *q, unsigned int fl) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (proc_refuses(p) || proc_refuses(q)) return -1;
+  return renamex_np(map(p, b1), map(q, b2), fl);
+}
+INTERPOSE(dp_renamex_np, renamex_np)
+static int dp_renameatx_np(int f1, const char *p, int f2, const char *q, unsigned int fl) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (proc_refuses(p) || proc_refuses(q)) return -1;
+  return renameatx_np(f1, map(p, b1), f2, map(q, b2), fl);
+}
+INTERPOSE(dp_renameatx_np, renameatx_np)
+static int dp_clonefile(const char *p, const char *q, uint32_t f) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (proc_refuses(q)) return -1;
+  if (proc_path(p)) return errno = ENOTSUP, -1;  // an empty or a read-only file: the caller then copies what it reads
+  return clonefile(map(p, b1), map(q, b2), f);
+}
+INTERPOSE(dp_clonefile, clonefile)
+#else
+// Linux (glibc). The 64-bit and fortified variants are separate symbols, and glibc before 2.33 has stat as __xstat.
+NEXT(int, open, const char *, int, ...)
+int open(const char *p, int flags, ...) {
+  mode_t mode = 0;
+  if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  char b[PATH_MAX];
+  return proc_served(real_open()(map(p, b), flags, mode), p, flags, __builtin_return_address(0));
+}
+NEXT(int, open64, const char *, int, ...)
+int open64(const char *p, int flags, ...) {
+  mode_t mode = 0;
+  if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  char b[PATH_MAX];
+  return proc_served(real_open64()(map(p, b), flags, mode), p, flags, __builtin_return_address(0));
+}
+NEXT(int, openat, int, const char *, int, ...)
+int openat(int fd, const char *p, int flags, ...) {
+  mode_t mode = 0;
+  if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  char b[PATH_MAX];
+  return proc_served(real_openat()(fd, map(p, b), flags, mode), p, flags, __builtin_return_address(0));
+}
+NEXT(int, openat64, int, const char *, int, ...)
+int openat64(int fd, const char *p, int flags, ...) {
+  mode_t mode = 0;
+  if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) {
+    va_list ap;
+    va_start(ap, flags);
+    mode = (mode_t)va_arg(ap, int);
+    va_end(ap);
+  }
+  char b[PATH_MAX];
+  return proc_served(real_openat64()(fd, map(p, b), flags, mode), p, flags, __builtin_return_address(0));
+}
+NEXT(int, __open_2, const char *, int)
+int __open_2(const char *p, int f) { char b[PATH_MAX]; return proc_served(real___open_2()(map(p, b), f), p, f, __builtin_return_address(0)); }
+NEXT(int, __open64_2, const char *, int)
+int __open64_2(const char *p, int f) { char b[PATH_MAX]; return proc_served(real___open64_2()(map(p, b), f), p, f, __builtin_return_address(0)); }
+NEXT(int, __openat_2, int, const char *, int)
+int __openat_2(int fd, const char *p, int f) { char b[PATH_MAX]; return proc_served(real___openat_2()(fd, map(p, b), f), p, f, __builtin_return_address(0)); }
+NEXT(int, __openat64_2, int, const char *, int)
+int __openat64_2(int fd, const char *p, int f) { char b[PATH_MAX]; return proc_served(real___openat64_2()(fd, map(p, b), f), p, f, __builtin_return_address(0)); }
+NEXT(char *, realpath, const char *, char *)
+char *realpath(const char *p, char *out) {
+  char b[PATH_MAX];
+  int device = answers_device(p);
+  char *r = real_realpath()(map(p, b), out);
+  if (r && device && !out) {
+    char *big = realloc(r, PATH_MAX);  // allocated to fit the host path: room for the device one
+    if (!big) return r;
+    r = big;
+  }
+  if (device) unmap(r ? r : out);
+  return r;
+}
+NEXT(char *, canonicalize_file_name, const char *)
+char *canonicalize_file_name(const char *p) {
+  char b[PATH_MAX];
+  int device = answers_device(p);
+  char *r = real_canonicalize_file_name()(map(p, b));
+  if (r && device) {
+    char *big = realloc(r, PATH_MAX);  // room to put the device prefix back
+    if (big) unmap(r = big);
+  }
+  return r;
+}
+NEXT(char *, getcwd, char *, size_t)
+char *getcwd(char *buf, size_t size) {
+  char t[PATH_MAX];
+  if (!active || !real_getcwd()(t, sizeof t)) return real_getcwd()(buf, size);
+  unmap(t);
+  size_t n = strlen(t) + 1;
+  if (buf && !size) return errno = EINVAL, (char *)NULL;
+  if (size && size < n) return errno = ERANGE, (char *)NULL;
+  if (!buf && !(buf = malloc(size ? size : n))) return errno = ENOMEM, (char *)NULL;
+  memcpy(buf, t, n);
+  return buf;
+}
+char *__getcwd_chk(char *buf, size_t size, size_t buflen) { (void)buflen; return getcwd(buf, size); }
+// stat and lstat are exported from glibc 2.33 on; before, only through __xstat (whose version argument is 1 on x86_64,
+// 0 on arm64). Without either, ENOSYS rather than a call through NULL.
+#if defined(__x86_64__)
+#define DP_STAT_VER 1
+#else
+#define DP_STAT_VER 0
+#endif
+#define STAT_VIA_XSTAT(name, xname, type)                                                                         \
+  static int name##_fallback(const char *p, type *s) {                                                          \
+    static int (*x)(int, const char *, type *);                                                                 \
+    if (!x) x = (int (*)(int, const char *, type *))dlsym(RTLD_NEXT, #xname);                                   \
+    if (!x) return errno = ENOSYS, -1;                                                                          \
+    return x(DP_STAT_VER, p, s);                                                                                \
+  }                                                                                                             \
+  NEXT(int, name, const char *, type *)                                                                         \
+  int name(const char *p, type *s) {                                                                            \
+    char b[PATH_MAX];                                                                                           \
+    p = map(p, b);                                                                                              \
+    return real_##name() ? real_##name()(p, s) : name##_fallback(p, s);                                         \
+  }
+STAT_VIA_XSTAT(stat, __xstat, struct stat)
+STAT_VIA_XSTAT(lstat, __lxstat, struct stat)
+STAT_VIA_XSTAT(stat64, __xstat64, struct stat64)
+STAT_VIA_XSTAT(lstat64, __lxstat64, struct stat64)
+// glibc before 2.33 called stat through these; since, they are compat symbols dlsym may not hand out, so they go through
+// the exported calls (which map) rather than the next definition.
+int __xstat(int v, const char *p, struct stat *s) { (void)v; return stat(p, s); }
+int __lxstat(int v, const char *p, struct stat *s) { (void)v; return lstat(p, s); }
+int __xstat64(int v, const char *p, struct stat64 *s) { (void)v; return stat64(p, s); }
+int __lxstat64(int v, const char *p, struct stat64 *s) { (void)v; return lstat64(p, s); }
+NEXT(int, fstatat, int, const char *, struct stat *, int)
+int fstatat(int fd, const char *p, struct stat *s, int f) {
+  char b[PATH_MAX];
+  p = map(p, b);
+  if (real_fstatat()) return real_fstatat()(fd, p, s, f);
+  static int (*x)(int, int, const char *, struct stat *, int);
+  if (!x) x = (int (*)(int, int, const char *, struct stat *, int))dlsym(RTLD_NEXT, "__fxstatat");
+  return x ? x(DP_STAT_VER, fd, p, s, f) : (errno = ENOSYS, -1);
+}
+NEXT(int, fstatat64, int, const char *, struct stat64 *, int)
+int fstatat64(int fd, const char *p, struct stat64 *s, int f) {
+  char b[PATH_MAX];
+  p = map(p, b);
+  if (real_fstatat64()) return real_fstatat64()(fd, p, s, f);
+  static int (*x)(int, int, const char *, struct stat64 *, int);
+  if (!x) x = (int (*)(int, int, const char *, struct stat64 *, int))dlsym(RTLD_NEXT, "__fxstatat64");
+  return x ? x(DP_STAT_VER, fd, p, s, f) : (errno = ENOSYS, -1);
+}
+int __fxstatat(int v, int fd, const char *p, struct stat *s, int f) { (void)v; return fstatat(fd, p, s, f); }
+int __fxstatat64(int v, int fd, const char *p, struct stat64 *s, int f) { (void)v; return fstatat64(fd, p, s, f); }
+NEXT(int, statx, int, const char *, int, unsigned int, struct statx *)
+int statx(int fd, const char *p, int f, unsigned int m, struct statx *s) {
+  char b[PATH_MAX];
+  return real_statx() ? real_statx()(fd, map(p, b), f, m, s) : (errno = ENOSYS, -1);  // glibc 2.28 on
+}
+WRAP1(int, access, (const char *p, int m), (p, m), const char *, int)
+NEXT(int, faccessat, int, const char *, int, int)
+int faccessat(int fd, const char *p, int m, int f) { char b[PATH_MAX]; return real_faccessat()(fd, map(p, b), m, f); }
+WRAP1(int, euidaccess, (const char *p, int m), (p, m), const char *, int)
+WRAP1(int, mkdir, (const char *p, mode_t m), (p, m), const char *, mode_t)
+NEXT(int, mkdirat, int, const char *, mode_t)
+int mkdirat(int fd, const char *p, mode_t m) { char b[PATH_MAX]; return real_mkdirat()(fd, map(p, b), m); }
+WRAP1(int, rmdir, (const char *p), (p), const char *)
+WRAP1(int, unlink, (const char *p), (p), const char *)
+NEXT(int, unlinkat, int, const char *, int)
+int unlinkat(int fd, const char *p, int f) { char b[PATH_MAX]; return real_unlinkat()(fd, map(p, b), f); }
+WRAP1(DIR *, opendir, (const char *p), (p), const char *)
+WRAP1(int, chmod, (const char *p, mode_t m), (p, m), const char *, mode_t)
+NEXT(int, fchmodat, int, const char *, mode_t, int)
+int fchmodat(int fd, const char *p, mode_t m, int f) { char b[PATH_MAX]; return real_fchmodat()(fd, map(p, b), m, f); }
+WRAP1(int, chown, (const char *p, uid_t u, gid_t g), (p, u, g), const char *, uid_t, gid_t)
+WRAP1(int, lchown, (const char *p, uid_t u, gid_t g), (p, u, g), const char *, uid_t, gid_t)
+NEXT(int, fchownat, int, const char *, uid_t, gid_t, int)
+int fchownat(int fd, const char *p, uid_t u, gid_t g, int f) { char b[PATH_MAX]; return real_fchownat()(fd, map(p, b), u, g, f); }
+WRAP1(int, utime, (const char *p, const struct utimbuf *t), (p, t), const char *, const struct utimbuf *)
+WRAP1(int, utimes, (const char *p, const struct timeval t[2]), (p, t), const char *, const struct timeval *)
+WRAP1(int, lutimes, (const char *p, const struct timeval t[2]), (p, t), const char *, const struct timeval *)
+NEXT(int, utimensat, int, const char *, const struct timespec *, int)
+int utimensat(int fd, const char *p, const struct timespec t[2], int f) { char b[PATH_MAX]; return real_utimensat()(fd, map(p, b), t, f); }
+WRAP1(int, statfs, (const char *p, struct statfs *s), (p, s), const char *, struct statfs *)
+WRAP1(int, statfs64, (const char *p, struct statfs64 *s), (p, s), const char *, struct statfs64 *)
+WRAP1(int, statvfs, (const char *p, struct statvfs *s), (p, s), const char *, struct statvfs *)
+WRAP1(int, statvfs64, (const char *p, struct statvfs64 *s), (p, s), const char *, struct statvfs64 *)
+WRAP1(int, truncate, (const char *p, off_t n), (p, n), const char *, off_t)
+WRAP1(int, truncate64, (const char *p, off64_t n), (p, n), const char *, off64_t)
+WRAP1(ssize_t, readlink, (const char *p, char *o, size_t n), (p, o, n), const char *, char *, size_t)
+NEXT(ssize_t, readlinkat, int, const char *, char *, size_t)
+ssize_t readlinkat(int fd, const char *p, char *o, size_t n) { char b[PATH_MAX]; return real_readlinkat()(fd, map(p, b), o, n); }
+WRAP1(long, pathconf, (const char *p, int n), (p, n), const char *, int)
+WRAP1(int, chdir, (const char *p), (p), const char *)
+WRAP1(int, mknod, (const char *p, mode_t m, dev_t d), (p, m, d), const char *, mode_t, dev_t)
+WRAP1(int, mkfifo, (const char *p, mode_t m), (p, m), const char *, mode_t)
+WRAP1(int, creat, (const char *p, mode_t m), (p, m), const char *, mode_t)
+WRAP1(int, creat64, (const char *p, mode_t m), (p, m), const char *, mode_t)
+WRAP1(FILE *, fopen, (const char *p, const char *m), (p, m), const char *, const char *)
+WRAP1(FILE *, fopen64, (const char *p, const char *m), (p, m), const char *, const char *)
+WRAP1(FILE *, freopen, (const char *p, const char *m, FILE *f), (p, m, f), const char *, const char *, FILE *)
+WRAP1(FILE *, freopen64, (const char *p, const char *m, FILE *f), (p, m, f), const char *, const char *, FILE *)
+WRAP1(ssize_t, getxattr, (const char *p, const char *k, void *v, size_t n), (p, k, v, n), const char *, const char *, void *, size_t)
+WRAP1(ssize_t, lgetxattr, (const char *p, const char *k, void *v, size_t n), (p, k, v, n), const char *, const char *, void *, size_t)
+WRAP1(int, setxattr, (const char *p, const char *k, const void *v, size_t n, int f), (p, k, v, n, f), const char *, const char *, const void *, size_t, int)
+WRAP1(int, lsetxattr, (const char *p, const char *k, const void *v, size_t n, int f), (p, k, v, n, f), const char *, const char *, const void *, size_t, int)
+WRAP1(int, removexattr, (const char *p, const char *k), (p, k), const char *, const char *)
+WRAP1(int, lremovexattr, (const char *p, const char *k), (p, k), const char *, const char *)
+WRAP1(ssize_t, listxattr, (const char *p, char *k, size_t n), (p, k, n), const char *, char *, size_t)
+WRAP1(ssize_t, llistxattr, (const char *p, char *k, size_t n), (p, k, n), const char *, char *, size_t)
+WRAP1(int, remove, (const char *p), (p), const char *)
+// mkstemp and the like: [tail] is how many of the template's last bytes the call fills in.
+#define TEMPLATE(name, tail, params, args, ...)                                                                    \
+  NEXT(int, name, __VA_ARGS__)                                                                                  \
+  int name params {                                                                                             \
+    char b[PATH_MAX];                                                                                           \
+    if (map(t, b) == t) return real_##name() args;                                                              \
+    char *t0 = t;                                                                                               \
+    t = b;                                                                                                      \
+    int fd = real_##name() args;                                                                                \
+    if (fd >= 0) filled(t0, b, tail);                                                                           \
+    return fd;                                                                                                  \
+  }
+TEMPLATE(mkstemp, 6, (char *t), (t), char *)
+TEMPLATE(mkstemp64, 6, (char *t), (t), char *)
+TEMPLATE(mkostemp, 6, (char *t, int fl), (t, fl), char *, int)
+TEMPLATE(mkostemp64, 6, (char *t, int fl), (t, fl), char *, int)
+TEMPLATE(mkstemps, 6 + (size_t)sfx, (char *t, int sfx), (t, sfx), char *, int)
+TEMPLATE(mkstemps64, 6 + (size_t)sfx, (char *t, int sfx), (t, sfx), char *, int)
+TEMPLATE(mkostemps, 6 + (size_t)sfx, (char *t, int sfx, int fl), (t, sfx, fl), char *, int, int)
+TEMPLATE(mkostemps64, 6 + (size_t)sfx, (char *t, int sfx, int fl), (t, sfx, fl), char *, int, int)
+NEXT(char *, mkdtemp, char *)
+char *mkdtemp(char *t) {
+  char b[PATH_MAX];
+  if (map(t, b) == t) return real_mkdtemp()(t);
+  if (!real_mkdtemp()(b)) return NULL;
+  filled(t, b, 6);
+  return t;
+}
+// glibc's own calls inside these (scandir's opendir, glob's and the walks' lstat) do not go through a preload.
+typedef int (*scan_sel)(const struct dirent *);
+typedef int (*scan_cmp)(const struct dirent **, const struct dirent **);
+typedef int (*scan_sel64)(const struct dirent64 *);
+typedef int (*scan_cmp64)(const struct dirent64 **, const struct dirent64 **);
+WRAP1(int, scandir, (const char *p, struct dirent ***l, scan_sel s, scan_cmp c), (p, l, s, c), const char *, struct dirent ***, scan_sel, scan_cmp)
+WRAP1(int, scandir64, (const char *p, struct dirent64 ***l, scan_sel64 s, scan_cmp64 c), (p, l, s, c), const char *, struct dirent64 ***, scan_sel64, scan_cmp64)
+typedef int (*glob_err)(const char *, int);
+NEXT(int, glob, const char *, int, glob_err, glob_t *)
+int glob(const char *p, int f, glob_err e, glob_t *g) {
+  char b[PATH_MAX];
+  const char *m = map(p, b);
+  int r = real_glob()(m, f, e, g);
+  if (m != p) unmap_glob(g);
+  return r;
+}
+typedef int (*nftw_cb)(const char *, const struct stat *, int, struct FTW *);
+typedef int (*ftw_cb)(const char *, const struct stat *, int);
+NEXT(int, nftw, const char *, nftw_cb, int, int)
+int nftw(const char *p, nftw_cb fn, int fds, int f) {
+  char b[PATH_MAX];
+  const char *m = map(p, b);
+  if (m == p) return real_nftw()(p, fn, fds, f);
+  nftw_cb was = nftw_fn;
+  nftw_fn = fn;
+  int r = real_nftw()(m, nftw_tramp, fds, f);
+  nftw_fn = was;
+  return r;
+}
+NEXT(int, ftw, const char *, ftw_cb, int)
+int ftw(const char *p, ftw_cb fn, int fds) {
+  char b[PATH_MAX];
+  const char *m = map(p, b);
+  if (m == p) return real_ftw()(p, fn, fds);
+  ftw_cb was = ftw_fn;
+  ftw_fn = fn;
+  int r = real_ftw()(m, ftw_tramp, fds);
+  ftw_fn = was;
+  return r;
+}
+typedef int (*fts_cmp)(const FTSENT **, const FTSENT **);
+NEXT(FTS *, fts_open, char *const *, int, fts_cmp)
+FTS *fts_open(char *const *argv, int o, fts_cmp c) {
+  char *store[FTS_MAX], bufs[FTS_MAX][PATH_MAX];
+  return real_fts_open()(fts_paths(argv, store, bufs, FTS_MAX), o, c);
+}
+NEXT(int, inotify_add_watch, int, const char *, uint32_t)
+int inotify_add_watch(int fd, const char *p, uint32_t m) { char b[PATH_MAX]; return real_inotify_add_watch()(fd, map(p, b), m); }
+WRAP2(int, rename, (const char *p, const char *q), (p, q), const char *, const char *)
+WRAP2(int, link, (const char *p, const char *q), (p, q), const char *, const char *)
+WRAP2(int, symlink, (const char *p, const char *q), (p, q), const char *, const char *)
+NEXT(int, renameat, int, const char *, int, const char *)
+int renameat(int f1, const char *p, int f2, const char *q) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  return real_renameat()(f1, map(p, b1), f2, map(q, b2));
+}
+NEXT(int, renameat2, int, const char *, int, const char *, unsigned int)
+int renameat2(int f1, const char *p, int f2, const char *q, unsigned int fl) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  if (!real_renameat2()) return errno = ENOSYS, -1;  // glibc 2.28 on
+  return real_renameat2()(f1, map(p, b1), f2, map(q, b2), fl);
+}
+NEXT(int, linkat, int, const char *, int, const char *, int)
+int linkat(int f1, const char *p, int f2, const char *q, int fl) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  return real_linkat()(f1, map(p, b1), f2, map(q, b2), fl);
+}
+NEXT(int, symlinkat, const char *, int, const char *)
+int symlinkat(const char *p, int fd, const char *q) {
+  char b1[PATH_MAX], b2[PATH_MAX];
+  return real_symlinkat()(map(p, b1), fd, map(q, b2));
+}
+#endif
+
+// --- dev.apksim.DevicePaths
+
+/** Whether this library was put in front of libc at the process's start (only then are calls rewritten). */
+#ifdef __APPLE__
+// Read once, then taken out of the environment: dyld has loaded what it names, and a child process must not inherit it.
+// Where macOS passes DYLD_* on (System Integrity Protection off, as on GitHub's Mac runners), dyld ends every arm64e
+// system command started with it: the JVM's -XX:OnError shell, so a native crash had no summary, or an app's own exec.
+static int was_preloaded;
+__attribute__((constructor)) static void take_preload_variable(void) {
+  const char *v = getenv("DYLD_INSERT_LIBRARIES");
+  was_preloaded = v && strstr(v, "devicepaths") != NULL;
+  if (!was_preloaded) return;
+  setenv("APKSIM_PRELOADED", v, 1);  // for a cold restart, which execs the next JVM itself (standby.c nativeExec)
+  unsetenv("DYLD_INSERT_LIBRARIES");
+}
+static int preloaded(void) { return was_preloaded; }
+#else
+static int preloaded(void) {
+  const char *v = getenv("LD_PRELOAD");
+  return v && strstr(v, "devicepaths") != NULL;
+}
+#endif
+
+JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativePreloaded(JNIEnv *env, jclass c) {
+  (void)env, (void)c;
+  return preloaded() ? JNI_TRUE : JNI_FALSE;
+}
+
+/** The original realpath (calls made in this file are not rewritten on macOS; on Linux, the next definition). */
+static char *real_path(const char *p, char *out) {
+#ifdef __APPLE__
+  return realpath(p, out);
+#else
+  return real_realpath()(p, out);
+#endif
+}
+
+/** [f] (absolute) into [dst] without trailing slashes, and its realpath into [dst_real]; 0 if it is not usable. */
+static int set_folder(const char *f, char *dst, size_t *len, char *dst_real, size_t *real_len) {
+  size_t n = strlen(f);
+  if (f[0] != '/' || n < 2 || n + 1 >= PATH_MAX) return 0;
+  memcpy(dst, f, n + 1);
+  while (*len = strlen(dst), *len > 1 && dst[*len - 1] == '/') dst[*len - 1] = 0;
+  char r[PATH_MAX];
+  if (real_path(dst, r)) {
+    memcpy(dst_real, r, strlen(r) + 1);
+    *real_len = strlen(dst_real);
+  } else {
+    dst_real[0] = 0;
+    *real_len = 0;
+  }
+  return 1;
+}
+
+/**
+ * Map DEVICE_ROOT and its aliases to [folder] (absolute, existing), the rest of /storage to [skeleton]/storage (a folder
+ * holding storage/emulated/0 and storage/self/primary, empty, so the ancestors exist), or stop mapping with null.
+ */
+JNIEXPORT jboolean JNICALL Java_dev_apksim_DevicePaths_nativeMap(JNIEnv *env, jclass c, jstring folder, jstring skeleton) {
+  (void)c;
+  if (!folder) {
+    active = 0;
+    return JNI_TRUE;
+  }
+  const char *f = (*env)->GetStringUTFChars(env, folder, NULL);
+  if (!f) return JNI_FALSE;
+  const char *k = skeleton ? (*env)->GetStringUTFChars(env, skeleton, NULL) : NULL;
+  active = 0;
+  jboolean ok = JNI_FALSE;
+  if (set_folder(f, host, &host_len, host_real, &host_real_len)) {
+    if (!k || !set_folder(k, skel, &skel_len, skel_real, &skel_real_len)) skel_len = skel_real_len = 0;
+    __sync_synchronize();
+    active = 1;
+    ok = JNI_TRUE;
+  }
+  if (k) (*env)->ReleaseStringUTFChars(env, skeleton, k);
+  (*env)->ReleaseStringUTFChars(env, folder, f);
+  return ok;
+}
+
+/**
+ * The app's process, for /proc: its name, uid and start ([startMs] on SystemClock.elapsedRealtime), and on a Mac (for
+ * the processors' files in /sys too) the memory and processors the app is told of and [folder] (absolute, its parent exists) for the files. [starts]: it starts
+ * now, before an app's first code and at each test's setup; else only what is known of it changed.
+ */
+JNIEXPORT void JNICALL Java_dev_apksim_DevicePaths_nativeProcess(JNIEnv *env, jclass c, jstring folder, jstring name, jint uid, jboolean starts,
+                                                                 jlong startMs, jlong total, jlong available, jlong mfree, jint cpus) {
+  (void)c;
+  const char *f = (*env)->GetStringUTFChars(env, folder, NULL);
+  const char *s = f ? (*env)->GetStringUTFChars(env, name, NULL) : NULL;
+  if (s) {
+    pthread_mutex_lock(&proc_lock);
+    snprintf(app_name, sizeof app_name, "%s", s);
+    // As the runtime names a process: the end of a name with a dot in it, which tells more than the start.
+    size_t n = strlen(s);
+    snprintf(app_comm, sizeof app_comm, "%s", n > 15 && strchr(s, '.') ? s + n - 15 : s);
+    app_uid = uid;
+    proc_start = startMs / 10;
+#ifdef __APPLE__
+    if (starts || !proc_on) {
+      struct timespec now = {0};
+      clock_gettime(CLOCK_MONOTONIC, &now);
+      proc_start_native = now.tv_sec * 100LL + now.tv_nsec / 10000000;
+    }
+    mem_total_kb = total >> 10, mem_available_kb = available >> 10, mem_free_kb = mfree >> 10;
+    proc_cpus = cpus;
+    if (!proc_root_len && strlen(f) + 64 < PATH_MAX) {
+      snprintf(proc_root, sizeof proc_root, "%s", f);
+      proc_root_len = strlen(proc_root);
+    }
+    int ready = proc_root_len > 0;
+#else
+    (void)starts, (void)total, (void)available, (void)mfree, (void)cpus;
+    int ready = 1;
+#endif
+    pthread_mutex_unlock(&proc_lock);
+    __sync_synchronize();
+    proc_on = ready;
+    (*env)->ReleaseStringUTFChars(env, name, s);
+  }
+  if (f) (*env)->ReleaseStringUTFChars(env, folder, f);
+}

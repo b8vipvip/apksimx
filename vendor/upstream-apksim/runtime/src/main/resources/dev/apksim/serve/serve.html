@@ -1,0 +1,2302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>apksim</title>
+<style>
+:root {
+  --bg: #f5f4fb; --panel: #fff; --ink: #211b36; --muted: #666079; --line: #dedbe9; --dots: #dedbeb;
+  --accent: #5e3cc0; --accent-ink: #fff; --bezel: #171424; --warn: #b3261e; --ok: #1e7b34;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15131e; --panel: #201e2c; --ink: #f1eefb; --muted: #b4afc8; --line: #403c51; --dots: #312e40;
+    --accent: #c2b1ff; --accent-ink: #24134e; --bezel: #08070d; --warn: #ff998e; --ok: #aeed98;
+  }
+}
+* { box-sizing: border-box; }
+/* The attribute wins over a rule's display (a .card or .row is flex): without this, cards and rows the page hides
+   (the app's link, Show in Simulator, Fit to tab, the view-only link, the adb shell) were shown anyway. */
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; }
+body { background: var(--bg); color: var(--ink); font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  display: flex; flex-direction: column; accent-color: var(--accent); }
+header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 20px; background: var(--panel);
+  border-bottom: 1px solid var(--line); }
+header h1 { display: flex; align-items: center; gap: 7px; font-size: 20px; margin: 0 8px 0 0; letter-spacing: -.025em; }
+header label { display: flex; align-items: center; gap: 5px; padding: 6px 4px; cursor: pointer; }
+header input { margin: 0; width: 15px; height: 15px; }
+select, input[type=text], button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 9px; min-height: 34px; max-width: 100%; }
+input::placeholder { color: var(--muted); }
+select { cursor: pointer; text-overflow: ellipsis; }
+header select { max-width: 170px; background: var(--bg); }
+@media (min-width: 761px) and (max-width: 1060px) {
+  header { gap: 6px; padding: 10px 12px; }
+  header select { max-width: 122px; }
+}
+button { cursor: pointer; font-weight: 550; display: inline-flex; gap: 6px; align-items: center; justify-content: center; }
+button:hover:not(:disabled), select:hover { border-color: var(--accent); color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary, button.primary:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+button.primary:hover:not(:disabled) { filter: brightness(1.12); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.run-actions { display: flex; gap: 8px; margin-left: auto; }
+#start, #stop { min-width: 76px; }
+#stop:not(:disabled) { color: var(--warn); }
+main { flex: 1; display: flex; min-height: 0; background: radial-gradient(var(--dots) .9px, transparent 1px) center / 18px 18px; }
+#stage { flex: 1; margin: 20px; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; position: relative; }
+#bezel { background: var(--bezel); padding: 10px; border-radius: 22px; box-shadow: 0 18px 38px -12px #1b11364d, 0 4px 10px #17113124; position: relative;
+  line-height: 0; }
+#screen { display: block; border-radius: 12px; background: #000; touch-action: none; outline: none; cursor: default; }
+#bezel.typing { box-shadow: 0 0 0 2px var(--accent), 0 6px 30px rgba(0,0,0,.25); }
+/* A skin (docs/serve.md "Skins"): the frame image over the canvas (its hole shows the screen; clicks pass through it to
+   the canvas, whose own box maps them), the canvas at the frame's screen, black in the hole around it. */
+#bezel.skinned { padding: 0; background: transparent; box-shadow: none; border-radius: 0; }
+#bezel.skinned #screen { position: absolute; }
+#skinFrame { position: absolute; pointer-events: none; z-index: 2; transform-origin: 50% 50%; }
+#skinHole { position: absolute; background: #000; }
+#skinFrame[hidden], #skinHole[hidden] { display: none; }
+/* Fill (a session on this Mac, docs/beam.md phase 3): the display is the stage's size, one frame pixel per screen pixel,
+   pinned top left (a frame from before a resize is never stretched). */
+body.fill #stage { align-items: flex-start; justify-content: flex-start; overflow: hidden; }
+body.fill #bezel { padding: 0; border-radius: 0; box-shadow: none; background: transparent; }
+body.fill #screen { border-radius: 0; }
+body.fill #overlay { inset: 0; border-radius: 0; }
+#moveChip { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 3; padding: 6px 12px; border-radius: 999px;
+  background: rgba(0,0,0,.72); color: #fff; font-size: 12px; line-height: 1.3; white-space: nowrap; pointer-events: none; }
+#keys { position: absolute; left: 10px; top: 10px; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none;
+  pointer-events: none; }
+#overlay { position: absolute; inset: 10px; border-radius: 12px; display: flex; flex-direction: column; gap: 10px; align-items: center;
+  justify-content: center; text-align: center; padding: 24px; background: rgba(0,0,0,.62); color: #fff; line-height: 1.4; font-size: 14px; }
+#overlay[hidden] { display: none; }
+#overlay button { background: #fff; color: #111; border: 0; }
+#empty { color: var(--muted); max-width: 350px; text-align: center; font-size: 15px; line-height: 1.55; text-wrap: balance; }
+#empty h2 { font-size: 26px; letter-spacing: -.025em; line-height: 1.2; color: var(--ink); margin: 16px 0 10px; }
+#empty p { margin: 0; }
+aside { width: 296px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--panel);
+  border-left: 1px solid var(--line); overflow-y: auto; }
+.card { padding: 18px 20px; display: flex; flex-direction: column; gap: 9px; border-bottom: 1px solid var(--line); }
+.card h2 { margin: 0 0 3px; font-size: 15px; letter-spacing: -.02em; font-weight: 650; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row > * { flex: 1; }
+.row > input[type=text] { min-width: 0; background: var(--bg); }
+aside > .hint { padding: 16px 20px; }
+button svg { flex-shrink: 0; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+#copy, #share { color: var(--accent); }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 10px; margin: 0; font-variant-numeric: tabular-nums; }
+dt { color: var(--muted); }
+dd { font-weight: 550; margin: 0; text-align: right; }
+#log { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); max-height: 140px; overflow-y: auto;
+  white-space: pre-wrap; word-break: break-all; }
+#shellOut { font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; max-height: 180px; overflow-y: auto; white-space: pre-wrap;
+  word-break: break-all; margin: 6px 0 0; }
+#permission { box-shadow: inset 4px 0 var(--accent); background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
+#permText { overflow-wrap: anywhere; }
+/* serve --offer-install: how a Mac visitor without apksim gets it, to go on with this session there. */
+#getMacCmd { font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; padding: 6px 8px; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+#getMacCmd:focus-visible, #getMac button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#getMacClose { align-self: flex-start; border: 0; background: none; padding: 0; min-height: 0; color: var(--muted); text-decoration: underline; }
+/* Empty, out of the way but not display:none: a live region must be in the accessibility tree before its first
+   message, or a screen reader may not announce it. */
+#getMacState:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#permission[hidden] { display: none; }
+#linkbox[hidden] { display: none; }
+.hint { color: var(--muted); font-size: 12px; }
+/* Embedded in another page (?embed=1): only the screen and the device controls; controls=0 leaves the screen alone. */
+body.embed header, body.embed .stats, body.embed .hint, body.embed #copyRow, body.embed #linkbox { display: none; }
+body.embed main { padding: 8px; gap: 8px; background: var(--bg); }
+body.embed #stage { margin: 0; }
+body.embed .card { padding: 10px; }
+body.embed aside { width: 200px; }
+body.embed.bare aside > .card:not(#permission):not(#applink) { display: none; }
+body.embed.bare aside { width: auto; border: 0; }
+/* A share link (?join=ID&key=KEY, docs/serve.md "Shared sessions"): the screen and the stream's figures, nothing to press. */
+body.viewer header > :not(h1):not(#watching), body.viewer aside > .card:not(.stats), body.viewer aside > .hint, body.viewer #keys { display: none; }
+body.viewer #screen { cursor: default; }
+#watching { font-size: 13px; opacity: .8; }
+@media (max-width: 760px) {
+  /* The page scrolls instead: the screen keeps most of the viewport, the controls come below it. */
+  html, body { height: auto; }
+  main { flex-direction: column; flex: none; }
+  #stage { flex: none; height: 78vh; min-height: 320px; }
+  aside { width: auto; overflow: visible; border-left: 0; border-top: 1px solid var(--line); }
+  header { padding: 12px; }
+  header h1 { width: 100%; }
+  header select { flex: 1 1 40%; max-width: 100%; min-width: 0; }
+  #app { flex-basis: 50%; }
+  #skin { flex-basis: 45%; }
+  #start, #stop { min-width: 70px; }
+  #stage { margin: 14px; }
+  body:not(.embed) #stage:has(#empty:not([hidden])) { height: auto; }
+}
+@media (max-height: 480px) and (min-width: 761px) {
+  #empty svg { display: none; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>
+    <svg viewBox="0 0 40 40" aria-hidden="true" width="32" height="32">
+      <g id="app-mark">
+        <rect x="11" y="4" width="24" height="33" rx="6" fill="#9575ff" transform="rotate(12 23 20)"/>
+        <rect x="3" y="2" width="25" height="36" rx="6" fill="#241849" stroke="#c5b6ff" stroke-width="2"/>
+        <path d="m10 14 5 5-5 5m7 1h4" fill="none" stroke="#c6fe9e" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </svg>
+    apksim
+  </h1>
+  <select id="app" aria-label="App"><option value="">Choose an app…</option></select>
+  <button id="uploadBtn" title="Upload an APK">Upload APK…</button>
+  <input id="file" type="file" accept=".apk,application/vnd.android.package-archive" hidden>
+  <select id="device" aria-label="Device">
+    <option value="phone">Phone</option><option value="foldable">Foldable</option><option value="tablet">Tablet</option>
+    <option value="desktop">Desktop</option><option value="tv">TV</option>
+    <option value="watch">Watch</option><option value="watch-small">Watch (small)</option><option value="watch-large">Watch (large)</option>
+  </select>
+  <select id="skin" aria-label="Skin" title="A device frame around the screen, and its device (docs/skins.md)"><option value="off">No skin</option></select>
+  <label><input id="dark" type="checkbox"> Dark</label>
+  <select id="runOn" aria-label="Where the app runs" hidden title="Run the app on this server, or on this Mac with its own apksim (docs/beam.md)">
+    <option value="server">On the server</option><option value="mac">On this Mac</option>
+  </select>
+  <button id="macVersion" hidden title="Switch this Mac's apksim to the version this site runs. apksim asks you on this Mac first; apksim use default goes back"></button>
+  <label id="moveDataBox" hidden title="Moving this session to this Mac takes the app's data with it (what it saved: files, databases, settings, /sdcard; not the screen it is on): the app quits on the server first, so its last frame stays still for a moment"><input id="moveData" type="checkbox" checked> With its data</label>
+  <label id="soundBox" title="Hear the app's sound in this tab (docs/serve.md, Sound). Browsers start sound only after a click or tap on the page; this box is that gesture"><input id="sound" type="checkbox"> Sound</label>
+  <label id="keepBox" hidden title="When this session ends, keep the app and its data on this Mac (its sign-ins too) instead of erasing them; apksim beam saved lists what is kept, apksim beam run ID opens it"><input id="keep" type="checkbox"> Keep on this Mac</label>
+  <div class="run-actions">
+    <button id="start" class="primary" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4v16l13-8z"/></svg>Start</button>
+    <button id="stop" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M5 5h14v14H5z"/></svg>Stop</button>
+  </div>
+</header>
+<main>
+  <div id="stage">
+    <div id="empty">
+      <svg aria-hidden="true" width="88" height="88" viewBox="0 0 40 40"><use href="#app-mark"/></svg>
+      <h2>Run an Android app</h2>
+      <p>Choose an app or upload an APK to the server, then press <strong>Start</strong>. Click, scroll and type directly on the device.</p>
+    </div>
+    <div id="moveChip" hidden></div>
+    <div id="bezel" hidden>
+      <div id="skinHole" hidden></div>
+      <canvas id="screen" width="822" height="1782"></canvas>
+      <img id="skinFrame" alt="" hidden>
+      <textarea id="keys" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Keyboard input to the app"></textarea>
+      <div id="overlay" hidden><div id="overlayText"></div><button id="overlayBtn" hidden></button></div>
+    </div>
+  </div>
+  <aside>
+    <section class="card" id="getMac" hidden aria-labelledby="getMacTitle">
+      <h2 id="getMacTitle">Run it on your Mac</h2>
+      <div>apksim runs Android apps on Apple Silicon Macs. With it this app runs on your Mac, at up to 120 fps, with adb and
+        offline, and this session moves there with its data. In Terminal:</div>
+      <pre id="getMacCmd" tabindex="0" role="region" aria-label="Install commands">brew install aglose/apksim/apksim && apksim beam install</pre>
+      <div class="row"><button id="getMacCopy">Copy</button><button id="getMacGo" class="primary">Continue on this Mac</button></div>
+      <div id="getMacState" role="status" aria-live="polite"></div>
+      <button id="getMacClose">Not now</button>
+    </section>
+    <div class="card" id="permission" hidden>
+      <h2>Permission request</h2>
+      <div id="permText"></div>
+      <div class="row"><button id="permAllow" class="primary">Allow</button><button id="permDeny">Don't allow</button></div>
+    </div>
+    <div class="card" id="applink" hidden>
+      <h2 id="applinkTitle">The app opened a link</h2>
+      <div id="applinkText" style="word-break: break-all"></div>
+      <div class="row"><a id="applinkOpen" target="_blank" rel="noopener noreferrer">Open in a new tab</a><button id="applinkClose">Dismiss</button></div>
+      <div id="applinkBack" hidden>
+        <div id="applinkHint"></div>
+        <div class="row"><input id="applinkUrl" type="text" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="The final address of the sign-in"><button id="applinkSend" class="primary">Send to the app</button></div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Device</h2>
+      <div class="row">
+        <button id="back" title="Back (Esc)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M18 4 5 12l13 8z"/></svg>Back</button>
+        <button id="home" title="Home"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0"/></svg>Home</button>
+      </div>
+      <div class="row">
+        <button id="rotl" title="Rotate left"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>Rotate left</button>
+        <button id="rotr" title="Rotate right"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M21 4v6h-6m6 0a9 9 0 1 0-2 8"/></svg>Rotate right</button>
+      </div>
+      <div class="row">
+        <select id="fontscale" aria-label="Text size">
+          <option value="0.85">Text 85%</option><option value="1" selected>Text 100%</option><option value="1.15">Text 115%</option>
+          <option value="1.3">Text 130%</option><option value="1.5">Text 150%</option><option value="2">Text 200%</option>
+        </select>
+        <input id="locale" type="text" placeholder="Locale, e.g. fr-FR" aria-label="Locale">
+      </div>
+      <div class="row"><input id="url" type="text" placeholder="Deep link URL" aria-label="Deep link"><button id="go" style="flex:0">Open</button></div>
+      <div class="row" id="macRow" hidden title="On this Mac (docs/beam.md): the display at the device's size, or the page's own, one pixel per screen pixel; the same display in apksim's own window">
+        <select id="fitMode" aria-label="Display size"><option value="device">Device size</option><option value="fill">Fill the page</option></select>
+        <button id="showSim" title="Show this session in apksim's window on this Mac">Show in Simulator</button>
+      </div>
+      <div class="row" id="fitRow" hidden><button id="fitTab" title="The simulator window set the size: take it back to this page's">Fit to tab</button></div>
+      <div class="row" id="copyRow"><button id="copy">Copy link to this state</button></div>
+      <div class="row" id="shareRow" hidden title="A link with which others watch this session: they see the screen, and can press nothing. It works until the session ends."><button id="share">Copy view-only link</button><span id="viewers" style="flex:0;white-space:nowrap"></span></div>
+      <div class="row" id="linkbox" hidden><input id="link" type="text" readonly aria-label="Link"></div>
+    </div>
+    <div class="card" id="shellCard" hidden>
+      <h2>adb shell</h2>
+      <div class="row"><input id="shellLine" type="text" placeholder="am start -n PKG/.Activity" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="adb shell command"><button id="shellRun" style="flex:0">Run</button></div>
+      <div class="hint" id="shellHint"></div>
+      <pre id="shellOut" hidden></pre>
+    </div>
+    <div class="card stats">
+      <h2>Stream</h2>
+      <dl>
+        <dt>Frames/s</dt><dd id="fps">–</dd>
+        <dt>Input → screen</dt><dd id="inLat">–</dd>
+        <dt>Frame → screen</dt><dd id="frLat">–</dd>
+        <dt>Encode</dt><dd id="enc">–</dd>
+        <dt>Frame size</dt><dd id="kb">–</dd>
+        <dt>Bandwidth</dt><dd id="rate">–</dd>
+      </dl>
+    </div>
+    <div class="card stats">
+      <h2>Session</h2>
+      <dl>
+        <dt>Started in</dt><dd id="ff">–</dd>
+        <dt>Memory</dt><dd id="mem">–</dd>
+        <dt>Stops if idle</dt><dd id="idle">–</dd>
+      </dl>
+      <div id="log"></div>
+    </div>
+    <!--apksim:report-->
+    <div class="hint">Keyboard: click the screen, then type. Esc is Back; Ctrl or ⌘ shortcuts reach the app as Ctrl;
+      Shift+Esc returns the keyboard to this page.</div>
+  </aside>
+</main>
+<script>
+"use strict";
+// The page is only ever served at a folder ("/", "/sim/"): reached as "/sim" through a proxy that strips its prefix,
+// add the slash first, or every relative URL below would resolve against the proxy's root.
+const redirecting = !location.pathname.endsWith("/");
+if (redirecting) location.replace(location.pathname + "/" + location.search + location.hash);
+const $ = id => document.getElementById(id);
+const canvas = $("screen"), ctx = canvas.getContext("2d");
+const KEYS = { Backspace: "DEL", Delete: "FORWARD_DEL", Enter: "ENTER", Tab: "TAB", ArrowLeft: "DPAD_LEFT", ArrowRight: "DPAD_RIGHT",
+  ArrowUp: "DPAD_UP", ArrowDown: "DPAD_DOWN", Home: "MOVE_HOME", End: "MOVE_END", PageUp: "PAGE_UP", PageDown: "PAGE_DOWN" };
+const params = new URLSearchParams(location.search);
+const state = { app: params.get("app") || "", device: params.get("device") || "", appearance: params.get("appearance") || "light",
+  locale: params.get("locale") || "", fontscale: params.get("fontscale") || "", open: params.get("open") || "",
+  orientation: params.get("orientation") || "", skin: params.get("skin") || "" };
+let ws = null, ended = false, onHome = false, frameW = 0, frameH = 0;
+let streamW = 0, streamH = 0;  // the last frame's own size: smaller than frameW x frameH (the device's) under a viewport
+// Embedded (?embed=1, docs/serve.md): the host page picks the app; a token in the frame's URL is kept in memory and
+// sent with this page's own requests (a cross-site frame gets no SameSite cookie), and taken out of the address.
+const embed = params.get("embed") === "1", token = params.get("token");
+if (embed) { document.body.classList.add("embed"); if (params.get("controls") === "0") document.body.classList.add("bare"); }
+if (token && !redirecting) { params.delete("token"); history.replaceState(null, "", location.pathname + (params.toString() ? "?" + params : "")); }
+// Every URL relative to the page's folder, so serve works under --base-path or a proxy's prefix ("/sim/").
+const base = location.pathname.replace(/[^/]*$/, "");
+const withToken = path => token ? path + (path.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token) : path;
+const now = () => performance.timeOrigin + performance.now();
+// A share link (docs/serve.md "Shared sessions"): this page watches session `join` with its key and sends no input.
+const viewer = params.get("join") && params.get("key") ? { id: params.get("join"), key: params.get("key") } : null;
+if (viewer) {
+  document.body.classList.add("viewer");
+  const w = document.createElement("span"); w.id = "watching"; w.textContent = "Watching (view only)";
+  document.querySelector("header").appendChild(w);
+}
+let shareKey = "", sessionId = "", sessionKey = "";
+
+// ---------------------------------------------------------------- setup
+function log(line) {
+  const el = $("log");
+  el.textContent += (el.textContent ? "\n" : "") + line;
+  el.scrollTop = el.scrollHeight;
+}
+function overlay(text, button, action) {
+  $("overlay").hidden = !text;
+  $("overlayText").textContent = text || "";
+  $("overlayBtn").hidden = !button;
+  $("overlayBtn").textContent = button || "";
+  $("overlayBtn").onclick = action || null;
+}
+function addApp(id, name) {
+  if ([...$("app").options].some(o => o.value === id)) return;
+  const o = document.createElement("option");
+  o.value = id; o.textContent = name;
+  $("app").appendChild(o);
+}
+// Named sizes the server adds (serve --device-size NAME=WxH@density) join the Device menu. state.device stays "" until the
+// tab picks one: the session then starts on the app's own default device, else the phone, and the menu shows which.
+function setDevice(name) {
+  if (![...$("device").options].some(o => o.value === name)) {
+    const o = document.createElement("option");
+    o.value = o.textContent = name;
+    o.dataset.app = "1";  // an app's own default: rebuilt when the app changes
+    $("device").appendChild(o);
+  }
+  $("device").value = name;
+}
+// The menu's app-specific part, rebuilt when the app changes: the app's own default device (launch option --device)
+// is offered, and while nothing was chosen and no session runs, shown as what Start will launch (else the Phone).
+// Its promise is what a start waits on for the current app's defaults (its own skin and device) before its query.
+async function offerAppDevice(keepLinked) {  // keepLinked: the page's own link named this size (?device=)
+  if (!state.app) return;
+  const app = state.app, sel = $("device");
+  if (appDefault.app !== app) appDefault = { app: "", skin: "", device: "" };  // the previous app's, until this one's arrive
+  const live = () => ws && ws.readyState <= 1 && !ended;
+  // The chosen skin's device stays offered: a start then still carries it (an endpoint without the skin needs it).
+  const chosenSkin = $("skin").value !== "off" ? skinFor($("skin").value) : undefined;
+  for (const o of [...sel.options]) {
+    if (o.dataset.app && !(live() && o.value === sel.value) && !(keepLinked && o.value === state.device)
+        && !(chosenSkin && o.value === chosenSkin.device)) o.remove();
+  }
+  if (!live() && ![...sel.options].some(o => o.value === sel.value)) sel.value = "phone";
+  if (state.device && ![...sel.options].some(o => o.value === state.device)) state.device = "";  // the server would refuse it
+  try {
+    const r = await fetch(withToken("api/apps/" + encodeURIComponent(app)));
+    if (!r.ok || app !== state.app) return;
+    const info = await r.json(), d = info.device || "";
+    // The app's own skin (its --skin): the menu shows it while nothing else was chosen.
+    appSkinDefault = info.skin || "";
+    appDefault = { app, skin: info.skin || "", device: info.deviceGiven ? d : "" };
+    // Nothing chosen and nothing running: the new app's own skin, else none (not the previous app's).
+    if (!state.skin && !live()) $("skin").value = info.skin && [...$("skin").options].some(o => o.value === info.skin) ? info.skin : "off";
+    // Arrived after this app's session on this Mac started with nothing chosen: the agent drops a server's skin it does
+    // not have (its `d` names none) but runs on that skin's device, so the frame is the app's own skin's.
+    if (!state.skin && live() && ws.onMac && startedApp === app && !skin.active && info.skin && skinFor(info.skin)) {
+      $("skin").value = skin.active = info.skin;
+      fit();
+    }
+    if (d && ![...sel.options].some(o => o.value === d)) {
+      const o = document.createElement("option");
+      o.value = o.textContent = d;
+      o.dataset.app = "1";
+      sel.appendChild(o);
+    }
+    if (!state.device && !live()) sel.value = d || "phone";
+  } catch (e) { /* the menu keeps what it has */ }
+}
+async function loadDevices() {
+  try {
+    const r = await fetch(withToken("api/devices"));
+    if (r.ok) for (const d of await r.json()) {
+      if (d.skin) continue;  // a skin's device: the Skin menu offers it by its title
+      const o = document.createElement("option");
+      o.value = d.name; o.textContent = d.name + " (" + d.size + ")";
+      $("device").appendChild(o);
+    }
+  } catch (e) { log("could not list devices: " + e); }
+}
+async function loadApps() {
+  try {
+    if (!embed) {
+      const r = await fetch(withToken("api/apps"));
+      for (const a of await r.json()) addApp(a.id, a.name);
+    }
+  } catch (e) { log("could not list apps: " + e); }
+  if (embed && !state.app) $("empty").textContent = "No app: the page embedding this one names it (?app=ID).";
+  if (state.app) { addApp(state.app, state.app.startsWith("u") ? "Shared build" : state.app); $("app").value = state.app; }
+  await loadDevices();
+  await loadSkins();
+  if (state.device) setDevice(state.device);
+  await offerAppDevice(true);  // the app's own skin and device, before the first start reads the menus
+  $("dark").checked = state.appearance === "dark";
+  if (state.fontscale) $("fontscale").value = state.fontscale;
+  $("locale").value = state.locale;
+  $("url").value = state.open;
+  refresh();
+  await codecReady;
+  await opusReady;
+  await beamSetup();
+  await loadMacSkins();
+  if (params.get("takeover") === "1") {
+    try {
+      takeover = JSON.parse(sessionStorage.getItem("apksim.takeover"));
+      sessionStorage.removeItem("apksim.takeover");
+    } catch (e) { takeover = null; }
+    if (!takeover || takeover.app !== state.app) {
+      takeover = null;
+      $("empty").textContent = "Open the recording and choose Go live from here again.";
+      return;
+    }
+    $("runOn").value = "server";
+  } else if (await tryRejoin()) return;
+  if (state.app) start();
+}
+function refresh() {
+  // A start on this Mac has no socket while it waits for the agent (its prompt) or sends the APK: it counts as running,
+  // so Stop can drop it.
+  const running = ws && ws.readyState <= 1 && !ended || macStart !== 0 && macStart === startGen
+    || waitingStart !== 0 && waitingStart === startGen;
+  $("start").disabled = !$("app").value || running;
+  $("stop").disabled = !running;
+  for (const id of ["back", "home", "rotl", "rotr", "go", "copy", "keep"]) $(id).disabled = !running;
+  versionButton();
+}
+$("app").onchange = () => { state.app = $("app").value; refresh(); offerAppDevice(); };
+$("uploadBtn").onclick = () => $("file").click();
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  const x = new XMLHttpRequest();
+  x.open("POST", withToken("api/upload"));
+  x.setRequestHeader("X-Filename", encodeURIComponent(f.name));  // a header value must be Latin-1
+  x.upload.onprogress = e => { if (e.lengthComputable) $("uploadBtn").textContent = "Uploading " + Math.round(100 * e.loaded / e.total) + "%"; };
+  x.onload = () => {
+    $("uploadBtn").textContent = "Upload APK…";
+    if (x.status !== 200) { log("upload refused: " + x.responseText.trim()); return; }
+    const a = JSON.parse(x.responseText);
+    addApp(a.id, a.name + " (uploaded)");
+    $("app").value = state.app = a.id;
+    log("uploaded " + a.name);
+    refresh();
+    offerAppDevice();
+  };
+  x.onerror = () => { $("uploadBtn").textContent = "Upload APK…"; log("upload failed"); };
+  x.send(f);
+  $("file").value = "";
+};
+
+// ---------------------------------------------------------------- session
+let takeover = null;
+function start() {
+  if (viewer) { watch(); return; }
+  if (!state.app) return;
+  if (moving) abandonMove(null);
+  clearTimeout(retryTimer); retryTimer = 0;  // a busy-retry pending for an earlier session is dropped
+  // The old socket's close must not touch the new session, which may open its socket only later (on this Mac).
+  if (ws) { const old = ws; ws = null; dropHold(old); socketClosed(old); old.close(); }
+  ended = false; onHome = false; frameW = frameH = 0;
+  startedApp = state.app;
+  $("keepBox").hidden = true; $("macRow").hidden = true; $("moveDataBox").hidden = true;
+  if (fill.on) { fill.on = false; document.body.classList.remove("fill"); $("fitRow").hidden = true; }
+  // The current app's defaults first (its own skin and device, which the query and the frame follow), unless they are
+  // in already; a Stop or a newer Start meanwhile drops this one. The previous session's app-specific option goes.
+  const ready = appDefault.app === state.app;
+  const loaded = offerAppDevice(true);
+  mode = "jpeg"; closeDecoder();
+  $("empty").hidden = true; $("bezel").hidden = false;
+  overlay("Starting…");
+  const gen = ++startGen, app = state.app;
+  const go = () => {
+    if (waitingStart === gen) { waitingStart = 0; refresh(); }
+    if (gen !== startGen || app !== state.app) return;
+    // The turn the page's orientation= makes from the device's natural one (a landscape tablet asked for landscape: none).
+    const startSkin = skinFor($("skin").value);
+    const natLand = startSkin ? startSkin.deviceResolved.widthPx > startSkin.deviceResolved.heightPx : false;
+    skin.turns = state.orientation === "landscape" && !natLand || state.orientation === "portrait" && natLand ? 1 : 0;
+    skin.active = $("skin").value !== "off" ? $("skin").value : "";
+    const q = sessionQuery();
+    if (takeover && takeover.app === app) {
+      // A decoder failure would start another instance, potentially repeating live requests.
+      q.delete("codec");
+      q.delete("still");
+      for (const k of ["replay", "until", "replayNetwork"]) q.set(k, takeover[k]);
+      openSocket(serverSocketUrl(q), false);
+    } else if ($("runOn").value === "mac" && beam.ok) startOnMac(q, gen);
+    else openSocket(serverSocketUrl(q), false);
+    fit();
+  };
+  if (ready) go();
+  else { waitingStart = gen; refresh(); loaded.then(go, go); }  // Stop drops it meanwhile
+}
+// A newer Start or a Stop replaces a start still asking this Mac (docs/beam.md).
+let startGen = 0;
+let macStart = 0;  // the start generation asking this Mac (no socket yet), else 0
+let waitingStart = 0;  // the start generation waiting for its app's defaults (no query yet), else 0
+function serverSocketUrl(q) { return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + base + withToken("ws?" + q); }
+// What a session starts with: the app, the device and settings chosen, the last deep link (a restart or a move to the
+// other side starts the app there again), and H.264 when this browser decodes it.
+function sessionQuery() {
+  const q = new URLSearchParams({ app: state.app, appearance: state.appearance });
+  if (state.device) q.set("device", state.device);
+  if (state.skin) q.set("skin", state.skin);  // a stored skin's name, or off (the app's own --skin otherwise)
+  // The app's own skin the menu shows, named to this Mac: the agent never gets the server's --skin (only its device and
+  // kind), and a Mac skin of that name is the frame drawn, so its kind must be the one the app runs with. The agent
+  // drops a name it does not have, keeping the server skin's device and kind.
+  // Only this app's own (not the previous app's while this one's are still on their way), with its own --device if it
+  // names one: the agent would otherwise take the skin's device over it.
+  else if (appDefault.app === state.app && appDefault.skin && $("skin").value === appDefault.skin && $("runOn").value === "mac" && beam.ok) {
+    q.set("skin", appDefault.skin);
+    if (!state.device && appDefault.device) q.set("device", appDefault.device);
+  }
+  // The skin's kind with its device (a custom-size watch is a watch), for an endpoint that does not have the skin.
+  const sk = skinFor($("skin").value);
+  if (sk && sk.kind && (q.get("device") || "") === sk.device) q.set("kind", sk.kind);
+  for (const k of ["locale", "fontscale", "open", "orientation"]) if (state[k]) q.set(k, state[k]);
+  const reqCodec = videoCodecList();
+  if (reqCodec) q.set("codec", reqCodec);
+  if (reqCodec && stillOk) q.set("still", "1");  // a settled screen once more as a lossless PNG (onStill)
+  if ($("sound").checked) q.set("audio", "stream");  // issue 532: the app's sound as `u` messages, played by audioChunk
+  if (opusOk) q.set("audiocodec", "opus");  // and as Opus (`o` messages, audioPacket) where the instance encodes it
+  // A kept session (issue 221): the page's own link names the key (an embedding page's, or a shared link's).
+  for (const k of ["keep", "keepBusy", "inspect"]) if (params.get(k)) q.set(k, params.get(k));
+  return q;
+}
+// A viewer's session: the socket of someone else's, which sends frames and takes only acknowledgements.
+function watch() {
+  startGen++; ended = false; frameW = frameH = 0;
+  if (ws) { socketClosed(ws); ws.close(); }
+  $("empty").hidden = true; $("bezel").hidden = false;
+  overlay("Joining…");
+  openSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + base + "ws?join=" + encodeURIComponent(viewer.id) + "&key=" + encodeURIComponent(viewer.key) + (stillOk ? "&still=1" : ""), false);
+  fit();
+}
+function openSocket(url, onMac, fallback) {
+  const sock = ws = new WebSocket(url);
+  sock.fallback = fallback || null; sock.gen = startGen;
+  sock.binaryType = "arraybuffer";
+  bestRtt = Infinity; clockOffset = 0; resetPlayout();
+  sock.onopen = () => {
+    if (sock !== ws) return;
+    refresh();
+    for (let i = 0; i < 5; i++) setTimeout(syncClock, 200 * i);
+    if (document.visibilityState === "hidden") send("maxfps 1");  // started in a background tab
+  };
+  wire(sock, onMac);
+}
+// The current session's socket. Every handler first checks that its socket is still the current one: a stopped
+// session's socket may still be closing (or delivering) when Start opens the next, or a move replaces it.
+function wire(sock, onMac) {
+  sock.onMac = onMac;
+  if (onMac) loadMacSkins();  // a session on this Mac: the agent trusts this site now, so its skins can be listed
+  // and it may be asked for another version (a site just allowed was not offered that at first)
+  if (onMac && !beam.switching) fetch(beam.url + "/beam/hello").then(r => r.json()).then(offerVersion).catch(() => {});
+  sock.onmessage = e => { if (sock === ws) typeof e.data === "string" ? onText(e.data) : onFrame(e.data, sock); };
+  sock.onclose = () => {
+    if (sock.rejoining) { socketClosed(sock); return; }  // a refused rejoin: the page starts a session instead
+    if (sock === ws && macFallback(sock, "the session closed before its first frame")) return;
+    socketClosed(sock);
+    if (sock !== ws || sock.handedOff) return;  // a server session whose data went to this Mac ends by design
+    // This Mac's agent gone mid-session (quit, the Mac's owner stopped it): the server can run it instead.
+    if (!ended && onMac) overlay("Disconnected from this Mac's apksim.", "Run on the server instead", () => { $("runOn").value = "server"; pref("server"); start(); });
+    else if (!ended) overlay(onMac ? "Disconnected from this Mac's apksim." : "Disconnected from the server.", "Start again", start);
+    ended = true;
+    refresh();
+  };
+}
+
+// ---------------------------------------------------------------- moving a running session (docs/beam.md, phase 4)
+// Changing where the app runs during a session starts it on the other side beside the running one, which goes on
+// streaming and taking input meanwhile; on the other side's first frame the canvas switches to it (the last frame stays
+// up until the new one is drawn: no blank frame), input goes there, and the old session is closed (on the server its
+// data slot is erased, as for a closed tab). The app starts at its last deep link: what it holds in memory does not move.
+let moving = null;  // { sock, to, texts, gen }
+function chip(text) { $("moveChip").hidden = !text; $("moveChip").textContent = text || ""; }
+async function moveSession(to) {
+  if (moving) abandonMove(null);
+  dropHold(ws);  // the old side's session ends by the move: nothing to hold
+  const gen = startGen, where = to === "mac" ? "this Mac" : "the server", q = sessionQuery();
+  chip("Moving to " + where + "…");
+  let url, data = null, handedOff = false;
+  if (to === "mac" && !$("moveData").checked) log("moving without its data");
+  if (to === "mac" && $("moveData").checked && !ws.onMac) {
+    // Phase 5 (docs/beam.md): the app quits on the server, which packs what it saved and answers a ticket for it; the
+    // agent downloads that into the slot the app starts in here. The server's last frame stays up meanwhile.
+    chip("Moving to this Mac with its data…");
+    const h = await handoff(ws);
+    if (gen !== startGen) return;
+    if (h.ticket) data = { ticket: h.ticket, url: new URL("api/beam/data", location.href).href };
+    else log("its data could not move (" + (h.error || JSON.stringify(h)) + "): it moves without it");
+    if (h.skipped) log("its data moves without " + h.skipped + " links or special files in it (only regular files and folders move)");
+    handedOff = !!h.ticket || h.ended;
+  }
+  if (to === "mac") {
+    try {
+      const g = await macGrant(q, gen, text => chip("Moving to this Mac: " + text), data);
+      if (!g) return;
+      if (data && g.data !== true) log("this Mac's apksim did not take its data: the app starts there without it");
+      const lq = new URLSearchParams(q);
+      lq.set("app", g.app); lq.set("token", g.token); lq.set("protocol", beam.protocol);
+      url = "ws://127.0.0.1:" + beam.port + "/ws?" + lq;
+    } catch (e) {
+      if (gen !== startGen) return;
+      chip(null);
+      $("runOn").value = "server"; pref("server");
+      if (handedOff) restartOnServer(q, "could not move to this Mac: " + e.message, data && data.ticket);
+      else log("could not move to this Mac: " + e.message + "; it stays on the server");
+      return;
+    }
+  } else url = serverSocketUrl(q);
+  if (gen !== startGen || ended) { chip(null); return; }
+  const sock = new WebSocket(url);
+  sock.binaryType = "arraybuffer";
+  const m = moving = { sock, to, texts: [], gen, q, handedOff, restore: data && data.ticket };
+  sock.onmessage = e => {
+    if (moving !== m) return;
+    if (typeof e.data !== "string") { promote(m, e.data); return; }
+    const kind = e.data[0], body = e.data.slice(2);
+    if (kind === "p") chip("Moving to " + where + ": " + body + "…");
+    else if (kind === "x") abandonMove(body);
+    else m.texts.push(e.data);  // the session's i, c, s...: replayed when it takes over
+  };
+  sock.onclose = () => { if (moving === m) abandonMove("the connection closed"); };
+}
+function abandonMove(why) {
+  const m = moving;
+  moving = null; chip(null);
+  if (!m) return;
+  m.sock.onclose = null; m.sock.close();
+  if (why === null) return;
+  const stays = m.to === "mac" ? "server" : "mac";
+  if (m.handedOff) { $("runOn").value = "server"; pref("server"); restartOnServer(m.q, "could not move to this Mac: " + why, m.restore); return; }
+  log("could not move to " + (m.to === "mac" ? "this Mac" : "the server") + ": " + why + "; it stays " + (stays === "mac" ? "on this Mac" : "on the server"));
+  $("runOn").value = stays; pref(stays);
+}
+// `handoff` on a server session's socket: its answer (`h {"ticket","size"}` or `h {"error"}`), or {error} when the
+// socket closes first or the server says nothing for 60 s. Once the server has started on it the session ends.
+function handoff(sock) {
+  return new Promise(done => {
+    let settled = false;
+    const finish = h => { if (settled) return; settled = true; clearTimeout(timer); sock.onHandoff = null; done(h); };
+    const timer = setTimeout(() => finish({ error: "the server did not answer", ended: true }), 60000);
+    sock.handedOff = true;  // its close is the server ending it for the move, not a disconnection
+    sock.onHandoff = h => finish(h.ticket ? h : Object.assign({ ended: !/no data yet/.test(h.error || "") }, h));
+    const closed = sock.onclose;
+    sock.onclose = e => { closed && closed(e); finish({ error: "the server's session closed", ended: true }); };
+    sock.send("handoff");
+  }).then(h => { if (!h.ticket && !h.ended) sock.handedOff = false; return h; });
+}
+// After the server's session handed its data off and this Mac then failed to take it: the app on the server again,
+// with its data when the hand-off's ticket is still good (`restore`: the server keeps the pack until then, and says in
+// an `r` line whether it could), else fresh.
+function restartOnServer(q, why, ticket) {
+  log(why + "; it runs on the server again" + (ticket ? "" : ", without what it had saved"));
+  if (ws) { socketClosed(ws); ws.onclose = null; ws.close(); ws = null; }
+  const rq = new URLSearchParams(q);
+  if (ticket) rq.set("restore", ticket);
+  openSocket(serverSocketUrl(rq), false);
+}
+function promote(m, first) {
+  moving = null;
+  if (m.gen !== startGen || ended) { m.sock.close(); chip(null); return; }
+  const old = ws, sock = m.sock;
+  ws = sock;  // the old socket's handlers now do nothing; its last frame stays on the canvas
+  socketClosed(old); old.onclose = null; old.close();
+  wire(sock, m.to === "mac");
+  sock.fallback = null; sock.gen = startGen;
+  bestRtt = Infinity; clockOffset = 0; resetPlayout();
+  for (const t of m.texts) if (t[0] !== "t") onText(t);
+  onFrame(first, sock);
+  for (let i = 0; i < 5; i++) setTimeout(syncClock, 200 * i);
+  chip(null); log("moved to " + (m.to === "mac" ? "this Mac" : "the server"));
+  refresh();
+}
+function stop() {
+  if (moving) abandonMove(null);
+  takeover = null;
+  const asking = startGen;  // a start still asking this Mac (no socket yet) is dropped too
+  startGen++; clearTimeout(retryTimer); retryTimer = 0; fallbackTries = 0;
+  if (ws) { dropHold(ws); ended = true; socketClosed(ws); ws.close(); overlay("Stopped.", "Start again", start); refresh(); offerAppDevice(); }
+  else if (asking && !ended) { ended = true; overlay("Stopped.", "Start again", start); refresh(); }
+}
+$("start").onclick = start;
+$("stop").onclick = stop;
+function send(cmd) {
+  if (viewer && cmd !== "ack" && cmd !== "key" && !cmd.startsWith("t ")) return;  // a viewer only watches
+  if (ws && ws.readyState === 1 && !ended) ws.send(cmd);
+}
+// Issue 397: `shell ID LINE` runs an adb shell command line in the session's instance, answered `a {id, status, out}`
+// or `a {id, error}`. window.apksimShell(line) is the same for a host page's own script: a promise of that answer.
+const shellWaiting = new Map();
+let shellSeq = 0, adbPort = 0;
+function shell(line) {
+  return new Promise((resolve, reject) => {
+    if (!(ws && ws.readyState === 1 && !ended)) { reject(new Error("no session")); return; }
+    const id = "s" + ++shellSeq;
+    shellWaiting.set(id, resolve);
+    ws.send("shell " + id + " " + String(line).replace(/[\u0000-\u001f\u007f]+/g, " ").trim());
+  });
+}
+window.apksimShell = shell;
+
+// ---- Sound (issue 532): the app's AudioTracks as 16-bit PCM chunks, `u PRESENTED_US TRACK RATE CHANNELS BASE64`, or,
+// where this browser decodes Opus (audiocodec=opus) and the instance encodes it, as Opus packets of 20 ms,
+// `o PRESENTED_US TRACK 48000 CHANNELS BASE64`, decoded by WebCodecs' AudioDecoder (one per track).
+// A chunk plays when its presentation time says (the server's clock, as the screen frames carry it, turned into this
+// machine's with clockOffset), a fixed delay later to ride out jitter: so sound stays where the picture is, a lost
+// chunk leaves its gap, and a chunk that arrives after its time is dropped rather than played late. Chunks that
+// follow one another within a few ms are joined sample to sample, so clock rounding is not heard. Decoded Opus goes
+// the same way, at its packet's time.
+let audioCtx = null;
+const audioTracks = new Map(), audioStats = { chunks: 0, dropped: 0, resyncs: 0, lastLateMs: 0, packets: 0, decoded: 0, decodeErrors: 0, codec: "" };
+const AUDIO_DELAY = 0.12, AUDIO_JOIN = 0.03;
+function audioContext() {
+  if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return null; } }
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});  // allowed once the page has had a gesture
+  return audioCtx;
+}
+// Plays [buf] at [presented] (the server's epoch ms) on track [track]'s line: joined to its last chunk, or resynced.
+function audioPlay(ctx, track, presented, buf) {
+  const due = ctx.currentTime + (presented - clockOffset - now()) / 1000 + AUDIO_DELAY;
+  audioStats.lastLateMs = Math.round((ctx.currentTime - due) * 1000);
+  let t = audioTracks.get(track);
+  if (t === undefined || Math.abs(t - due) > AUDIO_JOIN) { if (t !== undefined) audioStats.resyncs++; t = due; }
+  if (t < ctx.currentTime) { audioStats.dropped++; audioTracks.delete(track); return; }  // late: never played late
+  const src = ctx.createBufferSource();
+  src.buffer = buf; src.connect(ctx.destination); src.start(t);
+  audioTracks.set(track, t + buf.duration);
+}
+function audioChunk(body) {
+  if (!$("sound").checked) return;
+  const f = body.split(" "), presented = Number(f[0]) / 1000, track = f[1], rate = +f[2], ch = +f[3];
+  const ctx = audioContext();
+  if (!ctx || ctx.state !== "running") { audioStats.dropped++; return; }
+  const bin = atob(f[4]), frames = Math.floor(bin.length / (2 * ch));
+  if (!frames) return;
+  audioStats.chunks++;
+  audioStats.codec = audioStats.codec === "opus" ? "opus+pcm" : audioStats.codec || "pcm";
+  const buf = ctx.createBuffer(ch, frames, rate);
+  for (let c = 0; c < ch; c++) {
+    const d = buf.getChannelData(c);
+    for (let i = 0; i < frames; i++) {
+      const o = (i * ch + c) * 2, v = bin.charCodeAt(o) | (bin.charCodeAt(o + 1) << 8);
+      d[i] = (v > 32767 ? v - 65536 : v) / 32768;
+    }
+  }
+  audioPlay(ctx, track, presented, buf);
+}
+// Opus: whether this browser decodes it (probed with codecReady; ?audiocodec=pcm keeps PCM), and a decoder per track.
+// Each packet's time goes into its decoder's queue as it is decoded; its output takes the time that matches its own
+// timestamp (the packet's, where the browser keeps it) or else the oldest waiting, so a browser that renumbers its
+// output from the first packet still plays each at its packet's time after a gap.
+let opusOk = false, opusSock = null, opusSwept = 0;
+const opusDecoders = new Map(), OPUS_IDLE_MS = 30000, OPUS_MAX = 16;
+const opusReady = (async () => {
+  if (params.get("audiocodec") === "pcm" || typeof AudioDecoder !== "function") return;
+  try {
+    for (const ch of [1, 2]) {
+      if ((await AudioDecoder.isConfigSupported({ codec: "opus", sampleRate: 48000, numberOfChannels: ch })).supported !== true) return;
+    }
+    opusOk = true;
+  } catch (e) { /* no Opus */ }
+})();
+function opusDecoder(track, ch) {
+  let d = opusDecoders.get(track);
+  if (d && d.ch === ch && d.dec.state === "configured") {
+    d.last = now();
+    opusSweep();  // throttled to once a second; also on this path, or a track that keeps playing leaves idle ones open
+    return d;
+  }
+  if (d) {  // replaced in place: out of the map first, so the sweep does not count it and close another track's
+    if (d.dec.state !== "closed") d.dec.close();
+    opusDecoders.delete(track);
+  }
+  opusSweep();
+  d = { ch, times: [], dec: null, last: now() };
+  d.dec = new AudioDecoder({
+    output: data => opusOut(track, d, data),
+    // Only the decoder still in use fails the stream: one closed or replaced meanwhile is nothing to go on.
+    error: e => { if (opusDecoders.get(track) === d) opusFailed(e && e.message || String(e)); },
+  });
+  d.dec.configure({ codec: "opus", sampleRate: 48000, numberOfChannels: ch });
+  opusDecoders.set(track, d);
+  opusSock = ws;  // the decoders go with the socket their packets came on (socketClosed)
+  return d;
+}
+// Decoders of tracks the app has not played for OPUS_IDLE_MS (it released them, or stopped using them) are closed, and
+// past OPUS_MAX the least recently used go too: a long session that opens many AudioTracks keeps only a few open.
+function opusSweep() {
+  const t = now();
+  if (t - opusSwept < 1000 && opusDecoders.size < OPUS_MAX) return;
+  opusSwept = t;
+  const byUse = [...opusDecoders.entries()].sort((a, b) => a[1].last - b[1].last);
+  for (const [track, d] of byUse) {
+    if (t - d.last <= OPUS_IDLE_MS && opusDecoders.size < OPUS_MAX) break;
+    if (d.dec.state !== "closed") d.dec.close();
+    opusDecoders.delete(track);
+  }
+}
+function opusOut(track, d, data) {
+  try {
+    if (opusDecoders.get(track) !== d) return;  // a decoder closed or replaced since: its output is not played
+    const ctx = audioCtx;
+    let i = d.times.indexOf(data.timestamp);
+    if (i < 0) i = 0;
+    const presented = d.times.length ? d.times[i] / 1000 : data.timestamp / 1000;
+    d.times.splice(0, i + 1);
+    if (!ctx || ctx.state !== "running" || !$("sound").checked || !data.numberOfFrames) return;
+    audioStats.decoded++;
+    const buf = ctx.createBuffer(data.numberOfChannels, data.numberOfFrames, data.sampleRate);
+    for (let c = 0; c < data.numberOfChannels; c++) data.copyTo(buf.getChannelData(c), { planeIndex: c, format: "f32-planar" });
+    audioPlay(ctx, track, presented, buf);
+  } catch (e) {
+    opusFailed(e && e.message || String(e));
+  } finally { data.close(); }
+}
+function opusClose() {
+  for (const d of opusDecoders.values()) if (d.dec.state !== "closed") d.dec.close();
+  opusDecoders.clear();
+  opusSock = null;
+}
+// The decoder failed on this stream: PCM from now on, for this session and the ones after it.
+function opusFailed(why) {
+  if (!opusOk) return;
+  opusOk = false; audioStats.decodeErrors++;
+  log("sound: this browser cannot decode the Opus stream (" + why + "): going on with PCM");
+  opusClose();
+  send("audio codec pcm");
+}
+function audioPacket(body) {
+  if (!$("sound").checked) return;
+  const f = body.split(" "), presentedUs = Number(f[0]), track = f[1], ch = +f[3];
+  const ctx = audioContext();
+  if (!ctx || ctx.state !== "running") { audioStats.dropped++; return; }
+  if (!opusOk) return;  // sent before the server took `audio codec pcm`
+  audioStats.packets++;
+  audioStats.codec = audioStats.codec === "pcm" || audioStats.codec === "opus+pcm" ? "opus+pcm" : "opus";
+  try {
+    const d = opusDecoder(track, ch), bin = atob(f[4]), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    d.times.push(presentedUs);
+    if (d.times.length > 200) d.times.splice(0, d.times.length - 200);  // outputs that never came
+    d.dec.decode(new EncodedAudioChunk({ type: "key", timestamp: presentedUs, duration: 20000, data: bytes }));
+  } catch (e) { opusFailed(e && e.message || String(e)); }
+}
+$("sound").addEventListener("change", () => {
+  if ($("sound").checked) audioContext();  // this click is the gesture a browser wants
+  if (ws && ws.readyState === 1) send($("sound").checked ? "audio stream on" : "audio stream off");
+  if (!$("sound").checked) { audioTracks.clear(); opusClose(); }
+});
+window.apksimAudio = () => ({ ...audioStats, state: audioCtx ? audioCtx.state : "none", tracks: audioTracks.size, opus: opusOk });
+window.apksimAdbPort = () => adbPort;
+async function runShell() {
+  let line = $("shellLine").value.trim().replace(/^adb\s+(-s\s+\S+\s+)?shell\s+/, "");
+  if (!line) return;
+  const out = $("shellOut");
+  out.hidden = false;
+  out.textContent += "$ " + line + "\n";
+  try {
+    const a = await shell(line);
+    out.textContent += a.error !== undefined ? "error: " + a.error + "\n" : a.out + (a.out && !a.out.endsWith("\n") ? "\n" : "") + (a.status ? "(exit " + a.status + ")\n" : "");
+  } catch (e) { out.textContent += "error: " + e.message + "\n"; }
+  if (out.textContent.length > 100000) out.textContent = out.textContent.slice(-80000);
+  out.scrollTop = out.scrollHeight;
+}
+$("shellRun").onclick = runShell;
+$("shellLine").onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") runShell(); };
+function onText(t) {
+  const kind = t[0], body = t.slice(2);
+  if (kind === "p") { if (!frameW) overlay(body.charAt(0).toUpperCase() + body.slice(1) + "…"); log(body); }
+  else if (kind === "i") {
+    const i = JSON.parse(body); log("session " + i.id + ": " + i.app); if (i.device) setDevice(i.device);
+    // --allow-share: this session's view-only link, for its own tab.
+    // Issue 532: a view-only link gets no sound, nor a session whose instance has none to copy; a session taken back
+    // after a reload hears from the box as it is now (the server would otherwise keep sending what the page drops).
+    $("soundBox").hidden = !!i.viewer || i.audio !== "stream";
+    if (i.rejoined && i.audio === "stream") send($("sound").checked ? "audio stream on" : "audio stream off");
+    if (!i.rejoined) opusClose();  // a new session's tracks are not the last one's
+    if (takeover) {
+      takeover = null;
+      params.delete("takeover");
+      history.replaceState(null, "", location.pathname + "?" + params);
+    }
+    sessionId = i.id; shareKey = i.share || ""; $("shareRow").hidden = !shareKey; $("viewers").textContent = "";
+    if (i.viewer) document.getElementById("watching").textContent = "Watching " + (i.app || "a session") + " (view only)";
+    // Only the agent says it (docs/beam.md): a session on this Mac may keep its data when it ends.
+    $("keepBox").hidden = typeof i.keep !== "boolean"; $("keep").checked = i.keep === true;
+    $("moveDataBox").hidden = typeof i.keep === "boolean" || $("runOn").hidden;  // a server session's move to this Mac
+    $("macRow").hidden = typeof i.keep !== "boolean";
+    if (typeof i.keep === "boolean" && prefFit() === "fill") setFill(true);
+    // Issue 397: adb shell commands in this session ("limited": am start, am broadcast, settings; "full": any).
+    $("shellCard").hidden = !(i.shell === "limited" || i.shell === "full");
+    $("shellHint").textContent = i.shell === "full" ? "Any adb shell command, run in this session's app on this Mac."
+      : "am start, am broadcast and settings get|put, for this app.";
+  }
+  else if (kind === "u") audioChunk(body);
+  else if (kind === "o") audioPacket(body);
+  else if (kind === "a") {
+    const a = JSON.parse(body), f = shellWaiting.get(a.id);
+    shellWaiting.delete(a.id);
+    if (f) f(a);
+  }
+  else if (kind === "k") {
+    $("keep").checked = body === "on";
+    log(body === "on" ? "this Mac keeps the app and its data when the session ends (apksim beam saved)" : "this Mac erases the app's data when the session ends");
+  }
+  else if (kind === "d") {
+    const d = JSON.parse(body);
+    if ("skin" in d) {  // the skin the session started with (the page's, or the app's own): its frame is drawn
+      // On this Mac the agent may not have the server's skin (it starts on that skin's device without it): the page
+      // still draws the frame it chose, unless the choice was No skin.
+      const chosen = $("skin").value !== "off" ? $("skin").value : "";
+      skin.active = d.skin || (ws && ws.onMac ? chosen : "");
+      if (d.skin && !skinFor(d.skin)) log("skin " + d.skin + " is not one this page lists: no frame");
+      if (d.skin && [...$("skin").options].some(o => o.value === d.skin)) $("skin").value = d.skin;
+      fit();
+      return;
+    }
+    if ("link" in d) { appLink(d); return; }
+    if ("share" in d && !viewer) {  // the server's sharing was switched while this session runs (POST /api/share)
+      shareKey = d.share || ""; $("shareRow").hidden = !shareKey;
+      if (!shareKey) $("viewers").textContent = "";
+      return;
+    }
+    if ("viewers" in d) {
+      window.apksimViewers = d.viewers;
+      $("viewers").textContent = d.viewers ? d.viewers + " watching" : "";
+      if (viewer) document.getElementById("watching").title = d.viewers + " watching";
+      return;
+    }
+    if ("hold" in d) { held(d); return; }
+    if ("adb" in d) { log("adb device on this Mac: adb connect localhost:" + d.adb); adbPort = d.adb; return; }
+    // The app restarted its own process (docs/restart.md): the session launches it again; the next frame clears this.
+    if ("restart" in d) {
+      overlay("The app is restarting…"); log("the app restarted its process: launching it again");
+      opusClose(); audioTracks.clear();  // the new process numbers its tracks from 1 again
+      return;
+    }
+    const said = { reopened: "it starts on its kept data", copied: "it starts on a copy of the data an earlier build kept",
+      new: "nothing kept under this key yet: its data is kept when it ends", restored: "its data is kept when it ends",
+      busy: "another session has this key: it starts without the kept data, and keeps nothing",
+      off: "this server keeps no sessions (--keep-max)" };
+    log("kept session: " + (d.why || said[d.kept] || d.kept));
+  }
+  else if (kind === "f") sessionKey = body;  // the agent's per-session key (its files, log, inspector, a rejoin)
+  else if (kind === "s") stats(JSON.parse(body));
+  else if (kind === "h") { const f = ws && ws.onHandoff; if (f) { ws.onHandoff = null; f(JSON.parse(body)); } }
+  else if (kind === "r") log(body);
+  else if (kind === "c") { mode = body === "vp9" || body === "h264" ? body : "jpeg"; log("stream: " + (mode === "vp9" ? "VP9" : mode === "h264" ? "H.264" : "JPEG")); }
+  else if (kind === "t") {
+    const [sent, server] = body.split(" ").map(Number), rtt = now() - sent;
+    if (rtt < bestRtt) { bestRtt = rtt; clockOffset = server - (sent + rtt / 2); }
+  }
+  else if (kind === "q") { $("permission").hidden = false; $("permText").textContent = "The app asks for: " + body; }
+  else if (kind === "x" && ws && macFallback(ws, body)) { /* on the server now */ }
+  else if (kind === "x" && (takeover || fallbackTries > 0) && fallbackTries < 6 && /^all \d+ sessions are in use/.test(body)) {
+    // A takeover or JPEG restart came before the old session let go of its place (it holds it until its instance has exited
+    // and its data is erased): try again, a little later each time.
+    ended = true;
+    if (takeover) overlay("Waiting for the previous session to end…");
+    log("waiting for the previous session to end (" + fallbackTries + ")");
+    // Bound to this socket: if Start or Stop came meanwhile, the retry does nothing to the newer session.
+    const busy = ws;
+    retryTimer = setTimeout(() => { retryTimer = 0; if (ws === busy) start(); }, 500 * 2 ** fallbackTries++);
+  }
+  else if (kind === "x") { ended = true; fallbackTries = 0; overlay(body.charAt(0).toUpperCase() + body.slice(1) + ".", "Start again", start); log(body); refresh(); }
+}
+function stats(s) {
+  window.apksimSession = s;  // for scripts: the instance's pid among them
+  if (s.firstFrameMs >= 0) $("ff").textContent = (s.firstFrameMs / 1000).toFixed(2) + " s";
+  $("mem").textContent = s.rssMb > 0 ? s.rssMb + " MB (heap " + s.heapMb + ")" : "–";
+  const left = Math.max(0, s.idleLimitS - s.idleS);
+  $("idle").textContent = left > 120 ? Math.round(left / 60) + " min" : left + " s";
+}
+
+// ---------------------------------------------------------------- rejoin after a reload (issue 529)
+// A page about to reload (a new deploy) asks for a hold first: window.apksimHold() resolves to {hold, graceS} (or
+// {hold: null, reason}). The session then outlives this socket for graceS seconds, and the reloaded page takes it back
+// with the one-time token kept in this tab's sessionStorage (per tab, survives a reload). A plain close ends it as before.
+const HOLD_STORE = "apksim.hold";
+let holdWaiters = [];
+function holdStore(v) { try { v ? sessionStorage.setItem(HOLD_STORE, JSON.stringify(v)) : sessionStorage.removeItem(HOLD_STORE); } catch (e) { /* storage off */ } }
+function held(d) {
+  if (d.hold && ws && sessionId) {
+    holdStore({ id: sessionId, hold: d.hold, onMac: !!ws.onMac, port: beam.port, key: sessionKey, app: startedApp,
+      codec: videoCodecList(), until: Date.now() + 60000 });  // an armed hold lapses after a minute unused
+    log("held: a reload within " + d.graceS + " s takes this session back");
+  } else {
+    holdStore(null);
+    if (d.reason) log("no hold: " + d.reason);
+  }
+  const w = holdWaiters; holdWaiters = [];
+  for (const f of w) f(d);
+}
+// A close the page means (Stop, Start, a move): an armed hold would keep the session running for nothing.
+function dropHold(sock) {
+  holdStore(null);
+  if (sock && sock.readyState === 1 && !ended) sock.send("hold off");
+}
+window.apksimHold = (off) => new Promise(done => {
+  if (!ws || ws.readyState !== 1 || ended) { done({ hold: null, reason: "no running session" }); return; }
+  holdWaiters.push(done);
+  send(off === false ? "hold off" : "hold");
+});
+// On load: a hold this tab armed before it reloaded, taken back if the session still waits. True when it did.
+async function tryRejoin() {
+  let h = null;
+  try { h = JSON.parse(sessionStorage.getItem(HOLD_STORE) || "null"); } catch (e) { h = null; }
+  holdStore(null);  // one use, whatever happens
+  if (!h || !h.id || !h.hold || viewer || Date.now() > h.until) return false;
+  if (params.get("app") && h.app && params.get("app") !== h.app) return false;  // the address asks for another app
+  const q = new URLSearchParams({ rejoin: h.id, hold: h.hold });
+  const reqCodec = videoCodecList();
+  if (h.codec && reqCodec) q.set("codec", reqCodec);
+  if (h.codec && reqCodec && stillOk) q.set("still", "1");
+  if (opusOk) q.set("audiocodec", "opus");
+  let url;
+  if (h.onMac) {
+    if (!h.port || !h.key) return false;
+    q.set("key", h.key);
+    url = "ws://127.0.0.1:" + h.port + "/ws?" + q;
+  } else url = serverSocketUrl(q);
+  const gen = ++startGen;
+  ended = false; frameW = frameH = 0; startedApp = h.app || state.app;
+  if (h.app) state.app = h.app;
+  mode = "jpeg"; closeDecoder();
+  $("empty").hidden = true; $("bezel").hidden = false;
+  overlay("Reconnecting…");
+  return await new Promise(done => {
+    let greeted = false;
+    openSocket(url, h.onMac);
+    const sock = ws;
+    sock.rejoining = true;
+    const fallback = () => {
+      if (greeted || gen !== startGen) return;
+      log("the held session was not there to rejoin: starting a new one");
+      if (sock === ws) { ws = null; socketClosed(sock); }
+      done(false);
+    };
+    sock.addEventListener("message", e => { if (!greeted && typeof e.data === "string" && e.data.startsWith("i ")) { greeted = true; sock.rejoining = false; log("rejoined session " + h.id); done(true); } });
+    sock.addEventListener("close", fallback);
+    sock.addEventListener("error", fallback);
+  });
+}
+
+// ---------------------------------------------------------------- frames
+let chain = Promise.resolve();
+const drawnAt = [], frameLat = [], encodes = [], sizes = [], inputLat = [];
+let pendingInput = 0;
+// The server's clock minus this one's (frames carry the server's time): from the quickest of a few round trips.
+let clockOffset = 0, bestRtt = Infinity;
+function syncClock() { send("t " + now()); }
+function push(a, v, n) { a.push(v); if (a.length > n) a.shift(); }
+function median(a) { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; }
+const received = [];  // [time, bytes] of the last second's frames
+function onFrame(buf, sock) {
+  const dv = new DataView(buf);
+  // The frame's own size; a frame scaled down to this tab's viewport (issue 499) has the device's in the upper 16 bits,
+  // which is what the canvas, fitting and touch coordinates keep using: the picture is drawn scaled up into it.
+  const rw = dv.getInt32(0), rh = dv.getInt32(4), w = rw & 0xffff, h = rh & 0xffff;
+  const dw = (rw >>> 16) || w, dh = (rh >>> 16) || h, encode = dv.getInt32(16) / 1000;
+  streamW = w; streamH = h;
+  const source = Number(dv.getBigInt64(8)) / 1000, presented = source - clockOffset;  // in this machine's time
+  received.push([now(), buf.byteLength]);
+  while (received.length && received[0][0] < now() - 1000) received.shift();
+  if (mode === "h264" || mode === "vp9") return onVideo(dv, buf, sock, w, h, presented, encode, dw, dh);
+  const jpeg = new Blob([new Uint8Array(buf, 20)], { type: "image/jpeg" });
+  chain = chain.then(() => createImageBitmap(jpeg)).then(bmp => {
+    // Decoding takes a moment: by now Stop or a new session may have replaced this frame's socket.
+    if (sock !== ws || ended) { bmp.close(); return; }
+    present(bmp, dw, dh, presented, encode, buf.byteLength, sock, false, source);
+  }).catch(() => { if (sock === ws) send("ack"); });
+}
+// One decoded queue for JPEG and WebCodecs. Acknowledge at decode so holding a picture here never
+// throttles the sender. Use the server's original presentation clock for spacing: a better ping can
+// change clockOffset between two frames, but must not change the distance between them.
+const adaptivePlayout = params.get("playout") !== "0";
+const ready = [];
+let presenting = false, standing = 0;
+const playout = { samples: [], last: 0, source: 0, floor: 0, jitter: 0, target: 0, n: 0 };
+function resetPlayout() {
+  playout.samples.length = 0;
+  playout.last = playout.source = playout.jitter = playout.target = playout.n = 0;
+  standing = 0;
+}
+function playoutDue(source, t) {
+  const p = playout;
+  // A static screen, slow updates and the first few frames of a gesture pay no extra delay.
+  if (source <= p.source || source - p.source > 64 || t - p.last > 100) resetPlayout();
+  p.last = t;
+  p.source = source;
+  push(p.samples, t - source, 48);
+  if (++p.n < 4) return 0;
+  // The fastest recent trip includes encode, transport, decode and any clock skew. Measure the
+  // 95th percentile of the excess over it. Already-late frames spend less time in the queue.
+  if (p.n === 4 || p.n % 8 === 0) {
+    const sorted = [...p.samples].sort((a, b) => a - b);
+    p.floor = sorted[0];
+    p.jitter = sorted[Math.ceil(sorted.length * .95) - 1] - p.floor;
+  }
+  if (!Number.isFinite(bestRtt)) return 0;
+  // Build headroom gradually. Adding a full round trip on picture four would freeze the display
+  // for up to 50 ms at the start of every gesture. A smaller budget takes effect immediately.
+  p.target = Math.min(50, bestRtt + p.jitter, p.target + 2);
+  return p.target ? Math.min(t + 50, source + p.floor + p.target) : 0;
+}
+function schedulePresent() {
+  if (!presenting && ready.length) { presenting = true; requestAnimationFrame(presentTick); }
+}
+function present(image, w, h, presented, encode, bytes, sock, still, source) {
+  if (!still) paced();  // a still frame is not on the instance's vsync grid: it would skew the phase
+  send("ack");
+  const t = now(), last = ready[ready.length - 1];
+  if (still || document.hidden || last && (last.w !== w || last.h !== h || last.sock !== sock)) resetPlayout();
+  const due = adaptivePlayout && !still && !document.hidden ? playoutDue(source, t) : 0;
+  // An idle restart or a settled PNG must not wait behind an old deadline.
+  if (last && (!due && last.due || last.still)) {
+    while (ready.length) dropFrame(ready.shift());
+  }
+  ready.push({ image, w, h, presented, encode, bytes, sock, still, due, decoded: t });
+  // Six 120 Hz intervals at the cap, plus the usual two pictures for a refresh boundary.
+  const limit = document.hidden ? 1 : due ? 8 : 2;
+  while (ready.length > limit) dropFrame(ready.shift());
+  schedulePresent();
+}
+function dropFrame(f) {
+  f.image.close();
+  if (f.still) stillCounts.stillsDropped++;
+  else if (pacing) pacing.replaced++;  // dropping while the next picture waits is not a shown refresh
+}
+function presentTick() {
+  presenting = false;
+  while (ready.length && (ready[0].sock !== ws || ended)) ready.shift().image.close();
+  if (!ready.length) { standing = 0; return; }
+  const t = now();
+  if (ready[0].due > t) { schedulePresent(); return; }
+  // A slow display or a stalled tab must catch up. A future picture is intentional headroom,
+  // not a backlog. Keep the old two-frame grace for a pair that straddles a refresh.
+  while (ready.length > 1 && ready[1].due <= t && (standing > 8 || t - ready[0].decoded >= 50)) {
+    dropFrame(ready.shift());
+    standing = 0;
+  }
+  const f = ready.shift();
+  draw(f.image, f.w, f.h);
+  f.image.close();
+  if (f.still) {
+    stills++; drawsSinceVsync--;
+  } else {
+    shown(f.presented, f.encode, f.bytes);
+    f.sock.shownFrames = (f.sock.shownFrames || 0) + 1;
+  }
+  standing = ready.length && ready[0].due <= t ? standing + 1 : 0;
+  schedulePresent();
+}
+function draw(image, w, h) {
+  if (w !== frameW || h !== frameH) { frameW = canvas.width = w; frameH = canvas.height = h; fit(); fillFrame(w, h); getMacArm(); }
+  ctx.drawImage(image, 0, 0, w, h);
+  drawsSinceVsync++;
+  if (ws && !ws.viewportSent && !viewportTimer) sendViewport();  // a socket that has none yet (a move keeps the size)
+}
+// What reached the screen per display refresh (requestAnimationFrame), counted as the Mac window counts its display
+// link's vsyncs (`frames`' screen part, native/simwindow.m): a refresh with a new frame drawn since the last is shown
+// (more than one: the rest were replaced before being shown), one without inside an animation (a frame came within
+// 50 ms before) is a repeat. Only while a script asks for it (apksimPacing), so a page left open costs nothing.
+let drawsSinceVsync = 0, pacing = null;
+function pacingTick(t) {
+  const p = pacing;
+  if (!p) return;
+  const n = drawsSinceVsync; drawsSinceVsync = 0;
+  if (p.last) p.periods.push(t - p.last);
+  p.last = t;
+  if (n > 0) { p.shown++; p.replaced += n - 1; p.repeated += p.pendingRepeats; p.pendingRepeats = 0; p.lastFrame = t; }
+  else if (t - p.lastFrame < 50) p.pendingRepeats++;
+  else p.pendingRepeats = 0;
+  requestAnimationFrame(pacingTick);
+}
+window.apksimPacing = ms => new Promise(done => {
+  drawsSinceVsync = 0;
+  pacing = { shown: 0, repeated: 0, replaced: 0, pendingRepeats: 0, lastFrame: -1e9, last: 0, periods: [] };
+  requestAnimationFrame(pacingTick);
+  setTimeout(() => {
+    const p = pacing; pacing = null;
+    const all = p.shown + p.repeated;
+    done({ hz: p.periods.length ? Math.round(1000 / median(p.periods)) : 0, newPct: all ? Math.round(p.shown * 100 / all) : 0,
+      shown: p.shown, repeated: p.repeated, replaced: p.replaced });
+  }, ms);
+});
+// The instance paces its frames to this tab's display (SimWindow.remoteVsync, docs/beam.md "Phase 1b"): a canvas draw
+// reaches the screen at the next refresh (requestAnimationFrame) if it comes before it, so a frame drawn just before a
+// refresh may slip to the one after while the next frame lands in the same one (one replaced, one refresh repeated).
+// With the instance on its own 120 Hz grid the two clocks drifted and some runs showed 91% new frames where the Mac
+// window showed 99%. So the page measures where in its refresh interval frames are decoded and every 500 ms sends its
+// period and how far to move the instance's vsyncs, so they land mid-interval, away from that edge. The loop runs
+// only while frames come (a still screen sends nothing); a hidden tab has no refreshes, and the instance goes back to
+// its own pace.
+const pace = { running: false, last: 0, lastFrame: 0, periods: [], phases: [], target: 0.5 };
+function paceTick() {
+  // When this runs, not the refresh's timestamp: the queue below draws frames here, and a frame decoded after this
+  // point waits a whole refresh, wherever the timestamp says the refresh began.
+  const t = performance.now();
+  if (pace.last) push(pace.periods, t - pace.last, 120);
+  pace.last = t;
+  if (performance.now() - pace.lastFrame > 500) { pace.running = false; pace.last = 0; return; }
+  requestAnimationFrame(paceTick);
+}
+function paced() {
+  const t = performance.now();
+  pace.lastFrame = t;
+  if (!pace.running) { pace.running = true; requestAnimationFrame(paceTick); return; }
+  if (pace.last && pace.periods.length >= 10) {
+    const p = pacePeriod();
+    pace.phases.push((((t - pace.last) % p) + p) % p / p);
+  }
+}
+// The refresh period to the microsecond: the time the last ticks took over the refreshes in it (a gap of two counts
+// two). A median alone is what the timestamps round to (8.3 ms at 120 Hz), and 0.03 ms a refresh is 4 ms a second of
+// drift, more than corrections twice a second hold.
+function pacePeriod() {
+  const m = median(pace.periods);
+  let total = 0, n = 0;
+  for (const d of pace.periods) { const k = Math.round(d / m); if (k >= 1 && k <= 4) { total += d; n += k; } }
+  return n ? total / n : m;
+}
+setInterval(() => {
+  const phases = pace.phases; pace.phases = [];
+  if (!pace.running || phases.length < 20 || document.visibilityState !== "visible") return;
+  const p = pacePeriod();
+  let sx = 0, sy = 0;
+  for (const f of phases) { sx += Math.cos(2 * Math.PI * f); sy += Math.sin(2 * Math.PI * f); }
+  // The mean phase less the target, -0.5..0.5 of a period.
+  const late = ((Math.atan2(sy, sx) / (2 * Math.PI) - pace.target) % 1 + 1.5) % 1 - 0.5;
+  if (p >= 4 && p <= 50) send("vsync " + Math.round(p * 1000) + " " + -Math.round(late * p * 600));  // 0.6 of the error
+}, 500);
+function shown(presented, encode, bytes) {
+  fallbackTries = 0;
+  if (!onHome) overlay(null);
+  const t = now();
+  push(drawnAt, t, 240); push(frameLat, t - presented, 60); push(encodes, encode, 60); push(sizes, bytes, 60);
+  // The first new frame after an input, if it comes within a second (an input that changes nothing on screen is
+  // not answered by the next caret blink).
+  if (pendingInput && presented > pendingInput) { if (t - pendingInput < 1000) push(inputLat, t - pendingInput, 30); pendingInput = 0; }
+}
+
+// H.264 (docs/serve.md "Stream"): asked for with codec=h264 when this browser's WebCodecs decodes it; the server
+// answers "c h264" or "c jpeg". Each frame is [keyframe flag] + one access unit in Annex B, the SPS and PPS in front of
+// keyframes. Frames depend on the ones before, so after a decoder error (or a frame before the first keyframe) this
+// asks for a keyframe ("key") and drops frames until it comes. Each frame is acknowledged once decoded, or dropped before decode.
+let mode = "jpeg", vp9Ok = false, h264Ok = false, decoder = null, decoderCodec = "", decoderW = 0, decoderH = 0, needKey = true,
+  keyAsked = false, decoding = [];
+function videoCodecList() {
+  const out = [];
+  if (vp9Ok) out.push("vp9");
+  if (h264Ok) out.push("h264");
+  return out.join(",");
+}
+const codecReady = (async () => {
+  const forced = params.get("codec");
+  if (forced === "jpeg" || typeof VideoDecoder !== "function") return;
+  if (!forced || forced === "vp9" || forced.includes("vp9")) {
+    try { vp9Ok = (await VideoDecoder.isConfigSupported({ codec: "vp09.00.41.08", optimizeForLatency: true })).supported === true; }
+    catch (e) { /* no VP9 */ }
+  }
+  if (!forced || forced === "h264" || forced.includes("h264")) {
+    try { h264Ok = (await VideoDecoder.isConfigSupported({ codec: "avc1.640033", optimizeForLatency: true })).supported === true; }
+    catch (e) { /* no H.264 */ }
+  }
+})();
+// The codec string from the keyframe's SPS: profile, constraint flags and level.
+function avcCodec(data) {
+  for (let i = 0; i + 6 < data.length; i++) {
+    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1 && (data[i + 3] & 0x1f) === 7) {
+      return "avc1." + [data[i + 4], data[i + 5], data[i + 6]].map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+  }
+  return "avc1.640033";
+}
+function closeDecoder() {
+  if (decoder && decoder.state !== "closed") decoder.close();
+  decoder = null;
+  for (const m of decoding) if (m.sock === ws) send("ack");
+  decoding = [];
+  needKey = true; keyAsked = false;
+  dropStill();
+}
+function videoLost(why) {
+  log("video: " + why);
+  closeDecoder();
+  send("key"); keyAsked = true;
+}
+// The browser passed the first probe but will not decode this stream (its profile, level or size, e.g. after a
+// switch to a larger device): another keyframe would fail the same way, so the session starts again on JPEG.
+function unsupported(why) {
+  if (viewer) {  // the stream is the session's, not this page's to choose
+    closeDecoder(); ended = true;
+    overlay("This browser cannot decode the session's video (" + why + ").");
+    if (ws) ws.close();
+    return;
+  }
+  const failedMode = mode;
+  if (failedMode === "vp9") vp9Ok = false;
+  else h264Ok = false;
+  log("video: this browser cannot decode " + failedMode + " (" + why + "): starting again with " + (videoCodecList() || "JPEG"));
+  closeDecoder();
+  fallbackTries = 1;
+  start();
+}
+let fallbackTries = 0;  // > 0 while the JPEG restart waits for a free session (busy answers retried with backoff)
+let retryTimer = 0;
+// The decoder belongs to one socket: when that socket closes (Stop, the session ending, a disconnect) it goes too,
+// and an older socket closing never touches a newer session's decoder.
+let decoderSock = null;
+function socketClosed(sock) {
+  for (let i = ready.length - 1; i >= 0; i--) {
+    if (ready[i].sock === sock) ready.splice(i, 1)[0].image.close();
+  }
+  if (sock === ws || !ws) resetPlayout();
+  if (decoderSock === sock) { closeDecoder(); decoderSock = null; }
+  if (opusSock === sock) { opusClose(); audioTracks.clear(); }  // the sound's decoders go with it too
+}
+// Still frames (flag 2, asked for with still=1; docs/serve.md "Stream"): once the screen has settled, after its last
+// H.264 frame, the same pixels once more as a lossless PNG (4:4:4, where H.264 here is 4:2:0), drawn over the video
+// frame. Outside the H.264 chain: never given to the decoder, never asked for or waited on as a keyframe. Decoding it
+// takes a moment, so it is drawn only if no video frame came meanwhile (else dropped), once every one before it has
+// come out of the decoder (else that one would draw over it). A decoder that holds a frame back past STILL_WAIT_MS
+// would strand it until the next change, so it is then drawn anyway and the frames still in the decoder, all older,
+// are not drawn when they come out (stillSeq). Acknowledged once either way, as every frame is.
+let stillOk = params.get("still") !== "0" && typeof createImageBitmap === "function", videoSeq = 0, pendingStill = null, stills = 0;
+// For apksimStats: still frames that came, those dropped here (a video frame first, another socket), those whose PNG
+// did not decode (logged), and those that found a video frame still in the decoder when decoded.
+const stillCounts = { stillsIn: 0, stillsDropped: 0, stillsFailed: 0, stillsWaited: 0 };
+const STILL_WAIT_MS = 150;
+let stillTimer = 0, stillSeq = 0;  // stillSeq: the last drawn still's videoSeq; decoder frames up to it are older
+function onStill(buf, sock, w, h, presented, encode) {
+  stillCounts.stillsIn++;
+  dropStill();
+  const s = pendingStill = { seq: videoSeq, image: null, sock, w, h, presented, encode, bytes: buf.byteLength };
+  createImageBitmap(new Blob([new Uint8Array(buf, 21)], { type: "image/png" })).then(bmp => {
+    if (pendingStill !== s) { bmp.close(); return; }
+    s.image = bmp;
+    if (decoding.length) stillCounts.stillsWaited++;
+    showStill();
+  }).catch(e => {
+    stillCounts.stillsFailed++;
+    log("still frame: " + (e && e.message || e));
+    if (pendingStill === s) dropStill();
+  });
+}
+function showStill(late) {
+  const s = pendingStill;
+  if (!s || !s.image) return;  // not decoded yet
+  if (decoding.length && !late) {  // a video frame still to come out: wait for it, a while
+    if (!stillTimer) stillTimer = setTimeout(() => { stillTimer = 0; showStill(true); }, STILL_WAIT_MS);
+    return;
+  }
+  clearTimeout(stillTimer); stillTimer = 0;
+  pendingStill = null;
+  if (s.seq !== videoSeq || s.sock !== ws || ended) { s.image.close(); stillCounts.stillsDropped++; if (s.sock === ws) send("ack"); return; }
+  if (decoding.length) log("still frame: drawn with " + decoding.length + " video frame(s) held in the decoder");
+  stillSeq = s.seq;
+  present(s.image, s.w, s.h, s.presented, s.encode, s.bytes, s.sock, true);
+}
+function dropStill() {
+  clearTimeout(stillTimer); stillTimer = 0;  // its wait goes with it: a later still arms its own
+  const s = pendingStill;
+  if (!s) return;
+  pendingStill = null;
+  stillCounts.stillsDropped++;
+  if (s.image) s.image.close();
+  if (s.sock === ws) send("ack");
+}
+function onVideo(dv, buf, sock, w, h, presented, encode, dw, dh) {
+  if (dv.getUint8(20) === 2) return onStill(buf, sock, dw, dh, presented, encode);
+  videoSeq++;
+  dropStill();  // older pixels than this frame's
+  const key = dv.getUint8(20) === 1, data = new Uint8Array(buf, 21);
+  if (key) {
+    const codec = mode === "vp9" ? (w * h > 2228224 ? "vp09.00.51.08" : "vp09.00.41.08") : avcCodec(data);
+    if (!decoder || decoder.state !== "configured" || codec !== decoderCodec || w !== decoderW || h !== decoderH) {
+      closeDecoder();
+      const d = decoder = new VideoDecoder({
+        output: frame => {
+          const m = decoding.shift();
+          // (m.seq <= stillSeq: a still of a later frame was drawn while this one was held in the decoder)
+          if (d !== decoder || !m || m.sock !== ws || ended || m.seq <= stillSeq) { frame.close(); if (m && m.sock === ws) send("ack"); showStill(); return; }
+          present(frame, m.w, m.h, m.presented, m.encode, m.bytes, m.sock, false, frame.timestamp / 1000);
+          showStill();  // one that waited for this frame to come out
+        },
+        error: e => { if (d === decoder) e.name === "NotSupportedError" ? unsupported(e.message) : videoLost(e.message); },
+      });
+      decoderSock = sock;
+      try { d.configure({ codec, codedWidth: w, codedHeight: h, optimizeForLatency: true }); }
+      catch (e) { send("ack"); unsupported(e.message); return; }
+      decoderCodec = codec; decoderW = w; decoderH = h;
+    }
+    needKey = keyAsked = false;
+  }
+  if (needKey || !decoder || decoder.state !== "configured") {
+    send("ack");
+    if (!keyAsked) { send("key"); keyAsked = true; }
+    return;
+  }
+  decoding.push({ sock, w: dw, h: dh, presented, encode, bytes: buf.byteLength, seq: videoSeq });
+  try { decoder.decode(new EncodedVideoChunk({ type: key ? "key" : "delta", timestamp: Number(dv.getBigInt64(8)), data })); }
+  catch (e) { videoLost(e.message); }
+}
+setInterval(syncClock, 10000);
+setInterval(() => {
+  const t = now();
+  const recent = drawnAt.filter(x => x > t - 1000).length;
+  $("fps").textContent = drawnAt.length ? String(recent) : "–";
+  const f = n => isNaN(n) ? "–" : Math.round(n) + " ms";
+  $("inLat").textContent = f(median(inputLat));
+  $("frLat").textContent = f(median(frameLat));
+  $("enc").textContent = isNaN(median(encodes)) ? "–" : median(encodes).toFixed(1) + " ms";
+  $("kb").textContent = sizes.length ? Math.round(sizes.reduce((a, b) => a + b, 0) / sizes.length / 1024) + " KB "
+    + (mode === "vp9" ? "VP9" : mode === "h264" ? "H.264" : "JPEG") : "–";
+  $("rate").textContent = drawnAt.length ? (received.filter(r => r[0] > t - 1000).reduce((a, r) => a + r[1], 0) / 1048576).toFixed(2) + " MB/s" : "–";
+}, 500);
+// The latency figures for scripts (and the end-to-end check): medians of the last few.
+window.apksimStats = () => ({ fps: drawnAt.filter(x => x > now() - 1000).length, inputMs: median(inputLat), frameMs: median(frameLat),
+  // frames: shown from the current socket, all of them: drawnAt keeps only the last 240 (a count compared with an
+  // earlier one stopped growing there), and is not emptied when a move or a restart opens another socket.
+  encodeMs: median(encodes), kb: sizes.length ? sizes.reduce((a, b) => a + b, 0) / sizes.length / 1024 : NaN,
+  frames: (ws && ws.shownFrames) || 0,
+  width: frameW, height: frameH, streamWidth: streamW, streamHeight: streamH, viewport: (ws && ws.viewportSent) || "", codec: mode,
+  playoutMs: now() - playout.last <= 100 ? playout.target : 0,
+  jitterMs: now() - playout.last <= 100 ? playout.jitter : 0, queuedFrames: ready.length,
+  stills, ...stillCounts });  // still frames drawn (onStill), and what came of the others
+// The size the stream is shown at, in device pixels (issue 499): the instance encodes no larger than that when it is
+// clearly smaller than the display (a small window, a split layout, a display that is not HiDPI). Sent once the first
+// frame has set the canvas's size and again whenever the layout settles on another; per socket, so a new session (or a
+// move) gets it too. Frames keep the device's size for the canvas and for touches.
+let viewportTimer = 0;
+function sendViewport() {
+  clearTimeout(viewportTimer);
+  viewportTimer = setTimeout(() => {
+    viewportTimer = 0;
+    if (!frameW || !ws || ws.readyState !== 1 || ended) return;
+    const r = canvas.getBoundingClientRect(), d = devicePixelRatio || 1;
+    const v = "viewport " + Math.min(99999, Math.round(r.width * d)) + " " + Math.min(99999, Math.round(r.height * d));
+    if (v === ws.viewportSent) return;
+    ws.viewportSent = v;
+    send(v);
+  }, 150);
+}
+function fit() {
+  sendViewport();
+  if (fill.on) { skinOff(); fillFit(); return; }
+  if (skinFit()) return;
+  const stage = $("stage"), w = frameW || canvas.width, h = frameH || canvas.height;
+  const s = Math.max(0.05, Math.min((stage.clientWidth - 20) / w, (stage.clientHeight - 20) / h, 1 / Math.max(1, devicePixelRatio)));
+  canvas.style.width = Math.floor(w * s) + "px";
+  canvas.style.height = Math.floor(h * s) + "px";
+}
+addEventListener("resize", fit);
+
+// ---------------------------------------------------------------- skins (issue 246, docs/serve.md "Skins")
+// The server's skins (api/skins), and on a session on this Mac the agent's (the visitor's own, never uploaded). The
+// frame is drawn around the canvas when the session's display has the skin's screen shape; the canvas stays the one
+// thing that takes input, so pointer mapping is its own box as without a skin. The frame turns with the display:
+// ROTATION_90 (Rotate right) puts the device's top edge on the left, as the instance turns it.
+// Prototype-free tables (a skin may be named "constructor"); each source's own entries, as the server and this Mac may
+// both have a skin of one name with different frames: the one drawn is the session's endpoint's (skinFor).
+const skin = { server: Object.create(null), mac: Object.create(null), active: "", turns: 0, urls: Object.create(null), warned: "" };
+let appSkinDefault = "";  // the app's own --skin (api/apps/ID), for Copy link's explicit skin=off
+let deviceChosen = false;  // the Device menu was used: a skin's device (refreshed lists, links) does not replace it
+let startedApp = "";  // the app the latest Start ran
+let appDefault = { app: "", skin: "", device: "" };  // the app's own skin and own --device (api/apps/ID), and whose
+function skinFor(name) {
+  if (!name) return undefined;
+  // The running session's endpoint; before one exists, the one the next Start goes to.
+  const onMac = ws ? ws.onMac : $("runOn").value === "mac" && beam.ok;
+  return onMac ? skin.mac[name] || skin.server[name] : skin.server[name] || skin.mac[name];
+}
+function addSkin(k, from) {
+  const table = from === "mac" ? skin.mac : skin.server;
+  if (table[k.name]) return;
+  k.from = from;
+  table[k.name] = k;
+  // One menu entry per name: the server's title, else this Mac's.
+  if ([...$("skin").options].some(o => o.value === k.name)) return;
+  const o = document.createElement("option");
+  o.value = k.name; o.textContent = k.title + (from === "mac" ? " (this Mac)" : "");
+  $("skin").appendChild(o);
+}
+function showChosenSkin() {
+  if (!state.skin) return;
+  $("skin").value = [...$("skin").options].some(o => o.value === state.skin) ? state.skin : "off";
+  // A link's skin=NAME without device=: the skin's device, carried to the session (on this Mac too, where the agent may
+  // not have that skin).
+  const k = skinFor(state.skin);
+  if (k && !params.get("device") && !deviceChosen) { state.device = k.device; setDevice(k.device); }
+}
+async function loadSkins() {
+  try {
+    const r = await fetch(withToken("api/skins"));
+    if (r.ok) for (const k of await r.json()) addSkin(k, "server");
+  } catch (e) { log("could not list skins: " + e); }
+  showChosenSkin();
+}
+// The agent's skins, for a site it trusts (it answers 403 otherwise): listed after the server's, once beamSetup has
+// found the agent. A session on the server cannot use them (the server does not have them); one on this Mac can.
+async function loadMacSkins() {
+  if (!beam.ok || !beam.url) return;
+  try {
+    const r = await fetch(beam.url + "/beam/skins");
+    if (r.ok) for (const k of await r.json()) addSkin(k, "mac");
+  } catch (e) { /* no agent, or it does not trust this site */ }
+  showChosenSkin();
+  fit();  // a session already laid out without this Mac's skins: its frame now
+}
+$("skin").onchange = () => {
+  state.skin = $("skin").value;
+  const k = skinFor(state.skin);
+  if (k) { state.device = k.device; setDevice(k.device); }
+  const live = ws && ws.readyState <= 1 && !ended;
+  // A live session keeps its device: the frame shows if it fits, and Start again runs on the skin's device.
+  skin.active = k ? k.name : "";
+  if (live && k) log("skin " + k.title + ": its device (" + k.device + ") applies from the next Start");
+  fit();
+};
+async function skinUrl(k, file) {
+  const key = k.from + "/" + k.name + "/" + file;
+  if (!skin.urls[key]) {
+    skin.urls[key] = (async () => {
+      const r = await fetch(k.from === "mac" ? beam.url + "/beam/skins/" + k.name + "/" + file : withToken("api/skins/" + k.name + "/" + file));
+      if (!r.ok) throw new Error(file + ": " + r.status);
+      return URL.createObjectURL(await r.blob());
+    })();
+  }
+  return skin.urls[key];
+}
+// An image turned by quarter turns counterclockwise, as a blob URL (the mask, which CSS cannot turn on its own).
+async function turnedUrl(k, file, q) {
+  const key = k.from + "/" + k.name + "/" + file + "@" + q;
+  if (!skin.urls[key]) {
+    skin.urls[key] = (async () => {
+      const img = new Image();
+      img.src = await skinUrl(k, file);
+      await img.decode();
+      const c = document.createElement("canvas"), w = img.naturalWidth, h = img.naturalHeight;
+      c.width = q % 2 ? h : w; c.height = q % 2 ? w : h;
+      const g = c.getContext("2d");
+      g.translate(c.width / 2, c.height / 2); g.rotate(-q * Math.PI / 2); g.drawImage(img, -w / 2, -h / 2);
+      return URL.createObjectURL(await new Promise(res => c.toBlob(res)));
+    })();
+  }
+  return skin.urls[key];
+}
+// A rectangle of a w x h frame turned q quarter turns counterclockwise (Skinning.turnRect).
+function turnRect(r, q, w, h) {
+  return [[r.x, r.y, r.width, r.height], [r.y, w - r.x - r.width, r.height, r.width],
+    [w - r.x - r.width, h - r.y - r.height, r.width, r.height], [h - r.y - r.height, r.x, r.height, r.width]][q & 3];
+}
+function skinOff() {
+  $("bezel").classList.remove("skinned");
+  $("skinFrame").hidden = $("skinHole").hidden = true;
+  $("skinFrame").dataset.src = "";  // a frame still being fetched is not shown when it arrives
+  for (const p of ["maskImage", "webkitMaskImage"]) $("skinHole").style[p] = "";
+  for (const p of ["left", "top", "borderRadius", "maskImage", "webkitMaskImage"]) canvas.style[p] = "";
+  for (const p of ["left", "top", "width", "height", "inset"]) $("overlay").style[p] = "";
+  $("bezel").style.width = $("bezel").style.height = "";
+  $("keys").style.left = $("keys").style.top = "";
+}
+// Lays the frame out around the canvas when the active skin fits the display; false (and no frame) otherwise.
+function skinFit() {
+  const k = skinFor(skin.active), w = frameW || canvas.width, h = frameH || canvas.height;
+  if (!k || $("bezel").hidden) { skinOff(); return false; }
+  const s0 = k.screen, ka = Math.max(s0.width, s0.height) / Math.min(s0.width, s0.height), da = Math.max(w, h) / Math.min(w, h);
+  if (Math.abs(ka / da - 1) > 0.01) {
+    if (skin.warned !== k.name + w + "x" + h) {
+      skin.warned = k.name + w + "x" + h;
+      console.info("apksim: skin " + k.name + " is not drawn: its screen (" + s0.width + "x" + s0.height + ") is not the shape of the display (" + w + "x" + h + ")");
+    }
+    skinOff();
+    return false;
+  }
+  // The turn: the page's own count of rotations, made to agree with the display's orientation.
+  // A square display keeps the page's count as it is: its shape says nothing about the turn.
+  const odd = (s0.width > s0.height) !== (w > h) && w !== h;
+  let q = skin.turns;
+  if (w !== h && s0.width !== s0.height && q % 2 !== (odd ? 1 : 0)) q = odd ? 1 : 0;
+  const F = k.frameSize, fw = q % 2 ? F.height : F.width, fh = q % 2 ? F.width : F.height;
+  const [hx, hy, hw, hh] = turnRect(s0, q, F.width, F.height);
+  const kk = w >= h ? w / hw : h / hh;  // display pixels per frame pixel, from the long side
+  const stage = $("stage");
+  const sc = Math.max(0.05, Math.min((stage.clientWidth - 20) / (fw * kk), (stage.clientHeight - 20) / (fh * kk), 1 / Math.max(1, devicePixelRatio)));
+  const px = v => v * sc + "px";
+  const b = $("bezel");
+  b.classList.add("skinned");
+  b.style.width = px(fw * kk); b.style.height = px(fh * kk);
+  const sx = hx * kk + (hw * kk - w) / 2, sy = hy * kk + (hh * kk - h) / 2;
+  canvas.style.left = px(sx); canvas.style.top = px(sy);
+  canvas.style.width = Math.floor(w * sc) + "px"; canvas.style.height = Math.floor(h * sc) + "px";
+  const radius = s0.cornerRadius * kk * sc;
+  const hole = $("skinHole");
+  hole.hidden = false;
+  hole.style.left = px(hx * kk); hole.style.top = px(hy * kk); hole.style.width = px(hw * kk); hole.style.height = px(hh * kk);
+  hole.style.borderRadius = k.mask ? "0" : radius + "px";
+  canvas.style.borderRadius = k.mask ? "0" : radius + "px";
+  const ov = $("overlay").style;
+  ov.inset = "auto"; ov.left = canvas.style.left; ov.top = canvas.style.top; ov.width = canvas.style.width; ov.height = canvas.style.height;
+  $("keys").style.left = canvas.style.left; $("keys").style.top = canvas.style.top;
+  // The frame: frame-land.png is the frame at ROTATION_90; else frame.png turned. Shown once its image has loaded.
+  const land = k.frameLand && q % 2 === 1, file = land ? "frame-land.png" : "frame.png", turn = land ? q - 1 : q;
+  const iw = (land ? F.height : F.width) * kk * sc, ih = (land ? F.width : F.height) * kk * sc;
+  const img = $("skinFrame"), want = k.from + "/" + k.name + "/" + file;
+  img.style.width = iw + "px"; img.style.height = ih + "px";
+  img.style.left = (fw * kk * sc - iw) / 2 + "px"; img.style.top = (fh * kk * sc - ih) / 2 + "px";
+  img.style.transform = turn ? "rotate(" + -90 * turn + "deg)" : "";
+  if (img.dataset.src !== want) {
+    // The old image goes now: another layout before this one arrives must not show it with the new geometry.
+    img.hidden = true; img.dataset.src = want; img.removeAttribute("src");
+    // Shown only if the layout still wants it: Fill, No skin or another skin since leave dataset.src elsewhere.
+    skinUrl(k, file).then(u => { if (img.dataset.src === want) { img.src = u; fit(); } })
+      .catch(e => log("skin " + k.name + ": " + e.message));
+  } else if (img.getAttribute("src")) img.hidden = false;
+  if (k.mask) {
+    // The canvas and the black behind it both take the screen's shape: a round face leaves the corners clear.
+    // Only the latest layout's mask: an earlier decode (another turn, or the other source's skin) finishing last is dropped.
+    const token = skin.maskToken = k.from + "/" + k.name + "@" + q;
+    turnedUrl(k, "mask.png", q).then(u => {
+      if (skin.maskToken !== token || skinFor(skin.active) !== k || !$("bezel").classList.contains("skinned")) return;
+      for (const el of [canvas, hole]) {
+        el.style.maskImage = el.style.webkitMaskImage = "url(" + u + ")";
+        el.style.maskSize = el.style.webkitMaskSize = "100% 100%";
+      }
+    }).catch(e => log("skin " + k.name + " mask: " + e.message));
+  } else {
+    for (const el of [canvas, hole]) el.style.maskImage = el.style.webkitMaskImage = "";
+  }
+  return true;
+}
+window.apksimSkin = () => {  // for scripts (scripts/serve-skin-check.py): where the frame and the canvas are
+  const r = el => { const b = el.getBoundingClientRect(); return { x: b.left, y: b.top, width: b.width, height: b.height }; };
+  return { active: skin.active, drawn: $("bezel").classList.contains("skinned") && !$("skinFrame").hidden,
+    bezel: r($("bezel")), canvas: r(canvas), frame: r($("skinFrame")),
+    skins: [...new Set([...Object.keys(skin.server), ...Object.keys(skin.mac)])] };
+};
+
+// ---------------------------------------------------------------- Fill: the display sized to the page (docs/beam.md, phase 3)
+// The instance's display is the one truth; the tab and apksim's own window are two views of it. The tab sends a size
+// only when its own stage changes (a ResizeObserver, at most every 100 ms and once more at the end) or the window
+// moves to a display of another pixel ratio, never in answer to a frame, so the two never chase each other. A frame of
+// a size the tab did not ask for (the simulator window was dragged) is shown as it is, pinned top left, and "Fit to
+// tab" takes the size back. One dp is one CSS pixel and the density the device pixel ratio, so the canvas's pixels are
+// the frame's and the screen's.
+const fill = { on: false, sent: "", timer: 0, last: 0, changedAt: 0, mq: null, sends: 0 };
+function fillSpec() {
+  const stage = $("stage");
+  const d = Math.max(0.75, Math.min(4, Math.round(devicePixelRatio * 100) / 100));
+  const cap = Math.floor(4096 / d);
+  const w = Math.max(160, Math.min(cap, Math.floor(stage.clientWidth))), h = Math.max(160, Math.min(cap, Math.floor(stage.clientHeight)));
+  return { w, h, d, spec: w + "x" + h + "@" + d, px: Math.round(w * d) + "x" + Math.round(h * d) };
+}
+function fillSend(force) {
+  if (!fill.on || !ws || ws.readyState !== 1 || ended) return;
+  const f = fillSpec();
+  fill.changedAt = performance.now();
+  if (!force && f.spec === fill.sent) return;
+  fill.sent = f.spec; fill.sends++;
+  $("fitRow").hidden = true;
+  send("device " + f.spec);
+}
+function fillResized() {
+  if (!fill.on) return;
+  fit();
+  const t = performance.now();
+  clearTimeout(fill.timer);
+  if (t - fill.last >= 100) { fill.last = t; fillSend(false); }
+  fill.timer = setTimeout(() => { fill.last = performance.now(); fillSend(false); }, 120);  // the size it settled on
+}
+function fillWatchRatio() {
+  if (fill.mq) fill.mq.removeEventListener("change", fill.onRatio);
+  fill.mq = matchMedia("(resolution: " + devicePixelRatio + "dppx)");
+  fill.onRatio = () => { fillWatchRatio(); fit(); fillSend(false); };
+  fill.mq.addEventListener("change", fill.onRatio);
+}
+function fillFit() {
+  const d = fillSpec().d;
+  canvas.style.width = (frameW || canvas.width) / d + "px";
+  canvas.style.height = (frameH || canvas.height) / d + "px";
+}
+// A frame not of the size the tab last sent, once its resizes have settled: the simulator window's.
+function fillFrame(w, h) {
+  if (!fill.on || !fill.sent || performance.now() - fill.changedAt < 500) return;
+  const f = fillSpec();
+  $("fitRow").hidden = f.spec === fill.sent && w + "x" + h === f.px;
+}
+function setFill(on) {
+  fill.on = on; fill.sent = "";
+  document.body.classList.toggle("fill", on);
+  $("fitMode").value = on ? "fill" : "device";
+  $("fitRow").hidden = true;
+  if (on) { fillWatchRatio(); fillSend(true); }
+  else if (ws && ws.readyState === 1 && !ended) send("device " + ($("device").value || "phone"));
+  fit();
+}
+new ResizeObserver(fillResized).observe($("stage"));
+$("fitMode").onchange = () => { setFill($("fitMode").value === "fill"); prefFit($("fitMode").value); };
+function prefFit(v) { try { if (v === undefined) return localStorage.getItem("apksim.fit"); localStorage.setItem("apksim.fit", v); } catch (e) { return null; } }
+$("fitTab").onclick = () => fillSend(true);
+$("showSim").onclick = () => send("window front");
+window.apksimFill = () => ({ on: fill.on, sent: fill.sent, sends: fill.sends, spec: fillSpec(), canvas: canvas.width + "x" + canvas.height,
+  css: canvas.style.width + " " + canvas.style.height, fitShown: !$("fitRow").hidden });
+
+// ---------------------------------------------------------------- input
+function at(e) {
+  const r = canvas.getBoundingClientRect();
+  const x = Math.max(0, Math.min(canvas.width - 1, (e.clientX - r.left) * canvas.width / r.width));
+  const y = Math.max(0, Math.min(canvas.height - 1, (e.clientY - r.top) * canvas.height / r.height));
+  return x.toFixed(1) + " " + y.toFixed(1);
+}
+function markInput() { if (!pendingInput) pendingInput = now(); }
+let down = false, move = null, wheel = 0, wheelAt = null, scheduled = false;
+function schedule() { if (!scheduled) { scheduled = true; requestAnimationFrame(flush); } }
+function flush() {
+  scheduled = false;
+  if (move && down) { send("touch move " + move); move = null; }
+  if (wheelAt && Math.abs(wheel) >= 1) {
+    const amount = Math.max(-50, Math.min(50, -wheel / 100));
+    send("wheel " + wheelAt + " " + amount.toFixed(2));
+    markInput();
+    wheel = 0;
+  }
+}
+canvas.addEventListener("pointerdown", e => {
+  if (!e.isPrimary || e.button > 0) return;
+  e.preventDefault();
+  keys.focus({ preventScroll: true });
+  if (onHome) { onHome = false; send("resume"); overlay(null); return; }
+  canvas.setPointerCapture(e.pointerId);
+  down = true; move = null;
+  send("touch down " + at(e));
+  markInput();
+});
+canvas.addEventListener("pointermove", e => { if (down && e.isPrimary) { move = at(e); schedule(); } });
+canvas.addEventListener("pointerup", e => {
+  if (!down || !e.isPrimary) return;
+  if (move) { send("touch move " + move); move = null; }
+  send("touch up " + at(e));
+  down = false;
+});
+canvas.addEventListener("pointercancel", e => { if (down) { send("touch cancel " + at(e)); down = false; } });
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  wheel += e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 800 : e.deltaY;
+  wheelAt = at(e);
+  schedule();
+}, { passive: false });
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+// Keyboard: a hidden text field holds the focus. Keys with no text (Backspace, arrows, Enter, shortcuts) are sent from
+// keydown; text arrives as input events, which also covers IME composition, paste, dictation and phones' keyboards.
+// The field always holds one invisible character, so a phone keyboard's Backspace (often only a deletion input, with
+// key "Unidentified") has something to delete and reaches beforeinput below.
+const keys = $("keys"), SENTINEL = "\u200b";
+function resetKeys() { keys.value = SENTINEL; keys.setSelectionRange(1, 1); }
+resetKeys();
+keys.addEventListener("focus", () => { $("bezel").classList.add("typing"); resetKeys(); });
+keys.addEventListener("blur", () => $("bezel").classList.remove("typing"));
+keys.addEventListener("keydown", e => {
+  if (e.isComposing) return;
+  const mods = [];
+  if (e.ctrlKey || e.metaKey) mods.push("ctrl");
+  if (e.shiftKey) mods.push("shift");
+  if (e.altKey) mods.push("alt");
+  // Shift+Esc leaves the screen for the page's own controls (Tab and Esc otherwise go to the app).
+  if (e.key === "Escape" && e.shiftKey) { e.preventDefault(); keys.blur(); $("stop").focus(); return; }
+  if (e.key === "Escape") { send("back"); markInput(); e.preventDefault(); return; }
+  if (KEYS[e.key]) { send("key " + KEYS[e.key] + " 1" + (mods.length ? " " + mods.join(" ") : "")); markInput(); e.preventDefault(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.length === 1 && e.key.toLowerCase() !== "v" && /^[a-z0-9]$/i.test(e.key)) {
+    send("key " + e.key.toUpperCase() + " 1 " + mods.join(" "));
+    e.preventDefault();
+  }
+});
+function sendText(text) {
+  // Control commands are split on spaces, so a space is its own key.
+  const parts = text.replace(/[\r\n]+/g, " ").split(/( )/);
+  for (const p of parts) {
+    if (p === " ") { send("key SPACE"); continue; }
+    // The server takes commands up to 4,000 characters: long runs go in pieces, split between characters (not
+    // inside a surrogate pair).
+    const chars = Array.from(p);
+    for (let i = 0; i < chars.length; i += 1000) send("type " + chars.slice(i, i + 1000).join(""));
+  }
+  markInput();
+}
+function takeText(e) {
+  if (e && e.isComposing) return;
+  const text = keys.value.split(SENTINEL).join("");
+  if (text) sendText(text);
+  resetKeys();
+}
+// Deletions and line breaks that came without a keydown the handler above took (desktop keydowns are prevented, so
+// they never get here): phone keyboards.
+keys.addEventListener("beforeinput", e => {
+  const key = { deleteContentBackward: "DEL", deleteWordBackward: "DEL", deleteContentForward: "FORWARD_DEL",
+    insertLineBreak: "ENTER", insertParagraph: "ENTER" }[e.inputType];
+  if (!key || e.isComposing) return;
+  e.preventDefault();
+  send("key " + key);
+  markInput();
+});
+keys.addEventListener("input", takeText);
+keys.addEventListener("compositionend", () => setTimeout(takeText, 0));
+
+// ---------------------------------------------------------------- device controls
+$("back").onclick = () => { send("back"); markInput(); };
+$("home").onclick = () => { send("home"); onHome = true; overlay("Home screen. Click to return to the app."); };
+$("overlay").addEventListener("pointerdown", () => { if (onHome) { onHome = false; send("resume"); overlay(null); keys.focus(); } });
+// A square display's frames keep their size after a turn, so nothing else would lay the frame out again.
+$("rotl").onclick = () => { skin.turns = (skin.turns + 3) % 4; send("rotate left"); setTimeout(fit, 400); };
+$("rotr").onclick = () => { skin.turns = (skin.turns + 1) % 4; send("rotate right"); setTimeout(fit, 400); };
+$("device").onchange = () => { deviceChosen = true; state.device = $("device").value; skin.turns = 0; send("device " + state.device); };
+$("dark").onchange = () => { state.appearance = $("dark").checked ? "dark" : "light"; send("appearance " + state.appearance); };
+$("fontscale").onchange = () => { state.fontscale = $("fontscale").value === "1" ? "" : $("fontscale").value; send("fontscale " + $("fontscale").value); };
+$("locale").onchange = () => {
+  const v = $("locale").value.trim();
+  if (v && !/^[a-z]{2,3}(-[A-Z]{2})?$/.test(v)) { log("locale: use a form such as fr or fr-FR"); return; }
+  state.locale = v;
+  send("locale " + (v || "en-US"));
+};
+$("go").onclick = () => { const u = $("url").value.trim(); if (u) { state.open = u; send("open " + u); } };
+$("url").onkeydown = e => { if (e.key === "Enter") $("go").click(); };
+// A web link the app opened outside itself (issue 336): the instance has no browser, so the page offers the link, and
+// for a sign-in (its redirect comes back to the app) a box for the address the sign-in ends at, sent as `open URL`.
+function appLink(d) {
+  if (typeof d.link !== "string" || !/^https?:\/\//i.test(d.link)) return;
+  const signIn = typeof d.redirect === "string" && d.redirect;
+  $("applinkTitle").textContent = signIn ? "The app asks you to sign in" : "The app opened a link";
+  let host = "";
+  try { host = new URL(d.link).host; } catch (e) { return; }
+  // The site first, whole: the address may be long, and where it leads is what the visitor should read.
+  $("applinkText").textContent = host + " \u2014 " + (d.link.length > 300 ? d.link.slice(0, 300) + "..." : d.link);
+  $("applinkOpen").href = d.link;
+  $("applinkOpen").textContent = signIn ? "Open the sign-in page" : "Open in a new tab";
+  $("applinkBack").hidden = !signIn;
+  if (signIn) {
+    const to = d.redirect.split("?")[0];
+    $("applinkHint").textContent = "When the sign-in ends, the browser tries to go to an address that starts with " + to
+      + " and cannot show it. Copy that address from its address bar or the error page and paste it here.";
+    $("applinkUrl").value = "";
+  }
+  $("applink").hidden = false;
+  log(signIn ? "the app opened a sign-in page: open it, then paste the final address" : "the app opened a link");
+}
+$("applinkClose").onclick = () => { $("applink").hidden = true; };
+$("applinkSend").onclick = () => {
+  const v = $("applinkUrl").value.trim();
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\S{1,2000}$/.test(v)) { log("that is not an address the app can take"); return; }
+  send("open " + v);
+  $("applink").hidden = true;
+};
+$("permAllow").onclick = () => { send("permission allow"); $("permission").hidden = true; };
+$("permDeny").onclick = () => { send("permission deny"); $("permission").hidden = true; };
+$("copy").onclick = async () => {
+  const q = new URLSearchParams({ app: state.app, device: $("device").value });
+  if (state.appearance === "dark") q.set("appearance", "dark");
+  for (const k of ["locale", "fontscale", "open"]) if (state[k]) q.set(k, state[k]);
+  // The skin as chosen, `off` included (else the app's own default would come back).
+  if ($("skin").value !== "off") q.set("skin", $("skin").value);
+  else if (state.skin === "off" || skinFor(appSkinDefault)) q.set("skin", "off");
+  // Always the screen's current orientation: some devices start in landscape (foldable, tablet), others in portrait.
+  if (frameW && frameH) q.set("orientation", frameW > frameH ? "landscape" : "portrait");
+  const link = location.origin + base + "?" + q;
+  $("link").value = link;
+  try { await navigator.clipboard.writeText(link); log("link copied (people without the token cookie need the token link once)"); }
+  catch (e) { $("linkbox").hidden = false; $("link").select(); log("copy the link from the box"); }
+};
+
+// ---------------------------------------------------------------- beam (docs/beam.md)
+// With `serve --allow-beam`, a visitor whose Mac runs `apksim beam` may run the app there instead: the page asks the
+// agent on 127.0.0.1 to start it (sending the APK when the agent does not have that build), then draws the agent's
+// stream here exactly as the server's. Offered only where the browser knows the loopback-network permission (Chrome's:
+// what docs/beam.md checked), and never probed before that permission is granted or the visitor picks "On this Mac":
+// a visitor without apksim sees no prompt.
+// The protocols this page speaks (docs/beam.md, "Versions"): the server says them (it is this page's build); the
+// agent says its own; the page uses the newest both speak (beam.protocol) and names it in /beam/start and /ws.
+const beam = { port: 0, url: "", ok: false, min: 1, max: 1, protocol: 0, site: "", mac: "", switching: null };
+function pref(v) { try { if (v === undefined) return localStorage.getItem("apksim.runOn"); localStorage.setItem("apksim.runOn", v); } catch (e) { return null; } }
+async function beamSetup() {
+  if (embed && params.get("beam") === "0") return;
+  const mac = navigator.userAgentData ? navigator.userAgentData.platform === "macOS" : /Macintosh/.test(navigator.userAgent);
+  if (!mac) return;
+  let cfg, perm;
+  try {
+    const r = await fetch(withToken("api/beam"));
+    if (!r.ok) return;  // this server does not offer it
+    cfg = await r.json();
+  } catch (e) { return; }
+  if (typeof cfg.protocol !== "number") return;
+  beam.site = typeof cfg.apksim === "string" ? cfg.apksim : "";
+  beam.max = cfg.protocol; beam.min = typeof cfg.minProtocol === "number" ? cfg.minProtocol : cfg.protocol;
+  // A browser that does not know the permission (Safari, Firefox) cannot reach an agent: no menu, and no card either.
+  try { perm = (await navigator.permissions.query({ name: "loopback-network" })).state; } catch (e) { return; }
+  if (perm === "denied") return;
+  // serve --offer-install, only where beam is offered (set here, past the returns above): never in an embedded page (the
+  // host page owns what its visitors see) or with ?install=0.
+  let offer = cfg.offerInstall === true && !embed && params.get("install") !== "0";
+  // apksim needs Apple Silicon: a browser that says it runs on an Intel Mac is not offered it.
+  try { if (offer && navigator.userAgentData && (await navigator.userAgentData.getHighEntropyValues(["architecture"])).architecture === "x86") offer = false; }
+  catch (e) { /* not said: offered */ }
+  beam.port = cfg.port; beam.url = "http://127.0.0.1:" + cfg.port;
+  getMac.on = offer;
+  $("runOn").hidden = false;
+  // Already allowed: find the agent now, and run there when the visitor chose it (or this site is allowed there).
+  if (perm === "granted") {
+    const h = await beamHello(false);
+    if (h && (pref() === "mac" || pref() === null && h.trusted)) $("runOn").value = "mac";
+  }
+}
+const BEAM_ASK = "Allow this site to reach apps on this device (the browser asks), then it runs on this Mac.";
+async function beamHello(asked) {
+  // What the overlay showed before this one (Stopped and its Start again, the Home screen): put back once the browser has
+  // its answer, unless something else replaced this one meanwhile (a frame, a click on Home's overlay).
+  const before = asked && !$("overlay").hidden ? [$("overlayText").textContent, $("overlayBtn").hidden ? null : $("overlayBtn").textContent,
+    $("overlayBtn").onclick] : [null];
+  const covered = () => { if (!$("overlay").hidden && $("overlayText").textContent === BEAM_ASK) overlay(...before); };
+  try {
+    // Pending while the browser asks the visitor (Chrome: "apps on this device"): the page waits for the answer.
+    if (asked) overlay(BEAM_ASK);
+    const r = await fetch(beam.url + "/beam/hello");
+    const h = await r.json();
+    if (asked) covered();
+    offerVersion(h);
+    const amin = typeof h.minProtocol === "number" ? h.minProtocol : h.protocol, amax = h.protocol;
+    const common = Math.min(beam.max, amax);
+    if (!(common >= Math.max(beam.min, amin))) {
+      // No protocol in common: say which side is behind, in the menu itself, and run on the server.
+      const older = amax < beam.min;
+      macUnavailable(older ? "update apksim (brew upgrade apksim)" : "this site's apksim is older",
+        older ? "This Mac's apksim (" + h.apksim + ") is older than this site's: update it with brew upgrade apksim, then reload"
+          : "This Mac's apksim (" + h.apksim + ") no longer speaks this site's older protocol: the site's apksim needs updating");
+      log("this Mac's apksim " + h.apksim + " speaks protocols " + amin + "-" + amax + ", this page " + beam.min + "-" + beam.max + ": "
+        + (older ? "update it (brew upgrade apksim)" : "this site's apksim is older than this Mac's") + "; it runs on the server");
+      return null;
+    }
+    beam.protocol = common; beam.ok = true; beam.inspect = h.inspect === "optional" || h.inspect === "on"; beam.adb = h.adb === true;
+    if (h.trusted) loadMacSkins();  // found (now, or again after the browser's prompt): its skins, if it trusts this site
+    log("apksim " + h.apksim + " on this Mac" + (h.trusted ? "" : ": it asks before this site runs its first app there"));
+    return h;
+  } catch (e) {
+    if (asked) { covered(); log("no apksim on this Mac (run `apksim beam`, docs/beam.md): " + e.message); }
+    return null;
+  }
+}
+// ---- This Mac's apksim on another version than this site's (issue 768): a button asks the agent to switch to the
+// site's, which its owner confirms in a dialog there. With a session on this Mac the switch waits for its end.
+function offerVersion(h) {
+  beam.mac = h.apksim;
+  const release = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+  const can = h.switchVersion === true && h.trusted === true && release.test(beam.site) && release.test(h.apksim);
+  // An older site is offered only when the two have no protocol in common: going back loses the fixes made since.
+  const a = beam.site.split("."), b = String(h.apksim).split("."), i = [0, 1, 2].find(n => +a[n] !== +b[n]);
+  const common = Math.min(beam.max, h.protocol) >= Math.max(beam.min, typeof h.minProtocol === "number" ? h.minProtocol : h.protocol);
+  beam.offer = can && i !== undefined && (+a[i] > +b[i] || !common);
+  beam.when = h.switchWhen === "after" ? "after" : "before";
+  versionButton();
+  if (can && !beam.switching && !beam.looked) {
+    // A switch this page (before a reload) or another tab asked for, still under way: shown here too.
+    beam.looked = true;
+    fetch(beam.url + "/beam/version").then(r => r.json()).then(st => {
+      if (!beam.switching && ["fetching", "waiting", "restarting"].includes(st.state)) followSwitch(versionArrives(st.to));
+    }).catch(() => {});
+  }
+}
+function followSwitch(promise) {
+  beam.switching = promise.catch(e => log("this Mac's apksim: " + e.message))
+    .finally(() => { beam.switching = null; beam.phase = ""; versionButton(); });
+  versionButton();
+}
+function versionButton() {
+  const b = $("macVersion"), onMac = !!(ws && ws.onMac && ws.readyState <= 1 && !ended);
+  b.hidden = !beam.offer && !beam.switching;
+  b.disabled = !!beam.switching;
+  if (!beam.switching) b.textContent = "Use apksim " + beam.site + (onMac ? " after this session" : " on this Mac");
+}
+$("macVersion").onclick = () => {
+  if (beam.switching) return;
+  const onMac = !!(ws && ws.onMac && ws.readyState <= 1 && !ended);
+  followSwitch(switchVersion(beam.site, onMac ? "after" : beam.when));
+};
+async function switchVersion(to, when) {
+  beam.phase = "asking"; beam.after = when === "after";
+  $("macVersion").textContent = "Confirm on this Mac…";
+  log("apksim is asking on this Mac whether to switch from " + beam.mac + " to " + to + " (its dialog may be behind other windows)");
+  const a = await (await fetch(beam.url + "/beam/version", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version: to, when }) })).json();
+  if (a.result !== "accepted" && a.result !== "same") {
+    if (a.result === "busy") beam.when = "after";  // another tab's session: the next click waits for it
+    throw new Error(a.error || a.result);
+  }
+  await versionArrives(to);
+}
+async function versionArrives(to) {
+  const say = t => { $("macVersion").textContent = t; }, pause = ms => new Promise(done => setTimeout(done, ms));
+  // The agent ends and launchd starts the new release at the next request: one that fails meanwhile is asked again.
+  for (let failed = 0; ;) {
+    try {
+      const h = await (await fetch(beam.url + "/beam/hello")).json();
+      failed = 0;
+      if (h.apksim === to) break;
+      const st = await (await fetch(beam.url + "/beam/version")).json();
+      if (st.version === to) break;  // the new agent already, started between the two requests
+      beam.phase = st.state;
+      if (st.state === "fetching") say("Getting apksim " + to + "…");
+      else if (st.state === "waiting") say("apksim " + to + " after the sessions on this Mac");
+      else if (st.state === "restarting") say("Switching to apksim " + to + "…");
+      else if (st.state !== "asking") throw Object.assign(new Error(st.error || "the switch to " + to + " did not happen"), { over: true });
+    } catch (e) {
+      beam.phase = e.over ? "" : "restarting";
+      if (e.over || ++failed > 60) throw e;
+    }
+    await pause(beam.phase === "waiting" ? 1000 : 500);
+  }
+  log("this Mac now runs apksim " + to + " (apksim use default goes back)");
+  const o = $("runOn").querySelector('option[value="mac"]');  // a version with no protocol in common had disabled it
+  o.disabled = false; o.textContent = "On this Mac"; o.title = "";
+  await beamHello(false);
+}
+// A start on this Mac during a switch runs on the new version. Not held for long by one that waits for sessions to end:
+// it then runs on the version there is (and the switch waits for it too).
+async function versionSettled(gen, say) {
+  let waited = 0;
+  while (beam.switching && gen === startGen && beam.phase !== "asking") {
+    if ((beam.phase === "waiting" || beam.phase === "fetching" && beam.after) && (waited += 200) > 3000) return;
+    say("Switching this Mac's apksim to another version…");
+    await new Promise(done => setTimeout(done, 200));
+  }
+}
+// "On this Mac" in the menu, disabled with the reason (a version mismatch): the session stays on the server.
+function macUnavailable(label, title) {
+  const o = $("runOn").querySelector('option[value="mac"]');
+  o.disabled = true; o.textContent = "On this Mac: " + label; o.title = title;
+  if ($("runOn").value === "mac") { $("runOn").value = "server"; pref("server"); }
+}
+async function okJson(p) {
+  const r = await p;
+  if (!r.ok) throw new Error((await r.text()).trim() || "HTTP " + r.status);
+  return r.json();
+}
+async function startOnMac(q, gen) {
+  macStart = gen; refresh();
+  try {
+    await versionSettled(gen, overlay);
+    if (gen !== startGen) return;
+    overlay("Starting on this Mac…");
+    const g = await macGrant(q, gen, overlay);
+    if (!g || gen !== startGen) return;
+    log("running on this Mac");
+    const lq = new URLSearchParams(q);
+    lq.set("app", g.app); lq.set("token", g.token); lq.set("protocol", beam.protocol);
+    macStart = 0;
+    openSocket("ws://127.0.0.1:" + beam.port + "/ws?" + lq, true, q);
+  } catch (e) {
+    if (gen !== startGen) return;
+    macStart = 0;
+    log("this Mac: " + e.message + ": running on the server instead");
+    openSocket(serverSocketUrl(q), false);
+  } finally {
+    if (macStart === gen) macStart = 0;
+    refresh();
+  }
+}
+// A session grant from this Mac's agent for the app chosen ({app, token}), or null when a newer start or Stop came
+// meanwhile; throws why not. `say` shows what it is doing.
+async function macGrant(q, gen, say, data) {
+  const app = state.app;
+  const info = await okJson(fetch(withToken("api/apps/" + encodeURIComponent(app) + "/beam")));
+  if (gen !== startGen) return null;  // stopped meanwhile: the agent is not asked (it may prompt its owner)
+  // The agent asks its owner the first time this site runs an app there (a prompt on the Mac): this waits for it.
+  // With the server's ticket and its download address the agent fetches a build it lacks itself (docs/beam.md,
+  // phase 2); behind a sign-in it cannot pass, it asks this tab to send it instead (need: upload).
+  // Meanwhile hello says whether that dialog is up (issue 178), so the page can tell the visitor it waits for them,
+  // not for the agent: the dialog may be behind other windows, right after the browser's own prompt.
+  // Every start, not only one for a site hello called untrusted: the owner may revoke it while this tab is open.
+  let waiting = true, asked = false;
+  (async () => {
+    await new Promise(r => setTimeout(r, 500));
+    while (waiting && gen === startGen) {
+      try {
+        const h = await (await fetch(beam.url + "/beam/hello")).json();
+        if (!waiting || gen !== startGen) break;
+        if (h.asking && !asked) {
+          say("apksim is asking on this Mac: choose Allow in its dialog (it may be behind other windows).");
+          log("apksim is asking on this Mac whether this site may run apps there: waiting for its owner");
+        } else if (!h.asking && asked) say("Allowed, starting…");
+        asked = !!h.asking;
+      } catch (e) { break; }
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  })();
+  let g;
+  try {
+    g = await okJson(fetch(beam.url + "/beam/start", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ protocol: beam.protocol, sha256: info.sha256, name: info.name, size: info.size, options: info.options, ticket: info.ticket,
+        url: new URL("api/beam/apk", location.href).href, ...(data ? { data } : {}),
+        ...(beam.inspect && new URLSearchParams(location.search).get("inspect") === "1" ? { inspect: true } : {}),
+        ...(new URLSearchParams(location.search).get("inspect") === "0" ? { inspect: false } : {}),
+        // Issue 397: an adb device on this Mac's loopback, where its owner allows one (apksim beam config allow-adb on).
+        ...(beam.adb && new URLSearchParams(location.search).get("adb") !== "0" ? { adb: true } : {}) }) }));
+  } finally { waiting = false; }
+  if (asked && gen === startGen) say("Allowed, starting…");  // never over a Stop's overlay or a newer session
+  if (g.via === "download") log("this Mac downloaded the app from this server");
+  if (g.why) log("this Mac could not download the app itself (" + g.why + "): this tab sends it");
+  if (gen !== startGen) return null;
+  if (g.need === "upload") {
+    say("Sending the app to this Mac (" + Math.max(1, Math.round(info.size / 1048576)) + " MB)…");
+    const r = await fetch(withToken("api/apps/" + encodeURIComponent(app) + "/apk"));
+    if (!r.ok) throw new Error("the server would not send the APK: " + (await r.text()).trim());
+    const apk = await r.blob();
+    if (gen !== startGen) return null;
+    g = await okJson(fetch(beam.url + "/beam/upload?upload=" + encodeURIComponent(g.upload), { method: "POST", body: apk }));
+    if (gen !== startGen) return null;
+  }
+  // A moved session's data the agent could not download itself (behind a sign-in, issue 173; protocol 2): this tab
+  // fetches the pack with its own credentials and sends it, as it does the APK.
+  if (g.need === "data") {
+    log("this Mac could not download the app's data itself (" + g.dataWhy + "): this tab sends it");
+    say("Sending its data to this Mac…");
+    const r = await fetch(data.url + "?ticket=" + encodeURIComponent(data.ticket));
+    if (!r.ok) throw new Error("the server would not send its data: " + ((await r.text()).trim() || "HTTP " + r.status));
+    const pack = await r.blob();
+    if (gen !== startGen) return null;
+    g = await okJson(fetch(beam.url + "/beam/upload-data?upload=" + encodeURIComponent(g.dataUpload), { method: "POST", body: pack }));
+  }
+  return gen === startGen ? g : null;
+}
+// A session on this Mac that ends before its first frame (the agent's sessions all in use, the upgrade refused, the
+// instance failing to start) runs on the server instead, once, unless Stop or a newer start came meanwhile.
+function macFallback(sock, why) {
+  if (!sock.fallback || frameW || sock.gen !== startGen || ended) return false;
+  const q = sock.fallback; sock.fallback = null;
+  if (ws === sock) { ws = null; socketClosed(sock); sock.close(); }
+  log("this Mac: " + why + ": running on the server instead");
+  openSocket(serverSocketUrl(q), false);
+  return true;
+}
+// ---- Getting apksim (serve --offer-install, docs/serve.md "Run on this Mac"): a visitor on a Mac whose browser could
+// reach an agent, but who has none (or whose browser has not been asked yet), is shown the commands that install it, once
+// a session on the server has shown frames for a while (GETMAC_AFTER_MS) or at once when they pick "On this Mac" and no
+// agent answers. Continue on this Mac asks the agent (the browser's prompt, if it was not answered yet), and without one
+// waits for it, asking it every few seconds; once it answers, the session moves there as the menu moves it (with its data
+// unless "With its data" is unticked). Nothing is asked before the visitor presses something, and nothing leaves this
+// machine but those requests to 127.0.0.1. "Not now" hides it for GETMAC_SNOOZE_MS in this browser.
+// claim: the Continue in progress (a hello, then the wait), 0 for none; Not now and the menu drop it, and each step of
+// Continue goes on only while its claim is the current one. waiting: when the wait for an agent started, 0 for none.
+const getMac = { on: false, timer: 0, gen: 0, claim: 0, claims: 0, waiting: 0, shown: false };
+const GETMAC_AFTER_MS = 20000, GETMAC_POLL_MS = 3000, GETMAC_WAIT_MS = 15 * 60000, GETMAC_SNOOZE_MS = 14 * 86400000;
+const GETMAC_KEY = "apksim.getMac";
+function macOption() { return $("runOn").querySelector('option[value="mac"]'); }
+async function loopbackState() {
+  try { return (await navigator.permissions.query({ name: "loopback-network" })).state; } catch (e) { return ""; }
+}
+function getMacSnoozed() {
+  try { return Date.now() - Number(localStorage.getItem(GETMAC_KEY) || 0) < GETMAC_SNOOZE_MS; } catch (e) { return false; }
+}
+function getMacSay(text) { $("getMacState").textContent = text || ""; }
+// A session on the server showed its first frame: offered after it has run a while, if still no agent is known.
+// Counted from that session's first frame: a timer an earlier session (or socket: a Start, a reconnect) armed is dropped.
+function getMacArm() {
+  if (getMac.timer && getMac.gen !== startGen) { clearTimeout(getMac.timer); getMac.timer = 0; }
+  if (!getMac.on || getMac.shown || getMac.timer || beam.ok || !ws || ws.onMac || viewer) return;
+  const gen = getMac.gen = startGen;
+  const due = () => gen === startGen && ws && !ws.onMac && !ended && !beam.ok && !macOption().disabled;
+  getMac.timer = setTimeout(async () => {
+    getMac.timer = 0;
+    if (!due()) return;
+    // The visitor may have refused apps on this device since the page loaded (the browser's prompt, the site's settings).
+    if (await loopbackState() === "denied") { getMac.on = false; return; }
+    if (due()) getMacShow();
+  }, GETMAC_AFTER_MS);
+}
+function getMacShow(why) {
+  if (!getMac.on || !beam.url || beam.ok || getMacSnoozed() && !why) return;
+  getMac.shown = true;
+  $("getMac").hidden = false;
+  if (why) getMacSay(why);
+}
+// Continue starts: claimed (and the button off) before its first await, so a second click, Not now or the menu while the
+// browser's prompt is open find it.
+function getMacClaim() {
+  getMac.claim = ++getMac.claims;
+  $("getMacGo").disabled = true;
+  return getMac.claim;
+}
+// Waiting for an agent (on), or nothing in progress (off: any claim is dropped, and a step still awaiting stops there).
+function getMacWait(on) {
+  if (!on) getMac.claim = 0;
+  getMac.waiting = on ? Date.now() : 0;
+  $("getMacGo").disabled = !!on;
+  $("getMacGo").textContent = on ? "Waiting for apksim…" : "Continue on this Mac";
+}
+// This Mac's agent answered: the menu's own move (or, with no session running, the menu set for the next Start).
+function getMacFound() {
+  getMacWait(false);
+  $("getMac").hidden = true;
+  const running = ws && ws.readyState <= 1 && !ended && frameW && !ws.onMac;
+  log("apksim answered on this Mac: " + (running ? "this session moves there" : "Start runs the app there"));
+  $("runOn").value = "mac";
+  $("runOn").onchange();
+}
+$("getMacGo").onclick = async () => {
+  if (getMac.claim) return;
+  const mine = getMacClaim(), live = () => getMac.claim === mine;
+  getMacSay("");
+  const found = beam.ok || await beamHello(true);
+  if (!live()) return;  // Not now, or the menu, while the browser asked: the visitor decided otherwise
+  if (found) { getMacFound(); return; }
+  const perm = await loopbackState();
+  if (!live()) return;
+  if (perm === "denied") {
+    getMacWait(false); getMac.on = false;
+    getMacSay("This browser keeps this site from reaching apps on this Mac: allow it in the site's settings, then reload.");
+    return;
+  }
+  // Asked again while the browser's prompt is unanswered, each look would bring the prompt back: only once allowed.
+  if (perm !== "granted") { getMacWait(false); getMacSay("Allow this site to reach apps on this device when the browser asks, then Continue on this Mac."); return; }
+  if (macOption().disabled) { getMacWait(false); getMacSay(macOption().title); return; }  // an apksim this page cannot speak with
+  getMacWait(true);  // keeps the claim
+  const since = getMac.waiting;
+  getMacSay("Waiting for apksim on this Mac. Run the commands above in Terminal: this page goes on by itself.");
+  while (live()) {
+    await new Promise(done => setTimeout(done, GETMAC_POLL_MS));
+    if (!live()) return;
+    const state = Date.now() - since > GETMAC_WAIT_MS ? "" : await loopbackState();
+    if (!live()) return;
+    if (state !== "granted") { getMacWait(false); getMacSay("Stopped waiting. Continue on this Mac asks again."); return; }
+    const h = await beamHello(false);
+    if (!live()) return;
+    if (h) { getMacFound(); return; }
+    if (macOption().disabled) { getMacWait(false); getMacSay(macOption().title); return; }
+  }
+};
+$("getMacCopy").onclick = async () => {
+  const text = $("getMacCmd").textContent;
+  try { await navigator.clipboard.writeText(text); getMacSay(getMac.claim ? $("getMacState").textContent : "Copied. Paste it in Terminal, then Continue on this Mac."); }
+  catch (e) { getSelection().selectAllChildren($("getMacCmd")); getMacSay("Copy the selected commands (⌘C)."); }
+};
+$("getMacClose").onclick = () => {
+  getMacWait(false); getMacSay("");
+  clearTimeout(getMac.timer); getMac.timer = 0;  // nor shown by the session's timer (storage off: nothing remembers it)
+  $("getMac").hidden = true;
+  try { localStorage.setItem(GETMAC_KEY, String(Date.now())); } catch (e) { /* storage off: hidden for this page only */ }
+};
+// Back from Terminal: with the browser's permission already given, one quiet look tells the visitor it is ready.
+addEventListener("focus", async () => {
+  if ($("getMac").hidden || getMac.claim || beam.ok || await loopbackState() !== "granted") return;
+  if (await beamHello(false)) getMacSay("apksim is ready on this Mac: Continue on this Mac moves this session there.");
+});
+$("keep").onchange = () => send("keep " + ($("keep").checked ? "on" : "off"));
+$("runOn").onchange = async () => {
+  getMacWait(false);  // the menu decides now: a wait for this Mac's apksim (below) stops
+  if ($("runOn").value === "mac" && !beam.ok && !(await beamHello(true))) {
+    // Nothing runs on this Mac without an agent, so a session runs on the server, or none: it stays as it is (this
+    // used to move a server session to a new one on the server, its app starting again).
+    $("runOn").value = "server"; pref("server");
+    // No apksim answered (not a refusal of the browser's prompt, nor a version this page cannot speak): how to get it.
+    // Refused: not shown, now or by the session's timer.
+    if (getMac.on && !macOption().disabled) {
+      if (await loopbackState() === "denied") { getMac.on = false; clearTimeout(getMac.timer); getMac.timer = 0; }
+      else getMacShow("No apksim answered on this Mac yet.");
+    }
+    return;
+  }
+  if (beam.ok) $("getMac").hidden = true;
+  pref($("runOn").value);
+  // A running session moves to the other side (phase 4: it goes on until the other side's first frame); one still
+  // asking this Mac starts again where it was asked to run.
+  if (ws && ws.readyState <= 1 && !ended && frameW) moveSession($("runOn").value);
+  else if (ws && ws.readyState <= 1 && !ended || macStart !== 0 && macStart === startGen) start();
+};
+addEventListener("beforeunload", () => { if (ws) ws.close(); });
+// A hidden tab shows nothing (requestAnimationFrame stops, docs/beam.md phase 6): its instance draws one frame a second
+// meanwhile, saving the server or this Mac a core's worth of drawing and encoding on an animated screen, and its own
+// pace again when the tab is back. The app goes on otherwise (timers, sound, network), as one in the foreground.
+document.addEventListener("visibilitychange", () => {
+  resetPlayout();
+  while (ready.length > 1) dropFrame(ready.shift());
+  if (ready.length) ready[0].due = 0;
+  if (ws && ws.readyState === 1 && !ended) send(document.visibilityState === "hidden" ? "maxfps 1" : "maxfps 120");
+});
+$("share").onclick = async () => {
+  const link = new URL("?join=" + encodeURIComponent(sessionId) + "&key=" + encodeURIComponent(shareKey), location.origin + base).href;
+  try { await navigator.clipboard.writeText(link); log("view-only link copied"); }
+  catch (e) { $("linkbox").hidden = false; $("link").value = link; $("link").select(); }
+};
+if (redirecting) { /* on its way to the folder's address */ }
+else if (viewer) watch();
+else loadApps();
+</script>
+<!--apksim:report-script-->
+</body>
+</html>

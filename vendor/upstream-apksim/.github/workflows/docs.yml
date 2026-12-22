@@ -1,0 +1,130 @@
+# The documentation site: https://apksim.dev (Firebase Hosting, Google Cloud project "apksim").
+# scripts/docs-site.py assembles the pages from website/pages/*.md, website/docs/*.md and docs/*.md, and Zensical
+# builds them.
+# - A pull request that touches a source only builds, failing on a link between pages with no target, on a page
+#   with no description or one of the wrong length, and when /latest/'s canonical addresses, the sitemap or
+#   robots.txt are not as search engines need them (docs/internals/scripts-docs-ci.md "Search engines").
+# - Deploy the whole site after a docs push, a catalog run on main, the weekly refresh and every published release.
+#   A copy of the docs per release tag (/X.Y.Z/, built by the tag's own script), /dev/ from main, /latest/ (the newest
+#   release's copy) and the version picker's list. Nothing is stored between runs: each deploy builds every copy
+#   again, so the tags are the only record. Publishing a release is what moves /latest/ to it.
+# The deploy signs in with the FIREBASE_SERVICE_ACCOUNT repository secret: the JSON key of a service account that
+# may deploy to Firebase Hosting in that project and nothing else. Without the secret the deploy step is skipped
+# with a warning, and `scripts/docs-site.py --all-versions --deploy` from a signed-in machine publishes instead.
+# A deploy stops rather than publish when GitHub's release list cannot be read or the newest release's copy fails.
+name: docs
+
+on:
+  # Publish the first complete main run for new apps and journeys without waiting for Monday.
+  workflow_run:
+    workflows: [corpus]
+    branches: [main]
+    types: [completed]
+  # The Sunday linux-arm64 launch job publishes an artifact, including for regressions.
+  # Refresh on Monday even when no new docs or releases have landed.
+  schedule:
+    - cron: '23 8 * * 1'
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - 'website/**'
+      - 'scripts/docs-site.py'
+      - 'scripts/ci-recipes-check.py'
+      - 'scripts/compatibility*.py'
+      - 'scripts/corpus_journeys.py'
+      - 'scripts/journey.py'
+      - 'scripts/journeys/**'
+      - 'scripts/corpus.json'
+      - 'scripts/playground-check.py'
+      - 'scripts/playground-live-check.cjs'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'website/**'
+      - 'scripts/docs-site.py'
+      - 'scripts/ci-recipes-check.py'
+      - 'scripts/compatibility*.py'
+      - 'scripts/corpus_journeys.py'
+      - 'scripts/journey.py'
+      - 'scripts/journeys/**'
+      - 'scripts/corpus.json'
+      - 'scripts/playground-check.py'
+      - 'scripts/playground-live-check.cjs'
+      - '.github/workflows/docs.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      rebuild_history:
+        description: "Recover damaged dashboard history from the seed and unexpired reports. Older runs will be lost."
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+# Deploys run one after another and are never cancelled; a pull request's newer push replaces its older build.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('docs-pr-{0}', github.ref) || 'docs-deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    env:
+      # reads the release notes for the changelog page (public data; the token only lifts the rate limit)
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # a release's event is on its tag: the site is always built from main, with every tag at hand
+          ref: ${{ github.event_name == 'release' && 'main' || '' }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: website/requirements.txt
+      - run: pip install -r website/requirements.txt
+      - name: Check app CI recipes and agent instructions
+        run: python3 scripts/ci-recipes-check.py
+      - name: Check compatibility report validation and page generation
+        run: python3 scripts/compatibility-check.py
+      - name: Check playground downloads with local fixtures
+        run: python3 scripts/playground-check.py
+      # Every copy is built on a pull request too, so that the per-release path is exercised before a merge.
+      # GitHub's release list is needed on main (it says which tags are released); a pull request builds without it
+      # when it cannot be read.
+      - name: Build every version, and fail on a broken link between pages
+        run: scripts/docs-site.py --strict --all-versions
+      - name: Refresh the app dashboard from trusted main runs
+        if: github.event_name == 'release' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+        env:
+          REBUILD: ${{ inputs.rebuild_history }}
+        run: |
+          args=()
+          if [[ "$REBUILD" == true ]]; then args+=(--rebuild-history); fi
+          python3 scripts/compatibility.py --refresh --out work/site/tree/compatibility "${args[@]}"
+      - name: Install the Firebase CLI
+        if: github.event_name == 'release' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+        run: npm install --global firebase-tools@15.12.0
+      # Only this step has the key: the build above and the CLI's install ran without it.
+      - name: Deploy to Firebase Hosting
+        if: github.event_name == 'release' || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          if [ -z "$FIREBASE_SERVICE_ACCOUNT" ]; then
+            echo "::warning::FIREBASE_SERVICE_ACCOUNT is not set: the site is built but not deployed"
+            exit 0
+          fi
+          umask 077
+          key="$RUNNER_TEMP/firebase-key.json"
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$key"
+          unset FIREBASE_SERVICE_ACCOUNT
+          GOOGLE_APPLICATION_CREDENTIALS="$key" scripts/docs-site.py --deploy-only

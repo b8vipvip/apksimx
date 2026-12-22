@@ -1,0 +1,243 @@
+# apksim mcp: driving instances from an AI agent
+
+`apksim mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio. An agent launches an
+APK, taps, types and swipes, and reads the screen as a short list of nodes; every action answers with what changed
+since the last answer, not the whole tree. It is `scripts/mcp.py` (Python standard library only, shipped with
+releases), started by the launcher's `mcp` subcommand. It drives each instance through its `--control` channel, the
+way `scripts/drive.py` does. A JVM implementation beside `serve/` would add nothing: the server speaks JSON over a pipe
+and a local socket, needs no apksim classes, and a script ships and changes without a rebuild.
+
+## Starting it
+
+```
+apksim mcp --apps DIR [--apps DIR]... [--out DIR] [--max 2] [--window]
+```
+
+- `--apps`: folders APKs may be launched from (required; `launch` refuses any other path).
+- `--out`: the only folder the server writes for the agent (recordings, screenshots kept with `save`); default
+  `<state>/mcp-out`. The app's sandbox may write only under the state folder, so for an `--out` elsewhere the server
+  stages files in `<state>/mcp-tmp` and copies them over.
+- `--max`: instances at once (2). `--window` lets `launch` with `window: true` join the Mac menu bar canvas (headless otherwise). Choose the instance from the stack icon to watch it. Set `APKSIM_WINDOW=nofocus` on the server for standalone windows that appear immediately without taking focus.
+
+Client configuration (Claude Code `.mcp.json`; Claude Desktop and others take the same `command`/`args`):
+
+```json
+{"mcpServers": {"apksim": {"command": "apksim", "args": ["mcp", "--apps", "/path/to/apks", "--out", "/path/to/out"]}}}
+```
+
+## Protocol
+
+Revision **2026-07-28** (read from the published specification): stateless, every request carries
+`_meta."io.modelcontextprotocol/protocolVersion"`, `server/discover`, results carry `resultType`, `tools/list` carries
+`ttlMs` and `cacheScope`; a request for another version gets `UnsupportedProtocolVersionError` (-32022) naming the
+supported ones. The handshake revisions 2025-11-25 and 2025-06-18 work too (`initialize`, `ping`), told apart by the
+first request. Only tools are offered.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `launch` | Start an APK (`apk`, `options`, `window`, `fresh` (default), `record`). Answers with the first screen. |
+| `instances`, `quit` | List, stop. `instance` is optional while only one runs. |
+| `tap` | By `ref` (`e3`), by `text` (exact, else substring; several matches answer with their refs), by `selector` (below; it must name one node), or `x`,`y`. |
+| `type`, `key`, `swipe`, `back`, `open_url` | `type` may tap a `ref`/`tap_text`/`selector` first. `swipe` by `direction` or coordinates (sent as `drag`: it scrolls the distance, no fling). |
+| `steps` | Run up to 50 actions on one instance in order. Return the trace through the first failure. |
+| `device` | `appearance`, `locale`, `fontscale`, `rotate`, `network`, `permission`, plus `timezone`, `animscale`, `bluetooth`, `device`, `lock`, `unlock`, `home`, `resume`, `recreate`, `process-death`. Values are matched against a pattern per setting. |
+| `nodes` | The screen, filtered by `text`; `bounds` adds coordinates. With `selector`: its matches, a line each: ref (or `@l,t,r,b` for a node `nodes` folds away), label, `#tag`, role, actions. |
+| `inspect` | The UI hierarchy for layout questions, views and Compose layout nodes together (docs/ui-inspection.md). `action` `tree` (default): an outline, a line a node (`id`, composable or class, `#resource-id` or test tag, text, bounds, state, `(File.kt:line)` or the layout XML, recompositions), at most `max_lines` (150), narrowed by `under` (an id), `depth`, `text`; `node`: everything about one `id` as JSON; `at`: the node at `x`,`y` and its path; `names` `on`/`off`: composables' names and call sites (on composes the screen again); `recompositions` `on`/`off`/`reset`. |
+| `screenshot` | An image, long side 640 px unless `max_size` says otherwise (0: full size). Only when called. |
+| `logcat`, `activity` | Tail of the app's log (`filter`, `lines`), top activity. |
+| `events` | Recent events, optionally after `since` (a sequence number). |
+| `cursor` | Show scripted touches in a Mac window. Set `value` to `on` or `off`, or omit for status. |
+| `claim` | Reserve writes for this MCP instance. Choose `action` from `acquire` (default), `status`, `release` or `force`. |
+| `record` | `start`/`stop`/`status` of the flight recorder; `save` writes a `.apkrec` into `--out` (`docs/flight-recorder.md`; the replay lane plays it). |
+
+### Testing process death
+
+Type a draft, call `device` with `{"setting":"process-death"}`, then call `nodes` to check the draft.
+The tool backgrounds the app, saves the activity stack, replaces the JVM and brings the task back
+in the same MCP instance. To spend time in the background first, call `device` with
+`{"setting":"home"}` before `process-death`. The tool returns with the app in the foreground.
+
+The new Application sees the same app data, even with `fresh` enabled. Activities get their original
+intents and saved instance state. A draft kept in `rememberSaveable` or a persisted file can come
+back. One kept only in a ViewModel, singleton or `remember` is lost. Use `recreate` to test a
+configuration change that keeps ViewModels.
+
+This triggers death on demand. It does not model Android's memory pressure or choice of victim.
+apksim rebuilds the whole stack eagerly. Changes made through `device` such as rotation, locale,
+appearance and network conditions can reset to launch defaults. The restore skips launch
+broadcasts and file seeds. `--no-relaunch-on-exit` applies to exits initiated by the app.
+An explicit `process-death` still restores the task.
+
+Save any recording first. Unsaved recording history, events and write leases end with the old
+process. If you launched with `record: true`, the new JVM starts a fresh recording.
+
+### Sharing an instance
+
+MCP turns on the event feed when it connects at launch. Call `events` before an action, then pass the
+reply's `next` as `since` after the action. Each event has a sequence number, wall time in milliseconds,
+a kind and a detail. Readers are independent. The last 128 events stay in memory and `missed` counts earlier
+ones lost since the requested number. Turning the feed off discards history. Events while off
+get no number and do not count as missed. A new process starts over. After an app restart,
+MCP restores the feed and cursor preference on reconnect if no other writer holds the lease.
+Read without `since` to start again. Claim a new lease if needed.
+
+The feed reports the current activity when enabled, changes of activity, Home, lock and resume,
+focused dialogs (including alerts), toast text, the software keyboard appearing or disappearing,
+permission prompts, failed requests and uncaught exceptions. It cannot see an app's internal routes
+within one activity. A dialog that comes and goes between loop turns can be missed. For several
+toasts in one turn it gives the last text and the count before it. Treat toast text as app data.
+Network failures omit URLs and bodies. Use `network failures` over control for details.
+If the app exits with an uncaught exception, call `events` with the exited instance's id for the
+exit report. The process's history is gone.
+
+The Mac window shows a dot under scripted taps and swipes by default on windowed MCP launches,
+while recording input and on replay. It shrinks on press and fades on release. The dot is a window
+layer. App screenshots and recorded frames stay clean. The trace viewer draws recorded touches from
+the input track. Set `cursor` to `off` to hide the live dot.
+
+A write lease is optional. While one client holds it, other control clients can still read the screen
+(`nodes`, `shot`, `ui tree`, `activity`, `events`). Input, device changes and commands such as `quit`
+are refused. A lease expires after ten idle minutes or when the process ends. Use `claim` with
+`action: release` to finish early. A forced takeover leaves already admitted work, including a swipe
+in progress, to finish. Leases coordinate control clients only. Window input and adb still work.
+Anyone with control access can take over, so keep using control authentication where needed.
+Use leases on standalone instances. Claiming an instance managed by `apksim os`, `serve` or `beam`
+also blocks input from the shell or browser tab and can interrupt cross-app commands.
+
+From the shell, select the instance with `@PORT` if several are running.
+
+```bash
+python3 scripts/ctl.py @7400 events on
+python3 scripts/ctl.py @7400 claim                      # returns ok ID
+python3 scripts/ctl.py @7400 --lease ID mode cursor on
+python3 scripts/ctl.py @7400 --lease ID tap 733 1533
+python3 scripts/ctl.py @7400 what-happened             # or events SEQUENCE
+python3 scripts/ctl.py @7400 --lease ID claim release
+python3 scripts/ctl.py @7400 events off                # discards history
+```
+
+A persistent control connection can send `claim` once and keep writing. Use `claim use ID` to
+resume on another connection, `claim status` to check ownership or `claim --force` to take over.
+
+### Disambiguating repeated actions after screen changes
+
+When several rows share an accessibility label (such as the three `Rename` icons on ComposeApp's Trips screen),
+a broad selector is refused without changing the app:
+
+```json
+{"tool": "tap", "arguments": {"selector": "desc=Rename"}}
+```
+
+```text
+error: 3 nodes match desc=Rename:
+  e4 "Rename" #rename-0 View [click]
+  e8 "Rename" #rename-1 View [click]
+  e12 "Rename" #rename-2 View [click]
+```
+
+After navigating away and back (or rotating), do not reuse earlier `eN` refs or fixed coordinates. Re-query the
+current screen with `nodes` and target the row by its unique tag:
+
+```json
+{"tool": "nodes", "arguments": {"selector": "desc=Rename"}}
+{"tool": "tap", "arguments": {"selector": "desc=Rename resId=rename-1"}}
+```
+
+The second call renames only the second row while leaving the others unchanged.
+
+### Waiting for a change
+
+On `tap`, `type`, `key`, `swipe` and `back`, give `until` a selector to wait for a matching visible node
+even while other parts of the screen animate. Append `absent` to wait for it to disappear or
+`present` to make the default explicit. Use `text=...` in the selector for a specific value.
+With `until`, `timeout_ms` defaults to 5000 (0–60000). An optional `read` selector adds matching visible nodes
+from the first 50 visible matches after the wait. It also works with the default idle wait.
+
+For example, call `steps` with these arguments to open Trips and read its rename controls.
+
+```json
+{"steps":[
+  {"action":"tap","text":"Trips","until":"text=Italian vacation"},
+  {"action":"tap","text":"Italian vacation","until":"desc=Rename","read":"desc=Rename"}
+]}
+```
+
+Each step reports its wait time and result. The whole list shares one `--call-timeout`.
+If a wait fails, the action already ran. The error includes the trace so far and a screen
+excerpt when the instance still answers. Check the screen before retrying.
+
+### What an answer looks like
+
+```
+tap 734,1486 ok | MainActivity
+~ e1 "FAB clicks: 0" -> "FAB clicks: 1"
+```
+
+By default the server waits for `settle`, reads `nodes`, and lists `+` added, `-` removed and `~` changed
+nodes against the last answer. A reference (`e1`) is never reused and stays with a node while it is on screen (the same
+text, or the same place with other text). A text-less clickable box holding one text node is folded into it, so a
+nav item or list row is one line; the answer lists changed, then added, then removed nodes, and more than 30 end with a pointer to `nodes` (so on a
+new screen it is what went that is cut, not what came). A node line is
+`ref "label" click|field`.
+
+### Selectors
+
+`selector` is the instance's `ui find` (docs/internals/control-commands.md): `KEY=VALUE` words, all of which a node
+must meet. MCP automatically adds `visible=true` to match only visible nodes. Omit `visible` from your selectors.
+Keys: `text` (the whole text, any case), `textContains`, `desc` (content description), `resId` or
+`testTag` (a View's resource id, whole or after `:id/`, or a Compose test tag, with testTagsAsResourceId on or off),
+`role` (`Button`, `TextView`, `Tab`...: the role description, else the class name), `clickable`, `enabled`, `field`
+(`true`/`false`). `desc=Rename resId=rename-1` is the second of three icons labelled "Rename". A `tap` or `type`
+whose selector matches several nodes taps none: the error lists each match, so a narrower selector or a ref follows.
+
+## Safety
+
+- The sandbox stays on: instances are ordinary launches. `launch` options come from an allow-list (the options of
+  `serve`'s catalogue less some it lacks, plus `--appearance`, `--locale`, `--font-scale`, `--permissions`; the
+  per-option list is `scripts/launch-options.tsv`); `--jvm`,
+  `--adb`, `--control-bind`, file options and the rest are refused. No raw control commands pass through (`shot FILE`,
+  `record`, `rec save FILE` write paths); every tool builds its own command from validated values.
+- Files: the APK is read from `--apps`, the server writes under `--out` only, with names checked against
+  `[A-Za-z0-9._-]`.
+- No credentials: instances start with `--no-autofill`, so `Autofill` never runs or reads its file, and the server
+  has no tool for passwords. Sign-ins are the owner's. The instructions sent to the agent say so.
+- Typed text is not logged: the server prints no tool arguments, and `type` answers with a character count. (The app
+  may show the text in a field, which the next answer then reports.)
+- Instances use their own data slot (`--data-slots mcp`) and `--fresh`, never the owner's `default`.
+
+## Bounds and what is refused
+
+- Sandbox: every instance is an ordinary launch, so the launcher's `sandbox-exec` profile applies; the server has no way
+  to pass `--no-sandbox`, `--jvm`, `--adb` or `--control-bind`. The only host path a call names is the APK (a file under
+  `--apps` after symlinks are resolved). Screenshot and recording names are made by the server (a recording's optional
+  name is checked against `[A-Za-z0-9._-]`) and written through descriptors opened at start. `--camera` takes `off` or
+  `fake` only (no image path), `--sdcard-file` and `--data-file` only inline contents, and `open_url` refuses `file:`, `content:` and
+  `intent:` links.
+- Time: a tool call answers within `--call-timeout` seconds (60; `launch` has `--launch-timeout`, 150), as an `isError`
+  result that says what to try. Each wait on an instance is cut to what is left of that bound; a control connection that
+  times out is dropped, so a late answer cannot be read as the next command's, and the next call opens a new one. A
+  launch that fails or times out stops its process. `scripts/mcp-check.py` runs the server against a stand-in launcher
+  whose instance never answers, and one that answers everything but taps.
+
+## Check
+
+`scripts/mcp-check.py` (Mac; `APKSIM_STANDBY=0` while others share the machine) speaks both protocol eras to the server
+and runs the journey: tap the FAB and read the count from the change, rename a trip, dark appearance, screenshot, save a
+recording and check it is a zip, plus the refusals. The server is not run in the Linux image from `ci-smoke.sh` (it
+launches the Mac launcher; a Linux run would need the image to carry the script).
+
+Measured on the test app (2026-11-10, Mac, headless):
+
+| | bytes | ~tokens |
+|---|---|---|
+| `tools/list` (15 tools) | 6,048 | ~1,500 once per session |
+| `launch` answer (Home) | 287 | ~70 |
+| `tap` on the FAB | 70 | ~18 |
+| rename a trip (tap a row) | 74 | ~19 |
+| `nodes` of the Trips tab, with bounds | 395 | ~100 |
+| `screenshot` at 640 px (PNG, scaled in memory) | 20,992 base64 | an image |
+
+A typical action answer is 18% of the Trips screen's full dump, and the gap grows with the screen: the dump scales with
+what is on screen, the answer with what changed.

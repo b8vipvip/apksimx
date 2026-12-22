@@ -1,0 +1,175 @@
+# The apksim documentation site (https://apksim.dev/), built by Zensical with the Material theme.
+# Do not run zensical here: scripts/docs-site.py assembles the pages (website/pages/*.md, website/docs/*.md
+# and docs/*.md) into work/site/docs, copies this file beside them and builds there.
+#   scripts/docs-site.py            build into work/site/out
+#   scripts/docs-site.py --serve    live preview on http://localhost:8000
+#   scripts/docs-site.py --all-versions --deploy   build a copy per release, dev and latest, then publish them to
+#                                   Firebase Hosting (project apksim, website/firebase.json)
+# site_url and extra.version are set per copy by the script: keep the site_url line and the extra: block as they are.
+# site_url is the script's SITE (it stops when they differ): every canonical address, the sitemap and robots.txt
+# are made from that constant. site_description is what a page with no description of its own gets, and how the
+# script tells that a page has none; a page's own is in its front matter or in website/descriptions.tsv.
+# Everything above nav: is laid over each release's copy at every deploy; the nav is each release's own.
+
+site_name: apksim
+site_url: https://apksim.dev/
+site_description: "Run and test Android apps without an emulator. This open-source simulator runs unmodified APKs on Apple Silicon Macs and in Docker on Linux."
+repo_name: aglose/apksim
+repo_url: https://github.com/aglose/apksim
+docs_dir: docs
+site_dir: out
+
+copyright: 'apksim is released under the Apache License 2.0. Not affiliated with Google or Apple.'
+
+theme:
+  name: 'material'
+  logo: site-assets/logo.svg
+  favicon: site-assets/logo.svg
+  palette:
+    - media: '(prefers-color-scheme)'
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: '(prefers-color-scheme: light)'
+      scheme: default
+      primary: 'white'
+      accent: 'deep purple'
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: '(prefers-color-scheme: dark)'
+      scheme: slate
+      primary: 'black'
+      accent: 'deep purple'
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  # The theme would fetch its fonts from Google Fonts: site.css serves the same two from website/assets/fonts
+  font: false
+  features:
+    - content.code.copy
+    - content.code.select
+    - content.tabs.link
+    - navigation.tabs
+    - navigation.footer
+    - navigation.top
+    - navigation.instant
+    - search.highlight
+    - search.suggest
+
+plugins:
+  - search
+
+extra_css:
+  - site-assets/site.css
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/aglose/apksim
+
+markdown_extensions:
+  - footnotes
+  - tables
+  - admonition
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
+      # GitHub's heading anchors, so links written for github.com work here as they are
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.betterem:
+      smart_enable: all
+  - pymdownx.inlinehilite
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.magiclink
+  - pymdownx.superfences
+  - pymdownx.details
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.tabbed:
+      alternate_style: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+
+# Pages come from website/pages/*.md, website/docs/*.md, or docs/*.md (plus generated changelog.md).
+nav:
+  - 'Home': index.md
+  - 'Getting Started':
+      - 'Quick Start': quickstart.md
+      - 'Installation': installation.md
+      - 'Features': features.md
+      - 'Devices and Launch Options': devices-and-launch-options.md
+      - 'The Simulator Window': simulator-window.md
+      - 'Limitations': limitations.md
+      - 'apksim vs. Google''s droidsim': apksim-vs-droidsim.md
+  - 'Guides':
+      - 'Automation': automation.md
+      - 'adb Device': adb-device.md
+      - 'Debugging': debugging.md
+      - 'App Restarts': restart.md
+      - 'Exit Statuses and Timeouts': exit-statuses.md
+      - 'Google''s droidsim as the Engine': droidsim-engine.md
+      - 'Several Apps at Once': multi-app.md
+      - 'Skins':
+          - 'Using Skins': using-skins.md
+          - 'Skin Format and Store': skins.md
+      - 'In a Browser':
+          - 'Overview': browser-tab.md
+          - 'apksim serve': serve.md
+          - 'Beam: On the Visitor''s Mac': beam.md
+          - 'Pull Request Previews': pr-preview.md
+      - 'Network':
+          - 'Overview': network-overview.md
+          - 'Record, Replay, Conditions': network.md
+      - 'Agents, Devices and Scenes':
+          - 'Overview': agents-ble-scenes.md
+          - 'MCP Server': mcp.md
+          - 'Bluetooth LE': ble.md
+          - 'Health Connect': health-connect.md
+          - 'Scenes': scenes.md
+  - 'Testing & CI':
+      - 'CI Quick Start': ci-quickstart.md
+      - 'Instrumented Tests': instrumented-tests.md
+      - 'Linux and Docker':
+          - 'Overview': linux-and-docker.md
+          - 'The Linux Image': linux-docker.md
+      - 'Parallel Runs': parallel.md
+      - 'Test Workers': workers.md
+      - 'Pre-warmed Test Processes': test-pool.md
+      - 'Affected Tests and Shards': affected-tests.md
+      - 'Code Coverage': coverage.md
+      - 'Baseline Profiles': baseline-profile.md
+      - 'Flake Hunter': flake-hunt.md
+      - 'CI Failure Dashboards': ci-bundles.md
+      - 'Screenshot Tests':
+          - 'Overview': screenshot-tests.md
+          - 'Spec and Determinism': snapshots.md
+          - 'Pull Request Visual Diffs': visual-diff.md
+  - 'Record & Replay':
+      - 'Overview': replay-trace-crawler.md
+      - 'Flight Recorder': flight-recorder.md
+      - 'Replay': replay.md
+      - 'Trace Viewer': trace-viewer.md
+      - 'Crawler': crawl.md
+      - 'Bug to Pull Request': bug-to-pr.md
+      - 'Verify a Fix in CI': ci-network-replay.md
+  - 'Reference':
+      - 'Configuration': configuration-reference.md
+      - 'Performance': performance.md
+      - 'Shared Surfaces': shared-surfaces.md
+      - 'UI Inspection': ui-inspection.md
+  - 'Changelog': changelog.md
+  - 'Project':
+      - 'System Design': system-design.md
+      - 'How It Was Built': how-it-was-built.md
+      - 'Roadmap': public-roadmap.md
+      - 'Contribution board ↗': https://apksim.dev/contribute/
+      - 'Building and Contributing': building-and-contributing.md
+      - 'License': license.md
+      - 'Releases ↗': https://github.com/aglose/apksim/releases
