@@ -1,0 +1,632 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- AudioRecordProbeTest: synthetic microphone capture probe with RECORD_AUDIO granted and denied. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.BODY_SENSORS" />
+    <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- A signature permission an ordinary APK asks for in vain (InstallPermissionsTest: it must stay denied). -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- BluetoothActivity, BluetoothTest: getName/getAddress/enable/disable (API 31+), and their legacy permissions below. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <!-- BleActivity, BleTest: BLE scans. Not neverForLocation: a device then delivers results only with fine location. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <!-- HealthActivity, HealthConnectTest: Health Connect. READ_BODY_FAT is asked for and never granted. -->
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.WRITE_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.WRITE_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.WRITE_EXERCISE" />
+    <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_BODY_FAT" />
+
+    <!-- The peer fixture (testapks/composeapp/peer): visible to this app's PackageManager under `apksim os`
+         (apksim://crossapp). -->
+    <queries>
+        <package android:name="dev.apksim.peer" />
+    </queries>
+
+    <application
+        android:name=".ComposeApp"
+        android:appComponentFactory=".ComposeAppComponentFactory"
+        tools:replace="android:appComponentFactory"
+        android:allowBackup="true"
+        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:windowSoftInputMode="adjustResize"
+        android:theme="@style/Theme.ComposeApp">
+        <activity
+            android:name=".MainActivity"
+            android:theme="@style/Theme.ComposeApp.Expressive"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="composeapp" />
+            </intent-filter>
+        </activity>
+        <!-- Handles size and orientation changes itself (not recreated on rotation): StackWindowsTest. -->
+        <activity android:name=".TripChooserActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" />
+        <!-- apksim://network: an HTTPS fetch with OkHttp and with HttpURLConnection (docs/network.md "Checks"). -->
+        <activity android:name=".NetworkActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="network" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://grpc?tls=HOST:PORT&plain=HOST:PORT&cert=B64: gRPC calls against the fixture server (scripts/media-protocols-check.py). -->
+        <activity android:name=".GrpcActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="grpc" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://websocket?url=wss://HOST:PORT/ws&plain=ws://HOST:PORT/ws&cert=B64: WebSocket messages against the fixture server. -->
+        <activity android:name=".WebSocketActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="websocket" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://media: every sample in assets/media decoded and checked frame by frame (scripts/media-protocols-check.py). -->
+        <activity android:name=".MediaActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="media" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://bitmaps: framework View drawing of scaled bitmaps (GpuBitmaps). -->
+        <activity android:name=".ViewBitmapsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="bitmaps" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://notify?kind=urgent|progress|ongoing|plain: posts a notification and finishes (the system shell's
+             notification shade and heads-up banners, scripts/multiapp-check.sh). -->
+        <activity android:name=".NotifyActivity" android:exported="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="notify" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://systembars: the system bar insets this window gets, and buttons that hide the bars. -->
+        <activity android:name=".SystemBarsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="systembars" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://bluetooth: the Bluetooth adapter's state and the state broadcasts received (scripts/adb-check.py). -->
+        <activity android:name=".BluetoothActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="bluetooth" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://ble: scan, connect and show a heart-rate peripheral's notifications (apksim ble heart-rate, scripts/ble-check.py). -->
+        <activity android:name=".BleActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="ble" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://health: Health Connect's permission state, today's steps, the latest heart rate, an insert button. The
+             second filter is the rationale screen Health Connect asks a requesting app to have (API 34+). -->
+        <activity android:name=".HealthActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="health" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://board: a message board on the compiled-in backend, for scenes of several instances (scripts/scene.py). -->
+        <activity android:name=".BoardActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="board" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://crossapp: another app's activities under `apksim os` (scripts/crossapp-check.py). -->
+        <activity android:name=".CrossAppActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="crossapp" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://timer: SystemClock against the wall clock, and onUserInteraction per input path (scripts/timer-check.py). -->
+        <activity android:name=".TimerActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="timer" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://idle-zoo?on=a,b,c: one source of "the app still has work" per switch, for `settle` and Espresso's idle wait (scripts/idle-zoo-check.py). -->
+        <activity android:name=".IdleZooActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="idle-zoo" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://unstable?mode=tick|fail: content that changes between reads, a request that fails on opening (crawl.py's unstable screens). -->
+        <activity android:name=".UnstableActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="unstable" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://edittext: a focused View EditText, its caret blink and `settle` (issue 479). -->
+        <activity android:name=".EditTextActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="edittext" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://frame-order: what runs first, a frame's drawing or a message posted in the frame (issue 1079). -->
+        <activity android:name=".FrameOrderActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="frame-order" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://popup-trace: a Trace section begun twice, and taps outside a non-focusable popup (issue 52). -->
+        <activity android:name=".PopupTraceActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="popup-trace" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://cyclic-nodes: an accessibility provider that lists nodes under several parents and an ancestor as a child (issue 114). -->
+        <activity android:name=".CyclicNodesActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="cyclic-nodes" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://login: a username and password form in front of the rest, for the crawler's autofill walks (docs/crawl.md). -->
+        <activity android:name=".LoginActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="login" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".LoginAccountActivity" android:exported="false" />
+        <!-- apksim://signin: a browser sign-in whose redirect comes back through apksim://signin-callback (issue 336). -->
+        <activity android:name=".SignInActivity" android:exported="true" android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="signin" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".SignInRedirectActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="signin-callback" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".RotaryActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="rotary" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://view-animations: a fragment replace with animations and an AlphaAnimation (issue 475). -->
+        <activity android:name=".ViewAnimationsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="view-animations" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://appcompat: a night-qualified colour and vector read through AppCompatResources, recreated on
+             configuration changes. -->
+        <activity android:name=".AppCompatCheckActivity" android:exported="true"
+            android:theme="@style/Theme.AppCompat.DayNight">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="appcompat" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://drawer: a DrawerLayout that settles through a Scroller, no animator (issue 215). -->
+        <activity android:name=".DrawerActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="drawer" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://dialogs: full-screen, modal and non-modal dialogs over an activity (issue 97). -->
+        <activity android:name=".DialogsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="dialogs" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://bottomsheet?kind=material|compose|plain: a bottom sheet over a screen with a tap counter behind. -->
+        <activity android:name=".BottomSheetActivity" android:exported="true" android:theme="@style/BottomSheetHost">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="bottomsheet" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://sensors[?rate=fastest|game|ui|normal]: every sensor SensorManager lists, with its events and last values. -->
+        <activity android:name=".SensorsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="sensors" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://timezone: every zone source an app reads, Joda-Time's included, and zone-change broadcasts (issue 91). -->
+        <activity android:name=".TimeZoneActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="timezone" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://fold: the fold as Jetpack WindowManager reports it (the pixel-10-pro-fold device, `fold`). -->
+        <activity android:name=".FoldActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="fold" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://anr?kind=sleep|spin&ms=N: the main thread stops answering (the ANR watchdog's check). -->
+        <activity android:name=".AnrActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="anr" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://crash?kind=coroutine|post|worker|bare|resume|config|destroy|handled|chained: an uncaught exception (issue 104). -->
+        <activity android:name=".CrashActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale|locale|layoutDirection|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="crash" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://exit?kind=finish|affinity|handoff|exit|halt|kill|restart|restart-kill: the app ends itself; apksim says why (issue 116). -->
+        <activity android:name=".ExitActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="exit" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://fullydrawn: content after the first frame, then reportFullyDrawn (scripts/baseline-profile-check.py). -->
+        <activity android:name=".FullyDrawnActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="fullydrawn" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://settings-intent: Wi-Fi settings throws, general Settings shows a notice (issue 504). -->
+        <activity android:name=".SettingsIntentActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="settings-intent" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://mediaplayer?src=NAME: the framework MediaPlayer over an asset's descriptor, as an app plays a sound effect (issue 488). -->
+        <activity android:name=".MediaPlayerActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="mediaplayer" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://interop: Views hosted in Compose through AndroidView, which `nodes` and `tap-text` must reach (issue 478). -->
+        <activity android:name=".InteropActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="interop" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://inspect[?cells=N][&spin=1][&tick=1]: views from XML (with an include and a merge) inside a thousand Compose layout nodes, for the `ui` commands (scripts/ui-inspect-check.py). -->
+        <activity android:name=".InspectActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="inspect" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://recreate: Activity.recreate() twice in a row, and again from the new activity's onCreate (issue 410). -->
+        <activity android:name=".RecreateActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="recreate" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://injected: constructor-injected Activity created via AppComponentFactory (issue 867). It has no
+             no-argument constructor on purpose, so lint's Instantiatable check (which does not see the factory) is off. -->
+        <activity android:name=".InjectedActivity" android:exported="true" tools:ignore="Instantiatable">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="injected" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://install: install-time state the app's onCreate saw, and a bind to a service nothing provides. -->
+        <activity android:name=".InstallStateActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="install" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://camera[?mode=compatible]: a CameraX preview and analysis of the front camera's frames. -->
+        <activity android:name=".CameraActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="camera" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://video: a 1080p60 clip looping full-screen in a TextureView; handles its own configuration changes, so a
+             rotation resizes the view under the same codec. -->
+        <activity android:name=".VideoActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="video" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://player: Media3's PlayerView playing the video clip; no configChanges, so a rotation recreates it. -->
+        <activity android:name=".PlayerViewActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="player" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://system-sources: Wi-Fi, network, battery, volume, brightness, Bluetooth awaited in coroutines. -->
+        <activity android:name=".SystemSourcesActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="system-sources" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://floating-tall: a floating wrap_content window whose list is taller than the display (issue 506). -->
+        <activity android:name=".FloatingTallActivity" android:exported="true" android:theme="@style/FloatingTall">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="floating-tall" />
+            </intent-filter>
+        </activity>
+        <service android:name=".TripSyncJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
+        <!-- apksim://floating: a dialog-themed activity over whatever is running (the one below stays visible). -->
+        <activity android:name=".FloatingActivity" android:exported="true" android:theme="@android:style/Theme.Material.Light.Dialog">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="floating" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://software: a window drawn in software, as every window of an app targeting API 13 or lower is. -->
+        <activity android:name=".SoftwareWindowActivity" android:exported="true" android:hardwareAccelerated="false">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="software" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://stack: SecondActivity over whatever is running ("Deeper" stacks more), for stack checks. -->
+        <activity android:name=".SecondActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="stack" />
+            </intent-filter>
+        </activity>
+        <!-- For apksim's activity option (.SecondAlias): an alias keeps its own name as the intent's component (no filter: nothing else reaches it). -->
+        <activity-alias android:name=".SecondAlias" android:targetActivity=".SecondActivity" android:exported="false" />
+        <!-- Links for test automation (issue 1046; adb-check.py): `home` and `item` for am start and other apps, not web
+             pages; `web` for both; `nodefault` for no implicit start; `late` accepted only by the second filter for it. -->
+        <activity-alias android:name=".QaLinks" android:targetActivity=".SecondActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <data android:scheme="apksim-qa" />
+                <data android:host="nodefault" />
+                <data android:host="late" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="apksim-qa" />
+                <data android:host="home" />
+                <data android:host="item" />
+                <data android:host="late" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim-qa" android:host="web" />
+            </intent-filter>
+        </activity-alias>
+        <!-- App Links for DomainVerificationManager: only the first filter's two domains count (SystemServiceManagersTest). -->
+        <activity-alias android:name=".WebLinks" android:targetActivity=".SecondActivity" android:exported="false">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="links.example.com" />
+                <data android:host="*.wild.example.com" />
+                <data android:host="localhost" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="https" android:host="unbrowsable.example.com" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="nodefault.example.com" />
+            </intent-filter>
+        </activity-alias>
+        <!-- Not exported, grantUriPermissions: another app reads its file through a granted URI (apksim://crossapp). -->
+        <provider android:name=".SharedProvider" android:authorities="${applicationId}.shared" android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider android:name=".StartupProvider" android:authorities="${applicationId}.startup" android:exported="false" />
+        <!-- Refuses a second onCreate in one process, as LeakCanary's installer does (issue 353). -->
+        <provider android:name=".OnceOnlyProvider" android:authorities="${applicationId}.onceonly" android:exported="false" />
+        <!-- Runs in another process: must never be created in the app's main process, even on first use (issue 799). -->
+        <provider android:name=".OtherProcessProvider" android:authorities="${applicationId}.otherprocess"
+            android:process=":other" android:exported="false" />
+        <service android:name=".UploadService" android:exported="false" />
+        <service android:name=".NullBindingService" android:exported="false" />
+        <service android:name=".BinderService" android:exported="false" />
+        <service android:name=".SingletonBinderService" android:exported="false" />
+        <service android:name=".ReceivingService" android:exported="false" />
+        <service android:name=".StaticHandlerService" android:exported="false" />
+        <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <!-- apksim://slot: a Settings value and a /sdcard file that the next launch of the data slot must see (issues 82, 84). -->
+        <activity android:name=".SlotStateActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="slot" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://uimode: the device's kind and night mode in Application.onCreate and now. -->
+        <activity android:name=".UiModeActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="uimode" />
+            </intent-filter>
+        </activity>
+        <!-- apksim://faults: deliberate faults for scripts/crawl.py's resilience sweep (docs/crawl.md). -->
+        <activity android:name=".FaultsActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="apksim" android:host="faults" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".FaultsViewsActivity" android:exported="false" />
+    </application>
+
+</manifest>

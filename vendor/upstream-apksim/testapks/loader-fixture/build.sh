@@ -1,0 +1,81 @@
+#!/bin/bash
+# Rebuilds libloaderfixture.so (loaderfixture.c, libcfixture.c, hostfixture.c, processorfixture.c), libmissingfixture.so (missingfixture.c, glesfixture.c), librawfixture.so (rawfixture.c), libonload{grand,child,later1,later2,parent}.so (onloadfixture.c) for arm64-v8a and x86_64 with the Android NDK, into the test app's
+# jniLibs, where NativeLoaderTest loads it, and lib{pluginfixture,onloadgrand}.so (pluginfixture.c) into the :plugin module's (DexLoadingTest). The libraries are committed so the test app builds without an NDK.
+# NDK: $ANDROID_NDK_HOME, else the newest under the SDK's ndk/ (sdkmanager --install "ndk;29.0.14206865").
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+NDK="${ANDROID_NDK_HOME:-$( (ls -d "$SDK"/ndk/* 2>/dev/null || true) | sort -V | tail -1)}"
+[ -d "$NDK" ] || { echo "no Android NDK under $SDK/ndk (install one, or set ANDROID_NDK_HOME)" >&2; exit 1; }
+BIN="$(ls -d "$NDK"/toolchains/llvm/prebuilt/*/bin | head -1)"
+OUT="$HERE/../composeapp/app/src/main/jniLibs"
+PLUGIN_OUT="$HERE/../composeapp/plugin/src/main/jniLibs"
+# Whether the last 16 KB page of a library's code also holds the start of its first writable segment.
+shares_page() {
+  local end=0 rw=0 type off va pa fsz msz f1 f2
+  while read -r type off va pa fsz msz f1 f2 _; do
+    [[ "$type" == LOAD ]] || continue
+    if [[ "$f2" == E ]]; then end=$((va + msz - 1)); fi
+    if [[ "$f1" == RW && $rw == 0 ]]; then rw=$((va)); fi
+  done < <("$BIN/llvm-readelf" -lW "$1")
+  (( end && rw && end / 16384 == rw / 16384 ))
+}
+for pair in arm64-v8a:aarch64 x86_64:x86_64; do
+  abi="${pair%%:*}" arch="${pair##*:}"
+  mkdir -p "$OUT/$abi"
+  # 16 KB pages: macOS refuses 4 KB-aligned libraries (no W+X pages). No debug info, so no build paths inside.
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -fstack-protector-all -Wall -Werror \
+    -Wl,-z,max-page-size=16384 -Wl,--build-id=none -o "$OUT/$abi/libloaderfixture.so" "$HERE/loaderfixture.c" "$HERE/libcfixture.c" "$HERE/hostfixture.c" "$HERE/processorfixture.c" -lz -landroid -lGLESv2 -llog
+  "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libloaderfixture.so"
+  # Imports nothing here implements (missingfixture.c), and GL in a context of Java's (glesfixture.c).
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
+    -o "$OUT/$abi/libmissingfixture.so" "$HERE/missingfixture.c" "$HERE/glesfixture.c" -lEGL -lGLESv3 -lmediandk -landroid
+  "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libmissingfixture.so"
+  # A library that makes its own system calls (rawfixture.c); API 29 on is what makes its __thread a TLSDESC.
+  "$BIN/clang" --target="$arch-linux-android30" -O2 -fPIC -shared -fstack-protector-all -Wall -Werror -Wl,-z,max-page-size=16384 -Wl,--build-id=none \
+    -o "$OUT/$abi/librawfixture.so" "$HERE/rawfixture.c" -llog
+  "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/librawfixture.so"
+  # A library first loaded as another's dependency, then by the app (onloadfixture.c): its JNI_OnLoad must still run.
+  # With dlsym(RTLD_NEXT) cases: a grandchild only the child needs, and two libraries the parent opens later.
+  for v in grand:-DGRAND later1:-DLATER=1 later2:-DLATER=2; do
+    "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror "${v#*:}" -Wl,-z,max-page-size=16384 \
+      -Wl,--build-id=none -Wl,-soname,libonload${v%%:*}.so -o "$OUT/$abi/libonload${v%%:*}.so" "$HERE/onloadfixture.c"
+  done
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DCHILD -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libonloadchild.so -o "$OUT/$abi/libonloadchild.so" "$HERE/onloadfixture.c" -L"$OUT/$abi" -lonloadgrand
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -o "$OUT/$abi/libonloadparent.so" "$HERE/onloadfixture.c" -L"$OUT/$abi" -lonloadchild
+  for name in grand later1 later2 child parent; do "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libonload$name.so"; done
+  # 4 KB pages on purpose (pagefixture.c): code sharing a 16 KB page with RELRO, and with writable data (-z norelro),
+  # which the loader moves on macOS.
+  for v in 4k:check4k: norelro:checkNoRelro:-Wl,-z,norelro; do
+    name="${v%%:*}" rest="${v#*:}"
+    method="${rest%%:*}" extra="${rest#*:}"
+    "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DFIXTURE_METHOD="$method" -DFIXTURE_LIB="libpagefixture$name.so" \
+      -Wl,-z,max-page-size=4096 ${extra:+"$extra"} -Wl,--build-id=none -o "$OUT/$abi/libpagefixture$name.so" "$HERE/pagefixture.c"
+    "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libpagefixture$name.so"
+  done
+  # Moved data an adr can no longer reach (pagefixturefar.c), and C++ exceptions through a moved personality slot
+  # (pagefixturecxx.cpp, libc++ linked in).
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -Wl,-z,max-page-size=4096 \
+    -Wl,-z,norelro -Wl,--build-id=none -o "$OUT/$abi/libpagefixturefar.so" "$HERE/pagefixturefar.c"
+  for pad in 0 4096; do
+    "$BIN/clang++" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -static-libstdc++ -DTEXT_PAD=$pad \
+      -Wl,-z,max-page-size=4096 -Wl,-z,norelro -Wl,--build-id=none -o "$OUT/$abi/libpagefixturecxx.so" "$HERE/pagefixturecxx.cpp"
+    shares_page "$OUT/$abi/libpagefixturecxx.so" && break
+  done
+  # The :plugin module's own libraries (pluginfixture.c): code loaded at run time loads them from its loader's path.
+  mkdir -p "$PLUGIN_OUT/$abi"
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -DPART -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libonloadgrand.so -o "$PLUGIN_OUT/$abi/libonloadgrand.so" "$HERE/pluginfixture.c"
+  "$BIN/clang" --target="$arch-linux-android29" -O2 -fPIC -shared -Wall -Werror -Wl,-z,max-page-size=16384 \
+    -Wl,--build-id=none -Wl,-soname,libpluginfixture.so -o "$PLUGIN_OUT/$abi/libpluginfixture.so" "$HERE/pluginfixture.c" \
+    -L"$PLUGIN_OUT/$abi" -lonloadgrand
+  for name in onloadgrand pluginfixture; do "$BIN/llvm-strip" --strip-unneeded "$PLUGIN_OUT/$abi/lib$name.so"; done
+  for name in far cxx; do "$BIN/llvm-strip" --strip-unneeded "$OUT/$abi/libpagefixture$name.so"; done
+  # The point of each: code and data on one 16 KB page (on arm64; x86_64's are stand-ins built the same way).
+  for name in 4k norelro far cxx; do
+    shares_page "$OUT/$abi/libpagefixture$name.so" || { echo "libpagefixture$name.so ($abi): no 16 KB page with code and data" >&2; exit 1; }
+  done
+done
+echo "wrote libloaderfixture.so, libmissingfixture.so, librawfixture.so, libonload{grand,child,later1,later2,parent}.so and libpagefixture{4k,norelro,far,cxx}.so (and the :plugin module's libpluginfixture.so, libonloadgrand.so) for arm64-v8a and x86_64 with NDK $(basename "$NDK")"

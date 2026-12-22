@@ -1,0 +1,395 @@
+// Part of libloaderfixture.so: functions of bionic that macOS or glibc has under the same name, but with other
+// constants, structs or types (scripts/native-census.tsv, native/bionic_libc.c), so that the host's own would answer
+// wrongly or write past the caller's struct. A device passes all of it. NativeLoaderTest runs it (checkLibc).
+#define _GNU_SOURCE
+#include <android/log.h>
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <fenv.h>
+#include <float.h>
+#include <fnmatch.h>
+#include <glob.h>
+#include <grp.h>
+#include <ifaddrs.h>
+#include <langinfo.h>
+#include <libgen.h>
+#include <limits.h>
+#include <locale.h>
+#include <malloc.h>
+#include <math.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <pwd.h>
+#include <regex.h>
+#include <sched.h>
+#include <search.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/ptrace.h>
+#include <sys/resource.h>
+#include <sys/sendfile.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+#include <wchar.h>
+#include <wctype.h>
+#include <zlib.h>
+
+static char err[400];
+#define FAIL(...) do { snprintf(err, sizeof err, __VA_ARGS__); return err; } while (0)
+#define GUARDED(T, name) struct { T v; unsigned char after[512]; } name; memset(&name, 0xA5, sizeof name)
+static int intact(const unsigned char *p, size_t n) {
+  for (size_t i = 0; i < n; i++) if (p[i] != 0xA5) return 0;
+  return 1;
+}
+#define INTACT(name) intact(name.after, sizeof name.after)
+
+// The NDK aliases strerror_r to the GNU one under _GNU_SOURCE; this is the symbol the rest of the world links.
+extern int posix_strerror_r(int, char *, size_t) __asm__("strerror_r");
+
+static void *join_itself(void *arg) { return (void *)(intptr_t)pthread_join(pthread_self(), NULL); }
+
+const char *check_numbers(void) {
+  // Error 35 is EDEADLK here and EAGAIN on macOS.
+  char text[128] = "";
+  if (!strstr(strerror(EDEADLK), "eadlock")) FAIL("strerror(EDEADLK) is \"%.80s\"", strerror(EDEADLK));
+  int r = posix_strerror_r(EDEADLK, text, sizeof text);
+  if (r || !strstr(text, "eadlock")) FAIL("strerror_r(EDEADLK) is %d, \"%.80s\"", r, text);
+  if (!posix_strerror_r(EDEADLK, text, 4)) FAIL("strerror_r into 4 bytes says nothing");
+  // long double is an IEEE quad: 112 bits of fraction, in a vector register.
+  char *end;
+  locale_t c = newlocale(LC_ALL_MASK, "C", NULL);
+  static const double values[] = {0.5, -2.5, 1.5e300, -1e-300, 4.9406564584124654e-324, 0.0};
+  for (size_t i = 0; i < sizeof values / sizeof values[0]; i++) {
+    char s[64];
+    wchar_t w[64];
+    snprintf(s, sizeof s, "%.17gx", values[i]);
+    for (size_t k = 0; k <= strlen(s); k++) w[k] = (wchar_t)s[k];
+    wchar_t *wend;
+    if ((double)strtold(s, &end) != values[i] || *end != 'x') FAIL("strtold(\"%s\") is %.17g, strtod %.17g at \"%s\"", s, (double)strtold(s, &end), strtod(s, NULL), end);
+    if ((double)strtold_l(s, NULL, c) != values[i]) FAIL("strtold_l(\"%s\") is %.17g", s, (double)strtold_l(s, NULL, c));
+    if ((double)wcstold(w, &wend) != values[i] || *wend != L'x') FAIL("wcstold(L\"%s\") is %.17g", s, (double)wcstold(w, &wend));
+  }
+  freelocale(c);
+  if (!isinf((double)strtold("-inf", NULL)) || !isnan((double)strtold("nan", NULL))) FAIL("strtold of inf or nan");
+  volatile double zero = 0, nothing = NAN;
+  if (ilogb(zero) != FP_ILOGB0 || ilogb(nothing) != FP_ILOGBNAN || ilogbf((float)zero) != FP_ILOGB0) FAIL("ilogb(0) is %d, of NAN %d", ilogb(zero), ilogb(nothing));
+  if (ilogb(1024) != 10 || ilogbf(0.5f) != -1) FAIL("ilogb(1024) is %d", ilogb(1024));
+  // A half goes away from zero, and a fraction a double cannot hold beside its integer counts.
+  volatile long double wide[] = {0.5L, -2.5L, 0.4999999999999999999999999L, 4611686018427387904.5L, -9223372036854775807.6L, 0x1p-16000L, 1e30L};
+  static const long long nearest[] = {1, -3, 0, 4611686018427387905LL, LLONG_MIN, 0, LLONG_MAX};
+  for (size_t i = 0; i < sizeof nearest / sizeof nearest[0]; i++) {
+    if (llroundl(wide[i]) != nearest[i] || lroundl(wide[i]) != nearest[i]) FAIL("llroundl of number %zu is %lld", i, llroundl(wide[i]));
+  }
+  static const int modes[] = {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO, FE_TONEAREST};
+  static const double up[] = {2, 1, 1, 1}, down[] = {-1, -2, -1, -1};
+  volatile double plus = 1.2, minus = -1.2;
+  for (int i = 0; i < 4; i++) {
+    if (fesetround(modes[i])) FAIL("fesetround(%d) failed", modes[i]);
+    int mode = fegetround();
+    double a = nearbyint(plus), b = nearbyint(minus);
+    if (mode != modes[i] || a != up[i] || b != down[i]) {
+      fesetround(FE_TONEAREST);
+      FAIL("fesetround(%d): fegetround %d, 1.2 is %g, -1.2 is %g", modes[i], mode, a, b);
+    }
+  }
+  struct lconv *l = localeconv();
+  if (strcmp(l->decimal_point, ".") || l->int_frac_digits != CHAR_MAX || l->p_sign_posn != CHAR_MAX) FAIL("localeconv: \"%s\", %d", l->decimal_point, l->int_frac_digits);
+  if (sched_get_priority_max(SCHED_FIFO) != 99 || sched_get_priority_min(SCHED_RR) != 1 || sched_get_priority_max(SCHED_OTHER)) FAIL("sched_get_priority_max(SCHED_FIFO) is %d", sched_get_priority_max(SCHED_FIFO));
+  pthread_mutexattr_t attr;
+  int type = -1;
+  pthread_mutexattr_init(&attr);
+  pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+  if (pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT)) FAIL("pthread_mutexattr_setprotocol failed");
+  if (pthread_mutexattr_gettype(&attr, &type) || type != PTHREAD_MUTEX_RECURSIVE) FAIL("the mutex type is %d after its protocol", type);
+  pthread_mutex_t m;
+  pthread_mutex_init(&m, &attr);
+  if (pthread_mutex_lock(&m) || pthread_mutex_trylock(&m)) FAIL("a recursive mutex with a protocol does not recurse");
+  pthread_mutex_unlock(&m);
+  pthread_mutex_unlock(&m);
+  pthread_mutex_destroy(&m);
+  // The types a static initialiser carries, which glibc keeps in another place (on x86_64 the first lock hung).
+  static pthread_mutex_t recursive = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP, checked = PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP;
+  if (pthread_mutex_lock(&recursive) || pthread_mutex_lock(&recursive) || pthread_mutex_trylock(&recursive)) FAIL("a static recursive mutex does not recurse");
+  for (int i = 0; i < 3; i++) if (pthread_mutex_unlock(&recursive)) FAIL("unlock %d of a static recursive mutex", i);
+  if (pthread_mutex_trylock(&checked) || pthread_mutex_lock(&checked) != EDEADLK || pthread_mutex_unlock(&checked)) FAIL("a static error-checking mutex");
+  pthread_t thread;
+  void *joined = NULL;
+  if (pthread_create(&thread, NULL, join_itself, NULL) || pthread_join(thread, &joined) || (intptr_t)joined != EDEADLK) FAIL("pthread_join of the thread itself is %ld", (long)(intptr_t)joined);
+  struct passwd *pw = getpwuid(getuid());
+  if (!pw || pw->pw_uid != getuid() || !pw->pw_name[0] || pw->pw_dir[0] != '/' || !strstr(pw->pw_shell, "sh")) FAIL("getpwuid(getuid()) is %s", pw ? pw->pw_name : "NULL");
+  GUARDED(struct passwd, own);
+  struct passwd *out = NULL;
+  char buf[512];
+  if (getpwuid_r(getuid(), &own.v, buf, sizeof buf, &out) || out != &own.v || strcmp(own.v.pw_name, pw->pw_name)) FAIL("getpwuid_r");
+  if (!INTACT(own)) FAIL("getpwuid_r wrote past struct passwd");
+  return "ok";
+}
+
+// Android's locale is always "C" with UTF-8, whatever this process's is, and its *_l functions ignore theirs.
+const char *check_locale(void) {
+  static const struct { nl_item item; const char *text; } items[] = {
+      {CODESET, "UTF-8"}, {RADIXCHAR, "."}, {THOUSEP, ""}, {D_FMT, "%F"}, {DAY_1, "Sunday"}, {ABDAY_7, "Sat"}, {MON_1, "January"}, {ABMON_12, "Dec"}, {YESEXPR, "^[yY]"}, {CRNCYSTR, ""}, {9999, ""}};
+  for (size_t i = 0; i < sizeof items / sizeof items[0]; i++) {
+    const char *text = nl_langinfo(items[i].item);
+    if (!text || strcmp(text, items[i].text)) FAIL("nl_langinfo(%d) is \"%.40s\"", items[i].item, text ? text : "NULL");
+  }
+  if (strcmp(nl_langinfo_l(CODESET, LC_GLOBAL_LOCALE), "UTF-8") || MB_CUR_MAX != 4) FAIL("MB_CUR_MAX is %zu", MB_CUR_MAX);
+  static const int bytes[] = {0xe9, 0xa0, 0x85, 0xc9, EOF};
+  for (size_t i = 0; i < 5; i++) {
+    volatile int c = bytes[i];
+    if (isalpha(c) || isspace(c) || isupper(c) || isalnum(c) || isprint(c) || ispunct(c) || iscntrl(c) || tolower(c) != c || toupper(c) != c) FAIL("byte %#x has a class", c);
+  }
+  static int (*const tests[])(int) = {isupper, islower, isdigit, isspace, ispunct, iscntrl, isxdigit, isblank};
+  static const char *const members[] = {"AZ", "az", "09", " \t\r", "!~_", "\n\x7f", "afAF09", " \t"};
+  for (size_t i = 0; i < 8; i++) for (const char *p = members[i]; *p; p++) if (!tests[i](*p)) FAIL("class %zu lacks %#x", i, *p);
+  if (!isalpha_l('a', LC_GLOBAL_LOCALE) || strtol_l("12x", NULL, 10, LC_GLOBAL_LOCALE) != 12 || strtod_l("1.5", NULL, LC_GLOBAL_LOCALE) != 1.5 || strtold_l("1.5", NULL, LC_GLOBAL_LOCALE) != 1.5L || wcstold_l(L"1.5", NULL, LC_GLOBAL_LOCALE) != 1.5L || towupper_l(0xe9, LC_GLOBAL_LOCALE) != 0xc9) FAIL("a function with LC_GLOBAL_LOCALE");
+  float scanned[2] = {0, 0};  // glibc's own %as allocates a string
+  if (sscanf("1.5s", "%as", scanned) != 1 || scanned[0] != 1.5f || swscanf(L"2.5s", L"%as", scanned) != 1 || scanned[0] != 2.5f) FAIL("sscanf(%%as) is %g", scanned[0]);
+  volatile wint_t wide = 0xe9;
+  if (towupper(wide) != 0xc9 || !iswalpha(wide) || !iswlower(wide) || !iswctype(0x4e2d, wctype("alpha")) || towctrans(0x3b1, wctrans("toupper")) != 0x391) FAIL("wide classes: towupper(0xe9) is %#x", towupper(wide));
+  if (wcwidth(0x4e2d) != 2 || wcwidth('a') != 1 || wcwidth(0x301) != 0 || wcwidth(7) != -1 || wcswidth(L"a\u4e2d", 9) != 3) FAIL("wcwidth(U+4E2D) is %d", wcwidth(0x4e2d));
+  if (wcscasecmp(L"\u00e9t\u00e9", L"\u00c9T\u00c9") || strcasecmp("Content-Type", "content-type") || !strcasecmp("\xe9", "\xc9") || !strncasecmp("\xe9", "\xc9", 1)) FAIL("strcasecmp or wcscasecmp");
+  char sorted[8];
+  if (strcoll("a", "B") <= 0 || strcoll_l("a", "B", LC_GLOBAL_LOCALE) <= 0 || wcscoll(L"a", L"B") <= 0 || strxfrm(sorted, "abc", sizeof sorted) != 3 || strcmp(sorted, "abc")) FAIL("strcoll(\"a\", \"B\") is %d", strcoll("a", "B"));
+  struct tm t = {.tm_year = 70, .tm_mday = 1, .tm_wday = 4}, parsed = {0};
+  char text[64];
+  if (!strftime(text, sizeof text, "%A %B %x", &t) || strcmp(text, "Thursday January 01/01/70")) FAIL("strftime is \"%s\"", text);
+  if (!strptime("Thursday 2 March 1972", "%A %d %B %Y", &parsed) || parsed.tm_mon != 2 || parsed.tm_year != 72) FAIL("strptime: month %d", parsed.tm_mon);
+  if (strcmp(strsignal(SIGUSR1), "User signal 1") || strcmp(sys_siglist[SIGBUS], "Bus error") || strcmp(sys_signame[SIGCHLD], "CHLD")) FAIL("signal 10 is \"%s\"", strsignal(SIGUSR1));
+  // liblog's levels, which answered -1 (loggable, whatever the priority). API 30: looked up.
+  int (*loggable)(int, const char *, size_t, int) = (int (*)(int, const char *, size_t, int))dlsym(RTLD_DEFAULT, "__android_log_is_loggable_len");
+  int32_t (*minimum)(void) = (int32_t (*)(void))dlsym(RTLD_DEFAULT, "__android_log_get_minimum_priority");
+  if (loggable && (loggable(ANDROID_LOG_VERBOSE, "t", 1, ANDROID_LOG_INFO) || !loggable(ANDROID_LOG_ERROR, "t", 1, ANDROID_LOG_INFO))) FAIL("__android_log_is_loggable_len(VERBOSE)");
+  if (minimum && minimum() < 0) FAIL("__android_log_get_minimum_priority is %d", minimum());
+  if (!dlvsym(RTLD_DEFAULT, "strlen", "LIBC")) FAIL("dlvsym(strlen): %s", dlerror());
+  void *libc = dlopen("libc.so", RTLD_NOW);
+  if (!libc || !dlvsym(libc, "strlen", "LIBC")) FAIL("dlvsym(libc.so, strlen): %s", dlerror());
+  return "ok";
+}
+
+static int glob_names(const glob_t *g, const char *const *names, size_t n) {
+  if (g->gl_pathc != n) return 0;
+  for (size_t i = 0; i < n; i++) if (!strstr(g->gl_pathv[g->gl_offs + i], names[i])) return 0;
+  return !g->gl_pathv[g->gl_offs + n];
+}
+static int told;
+static int glob_failed(const char *path, int e) { return told = e; }
+
+// glibc's glob_t, flags and results are others, and macOS's gl_matchc is an int.
+const char *check_glob(const char *dir) {
+  char made[300], pattern[400];
+  snprintf(made, sizeof made, "%s/globXXXXXX", dir);
+  if (!mkdtemp(made)) FAIL("mkdtemp: errno %d", errno);
+  static const char *const files[] = {"B.txt", "a.txt", "c.dat"};
+  for (int i = 0; i < 3; i++) {
+    snprintf(pattern, sizeof pattern, "%s/%s", made, files[i]);
+    close(open(pattern, O_CREAT | O_WRONLY, 0600));
+  }
+  GUARDED(glob_t, g);
+  snprintf(pattern, sizeof pattern, "%s/*.txt", made);
+  int r = glob(pattern, 0, NULL, &g.v);
+  if (r || !glob_names(&g.v, files, 2) || g.v.gl_matchc != 2 || g.v.gl_offs) FAIL("glob is %d with %zu paths, %zu matches", r, g.v.gl_pathc, g.v.gl_matchc);
+  snprintf(pattern, sizeof pattern, "%s/*.dat", made);
+  r = glob(pattern, GLOB_APPEND, NULL, &g.v);
+  if (r || !glob_names(&g.v, files, 3) || g.v.gl_matchc != 1) FAIL("glob(GLOB_APPEND) is %d with %zu paths, %zu matches", r, g.v.gl_pathc, g.v.gl_matchc);
+  globfree(&g.v);
+  if (!INTACT(g)) FAIL("glob wrote past glob_t");
+  g.v.gl_offs = 2;
+  snprintf(pattern, sizeof pattern, "%s/{c,a}.*", made);
+  r = glob(pattern, GLOB_DOOFFS | GLOB_NOSORT | GLOB_BRACE, NULL, &g.v);
+  if (r || g.v.gl_pathc != 2 || g.v.gl_pathv[0] || g.v.gl_pathv[1] || !strstr(g.v.gl_pathv[2], "c.dat")) FAIL("glob(GLOB_DOOFFS | GLOB_BRACE) is %d with %zu paths", r, g.v.gl_pathc);
+  globfree(&g.v);
+  snprintf(pattern, sizeof pattern, "%s/none*", made);
+  if ((r = glob(pattern, 0, NULL, &g.v)) != GLOB_NOMATCH) FAIL("glob of nothing is %d", r);
+  r = glob(pattern, GLOB_NOCHECK, NULL, &g.v);
+  if (r || g.v.gl_pathc != 1 || g.v.gl_matchc || strcmp(g.v.gl_pathv[0], pattern)) FAIL("glob(GLOB_NOCHECK) is %d with %zu paths, %zu matches", r, g.v.gl_pathc, g.v.gl_matchc);
+  globfree(&g.v);
+  snprintf(pattern, sizeof pattern, "%s/a.txt/*", made);
+  r = glob(pattern, GLOB_ERR, glob_failed, &g.v);
+  if (r != GLOB_NOMATCH && (r != GLOB_ABORTED || (told && told != ENOTDIR))) FAIL("glob below a file is %d, error %d", r, told);
+  for (int i = 0; i < 3; i++) {
+    snprintf(pattern, sizeof pattern, "%s/%s", made, files[i]);
+    unlink(pattern);
+  }
+  rmdir(made);
+
+  // macOS's popen refuses "e", its hdestroy frees the app's keys and its CRC table has 64-bit entries.
+  FILE *f = popen("echo hi", "re");
+  char line[16] = "";
+  if (!f || !fgets(line, sizeof line, f) || strcmp(line, "hi\n") || pclose(f)) FAIL("popen(\"re\") read \"%s\", errno %d", line, errno);
+  if (!hcreate(16)) FAIL("hcreate");
+  ENTRY *e = hsearch((ENTRY){"key", line}, ENTER), *found = hsearch((ENTRY){"key", NULL}, FIND);
+  if (!e || found != e || e->data != line || hsearch((ENTRY){"none", NULL}, FIND)) FAIL("hsearch");
+  hdestroy();
+  const unsigned *crc = (const unsigned *)get_crc_table();
+  if (crc[0] || crc[1] != 0x77073096u || crc[255] != 0x2d02ef8du) FAIL("get_crc_table()[1] is %#x", crc[1]);
+  struct group *group = getgrgid(getgid());
+  if (!group || group->gr_gid != getgid() || !group->gr_name[0] || !group->gr_mem) FAIL("getgrgid(getgid()) is %s", group ? group->gr_name : "NULL");
+  return "ok";
+}
+
+const char *check_text(const char *dir) {
+  // bionic's regex_t is 32 bytes against glibc's 64, its regmatch_t 16 against 8; REG_NEWLINE and REG_NOSUB swap.
+  GUARDED(regex_t, re);
+  regmatch_t m[4];
+  int r = regcomp(&re.v, "^([a-z]+)=(.*)$", REG_EXTENDED | REG_NEWLINE);
+  if (r || !INTACT(re)) FAIL("regcomp is %d%s", r, INTACT(re) ? "" : " and wrote past regex_t");
+  if (re.v.re_nsub != 2) FAIL("re_nsub is %zu", re.v.re_nsub);
+  r = regexec(&re.v, "one\nkey=value\ntwo", 4, m, 0);
+  if (r || m[0].rm_so != 4 || m[0].rm_eo != 13 || m[1].rm_so != 4 || m[1].rm_eo != 7 || m[2].rm_so != 8 || m[3].rm_so != -1) FAIL("regexec is %d, %d to %d, %d to %d", r, (int)m[0].rm_so, (int)m[0].rm_eo, (int)m[1].rm_so, (int)m[1].rm_eo);
+  if (regexec(&re.v, "nothing", 4, m, 0) != REG_NOMATCH) FAIL("regexec matched nothing");
+  regfree(&re.v);
+  r = regcomp(&re.v, "(", REG_EXTENDED);
+  char text[80] = "";
+  if (r != REG_EPAREN || !regerror(r, &re.v, text, sizeof text) || !text[0]) FAIL("regcomp(\"(\") is %d, \"%s\"", r, text);
+  if (fnmatch("a/*", "a/b/c", FNM_PATHNAME) != FNM_NOMATCH || fnmatch("a/*", "a/b/c", 0)) FAIL("fnmatch(FNM_PATHNAME)");
+  if (fnmatch("\\*", "\\x", FNM_NOESCAPE) || fnmatch("\\*", "\\x", 0) != FNM_NOMATCH) FAIL("fnmatch(FNM_NOESCAPE)");
+  // In read-only memory: bionic's leave the path alone, glibc's dirname writes into it.
+  if (strcmp(basename("/usr/lib/"), "lib") || strcmp(dirname("/usr/lib/"), "/usr")) FAIL("basename is \"%s\", dirname \"%s\"", basename("/usr/lib/"), dirname("/usr/lib/"));
+  if (strcmp(basename("/"), "/") || strcmp(basename(""), ".") || strcmp(dirname("file"), ".") || strcmp(dirname("/file"), "/")) FAIL("basename or dirname of a short path");
+  int fd = open(dir, O_RDONLY | O_DIRECTORY);
+  if (pathconf(dir, _PC_NAME_MAX) != 255 || fpathconf(fd, _PC_NAME_MAX) != 255) FAIL("pathconf(_PC_NAME_MAX) is %ld", pathconf(dir, _PC_NAME_MAX));
+  close(fd);
+  // The streams of code built for an old Android, &__sF[0..2], each 152 bytes.
+  extern char old_streams[] __asm__("__sF");
+  FILE *old_in = (FILE *)old_streams, *old_err = (FILE *)(old_streams + 304);
+  if (fileno(old_in) != 0 || fileno(old_err) != 2 || ferror(old_err) || fputs("", old_err) < 0 || fflush(old_err)) FAIL("__sF[2] is file %d", fileno(old_err));
+  if (fileno(stdin) != 0 || fileno(stderr) != 2 || ferror(stderr) || isatty(2)) FAIL("stderr is file %d", fileno(stderr));
+  return "ok";
+}
+
+const char *check_transfers(const char *dir) {
+  char a[512], buf[64] = "";
+  snprintf(a, sizeof a, "%s/hostfixtureXXXXXX", dir);
+  int in = mkostemp(a, O_CLOEXEC | O_APPEND);
+  if (in < 0) FAIL("mkostemp: errno %d", errno);
+  if (!(fcntl(in, F_GETFD) & FD_CLOEXEC) || !(fcntl(in, F_GETFL) & O_APPEND)) FAIL("mkostemp: no O_CLOEXEC or O_APPEND");
+  unlink(a);
+  if (write(in, "0123456789", 10) != 10) FAIL("write: errno %d", errno);
+  if (lseek(in, 0, SEEK_DATA) != 0 || lseek(in, 0, SEEK_HOLE) != 10) FAIL("lseek: data at %ld, a hole at %ld", (long)lseek(in, 0, SEEK_DATA), (long)lseek(in, 0, SEEK_HOLE));
+  if (posix_fadvise(in, 0, 0, POSIX_FADV_SEQUENTIAL)) FAIL("posix_fadvise failed");
+  // sendfile's arguments are out, in, offset, count; macOS's another order, and to a socket only.
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair)) FAIL("socketpair: errno %d", errno);
+  off_t at = 2;
+  if (sendfile(pair[0], in, &at, 5) != 5 || at != 7 || read(pair[1], buf, sizeof buf) != 5 || memcmp(buf, "23456", 5)) FAIL("sendfile: offset %ld, \"%.5s\"", (long)at, buf);
+  lseek(in, 6, SEEK_SET);
+  if (sendfile(pair[0], in, NULL, 100) != 4 || lseek(in, 0, SEEK_CUR) != 10 || read(pair[1], buf, sizeof buf) != 4 || memcmp(buf, "6789", 4)) FAIL("sendfile from the position: \"%.4s\"", buf);
+  close(pair[0]);
+  close(pair[1]);
+  if (ftruncate64(in, 4) || pread64(in, buf, sizeof buf, 1) != 3) FAIL("ftruncate64 or pread64");
+  close(in);
+  int event = eventfd(0, 0);
+  eventfd_t count = 0;
+  if (eventfd_write(event, 3) || eventfd_read(event, &count) || count != 3) FAIL("eventfd_read gave %llu", (unsigned long long)count);
+  close(event);
+  void *p = memalign(4096, 100);
+  if (!p || (uintptr_t)p % 4096) FAIL("memalign(4096) is %p", p);
+  free(p);
+  if (memrchr("a/b/c", '/', 5) == NULL || *(const char *)memrchr("a/b/c", '/', 5) != '/' || memrchr("abc", '/', 3)) FAIL("memrchr");
+
+  struct sockaddr_in6 six = {.sin6_family = AF_INET6, .sin6_port = htons(80), .sin6_addr = in6addr_loopback};
+  struct sockaddr_in four = {.sin_family = AF_INET, .sin_port = htons(443), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  char host[NI_MAXHOST] = "", service[NI_MAXSERV] = "";
+  int r = getnameinfo((struct sockaddr *)&six, sizeof six, host, sizeof host, service, sizeof service, NI_NUMERICHOST | NI_NUMERICSERV);
+  if (r || strcmp(host, "::1") || strcmp(service, "80")) FAIL("getnameinfo(IPv6) is %d, %s, %s", r, host, service);
+  r = getnameinfo((struct sockaddr *)&four, sizeof four, host, sizeof host, service, sizeof service, NI_NUMERICHOST | NI_NUMERICSERV);
+  if (r || strcmp(host, "127.0.0.1") || strcmp(service, "443")) FAIL("getnameinfo(IPv4) is %d, %s, %s", r, host, service);
+  struct ifaddrs *list = NULL;
+  if (getifaddrs(&list)) FAIL("getifaddrs: errno %d", errno);
+  int loopback = 0;
+  for (struct ifaddrs *i = list; i; i = i->ifa_next) {
+    if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_netmask) continue;
+    const struct sockaddr_in *mask = (const struct sockaddr_in *)i->ifa_netmask;
+    if (((struct sockaddr_in *)i->ifa_addr)->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && (i->ifa_flags & IFF_LOOPBACK) && (i->ifa_flags & IFF_UP) && mask->sin_family == AF_INET && mask->sin_addr.s_addr == htonl(0xff000000)) loopback = 1;
+  }
+  freeifaddrs(list);
+  if (!loopback) FAIL("getifaddrs has no 127.0.0.1/8");
+
+  int listener = socket(AF_INET, SOCK_STREAM, 0), client = socket(AF_INET, SOCK_STREAM, 0);
+  four.sin_port = 0;
+  socklen_t len = sizeof four;
+  if (bind(listener, (struct sockaddr *)&four, sizeof four) || listen(listener, 1) || getsockname(listener, (struct sockaddr *)&four, &len)) FAIL("listen: errno %d", errno);
+  if (connect(client, (struct sockaddr *)&four, sizeof four)) FAIL("connect: errno %d", errno);
+  struct sockaddr_in peer = {0};
+  len = sizeof peer;
+  int server = accept4(listener, (struct sockaddr *)&peer, &len, SOCK_NONBLOCK | SOCK_CLOEXEC);
+  if (server < 0 || peer.sin_family != AF_INET) FAIL("accept4: errno %d, family %d", errno, peer.sin_family);
+  if (!(fcntl(server, F_GETFL) & O_NONBLOCK) || !(fcntl(server, F_GETFD) & FD_CLOEXEC)) FAIL("accept4: no SOCK_NONBLOCK or SOCK_CLOEXEC");
+  close(server);
+  close(client);
+  close(listener);
+  return "ok";
+}
+
+// A library's own "let nobody debug this": answered, but whoever started this process does not become its tracer.
+// Not for a device, where zygote would.
+const char *check_traceme(void) {
+  if (ptrace(PTRACE_TRACEME, 0, NULL, NULL)) FAIL("PTRACE_TRACEME: errno %d", errno);
+  char line[256];
+  int tracer = 0;
+  FILE *f = fopen("/proc/self/status", "r");
+  while (f && fgets(line, sizeof line, f)) sscanf(line, "TracerPid: %d", &tracer);
+  if (f) fclose(f);
+  if (tracer) FAIL("process %d traces this one", tracer);
+  return "ok";
+}
+
+// What crash reporters and metrics libraries read of their own process, with fopen and with open: the pid, and a start
+// that fits the clock native code reads (CLOCK_BOOTTIME, in ticks of _SC_CLK_TCK).
+static const char *stat_of_self(char *stat) {
+  int pid = 0;
+  long long start = -1, hz = sysconf(_SC_CLK_TCK);
+  const char *p = strrchr(stat, ')');
+  if (sscanf(stat, "%d (", &pid) != 1 || pid != getpid() || !p) FAIL("not this process's stat: %s", stat);
+  for (int field = 2; p && field < 22; field++) p = strchr(p + 1, ' ');
+  if (!p || sscanf(p, " %lld", &start) != 1) FAIL("no start time: %s", stat);
+  struct timespec now;
+  clock_gettime(CLOCK_BOOTTIME, &now);
+  long long age = now.tv_sec - start / hz;
+  // A test's process is minutes old at most, a machine that counts from its own boot seldom. In apksim's Linux image, whose
+  // /proc/version can be read (a device refuses it, a Mac has none), it is the kernel's own answer, of a JVM of any age.
+  long long most = access("/proc/version", R_OK) ? 300 : 24 * 3600;
+  if (age < -1 || age > most) FAIL("started %lld s ago (start %lld, %lld a second)", age, start, hz);
+  return NULL;
+}
+const char *check_proc(void) {
+  char stat[1024] = "", line[256];
+  FILE *f = fopen("/proc/self/stat", "re");
+  if (!f) FAIL("fopen /proc/self/stat: errno %d", errno);
+  size_t n = fread(stat, 1, sizeof stat - 1, f);
+  fclose(f);
+  stat[n] = 0;
+  const char *bad = stat_of_self(stat);
+  if (bad) return bad;
+  snprintf(line, sizeof line, "/proc/%d/stat", getpid());
+  int fd = open(line, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) FAIL("open %s: errno %d", line, errno);
+  ssize_t r = read(fd, stat, sizeof stat - 1);
+  close(fd);
+  stat[r < 0 ? 0 : r] = 0;
+  if ((bad = stat_of_self(stat))) return bad;
+
+  int pid = 0, tracer = -1, threads = 0;
+  if (!(f = fopen("/proc/self/status", "re"))) FAIL("fopen /proc/self/status: errno %d", errno);
+  while (fgets(line, sizeof line, f)) {
+    sscanf(line, "Pid: %d", &pid);
+    sscanf(line, "TracerPid: %d", &tracer);
+    sscanf(line, "Threads: %d", &threads);
+  }
+  fclose(f);
+  if (pid != getpid() || tracer != 0 || threads < 2) FAIL("status: Pid %d, TracerPid %d, Threads %d", pid, tracer, threads);
+  if (access("/proc/self/stat", R_OK) || access("/proc/self/no-such-file", F_OK) != -1) FAIL("access: errno %d", errno);
+  if ((fd = open("/proc/self/apksim-probe", O_RDWR | O_CREAT, 0600)) >= 0) FAIL("a file was made in /proc/self");
+  if (!unlink("/proc/self/stat") || !rename("/proc/self/stat", "/proc/self/apksim-probe") || access("/proc/self/stat", R_OK)) FAIL("/proc/self/stat could be deleted or renamed");
+  return "ok";
+}
