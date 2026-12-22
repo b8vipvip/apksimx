@@ -201,7 +201,7 @@ def test_resolves_versioned_export_from_verdef():
     ]
     for index, entry in enumerate(entries):
         struct.pack_into("<qQ", data, 256 + index * 16, *entry)
-    strings = b"\\x00foo_export\\x00LIBAPKSIM_1.0\\x00"
+    strings = b"\x00foo_export\x00LIBAPKSIM_1.0\x00"
     data[1024:1024 + len(strings)] = strings
     struct.pack_into("<IBBHQQ", data, 792, 1, 0x12, 0, 1, 0x1000, 16)
     struct.pack_into("<HH", data, 1344, 0, 2)
