@@ -76,7 +76,7 @@ jobs:
           test -s "$test_apk"
           python3 scripts/instrument.py "$app" "$test_apk" \
             --apksim "docker run --rm -v $PWD:/work apksimx:ci" \
-            -e class dev.apksim.composeapp.ContentProviderStartupTest \
+            -e class dev.apksim.composeapp.ContentProviderStartupTest,dev.apksim.composeapp.OnceOnlyProviderTest \
             --xml /tmp/apksim-content-provider-startup.xml
 
       - name: Run Android ContentProvider startup tests on ARM64 QEMU
