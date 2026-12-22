@@ -87,6 +87,49 @@ def resource_table_string(resource_id, value):
     return table
 
 
+
+def resource_table_string_with_variant(resource_id, default_value, variant_value):
+    global_pool = string_pool([default_value, variant_value])
+    type_pool = string_pool(["string"])
+    key_pool = string_pool(["app_process"])
+
+    def type_chunk(value_index, localized=False):
+        header_size = 84 if localized else 20
+        entries_start = header_size + 4
+        chunk_size = entries_start + 16
+        chunk = bytearray(chunk_size)
+        struct.pack_into("<HHI", chunk, 0, 0x0201, header_size, chunk_size)
+        struct.pack_into("<BBHII", chunk, 8, (resource_id >> 16) & 0xFF, 0, 0, 1, entries_start)
+        if localized:
+            struct.pack_into("<I", chunk, 20, 64)
+            chunk[24] = 1  # non-default configuration marker
+        struct.pack_into("<I", chunk, header_size, 0)
+        struct.pack_into("<HHI", chunk, entries_start, 8, 0, 0)
+        struct.pack_into("<HBBI", chunk, entries_start + 8, 8, 0, 3, value_index)
+        return bytes(chunk)
+
+    default_chunk = type_chunk(0)
+    variant_chunk = type_chunk(1, localized=True)
+    package_size = 288 + len(type_pool) + len(key_pool) + len(variant_chunk) + len(default_chunk)
+    package = bytearray(package_size)
+    struct.pack_into("<HHI", package, 0, 0x0200, 288, package_size)
+    struct.pack_into("<I", package, 8, (resource_id >> 24) & 0xFF)
+    package_name = "com.example.app".encode("utf-16le")
+    package[12:12 + len(package_name)] = package_name
+    type_offset = 288
+    key_offset = type_offset + len(type_pool)
+    struct.pack_into("<I", package, 268, type_offset)
+    struct.pack_into("<I", package, 276, key_offset)
+    package[type_offset:type_offset + len(type_pool)] = type_pool
+    package[key_offset:key_offset + len(key_pool)] = key_pool
+    cursor = key_offset + len(key_pool)
+    package[cursor:cursor + len(variant_chunk)] = variant_chunk
+    cursor += len(variant_chunk)
+    package[cursor:cursor + len(default_chunk)] = default_chunk
+    body = global_pool + bytes(package)
+    return struct.pack("<HHII", 0x0002, 12, 12 + len(body), 1) + body
+
+
 def test_extracts_package_and_permissions():
     strings = ["manifest", "package", "com.example.app", "uses-permission", "name", "android.permission.INTERNET"]
     data = binary_xml(strings, [
@@ -187,3 +230,11 @@ def test_resolves_manifest_process_resource_reference_from_resources_arsc():
     assert result["processes"] == ["com.example.app:remote"]
     assert result["unresolved_process_references"] == []
     assert result["process_resolution_complete"] is True
+
+
+def test_default_resource_configuration_wins_over_variant():
+    resource_id = 0x7F010000
+    table = resource_table_string_with_variant(resource_id, "com.example.app:remote", "localized-value")
+    assert parse_resource_table_string_values(table) == {
+        resource_id: "com.example.app:remote",
+    }
