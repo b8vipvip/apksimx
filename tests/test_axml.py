@@ -2,7 +2,7 @@ import struct
 
 import pytest
 
-from apksimx.axml import AxmlError, parse_binary_manifest
+from apksimx.axml import AxmlError, parse_binary_manifest, parse_resource_table_string_values
 
 
 def string_pool(values):
@@ -50,6 +50,40 @@ def binary_xml(strings, elements):
     chunks = [pool] + [start_element(strings, name, attrs) for name, attrs in elements]
     body = b"".join(chunks)
     return struct.pack("<HHI", 3, 8, 8 + len(body)) + body
+
+
+
+def resource_table_string(resource_id, value):
+    global_pool = string_pool([value])
+    type_pool = string_pool(["string"])
+    key_pool = string_pool(["app_process"])
+
+    type_chunk = bytearray(40)
+    struct.pack_into("<HHI", type_chunk, 0, 0x0201, 20, 40)
+    struct.pack_into("<BBHII", type_chunk, 8, (resource_id >> 16) & 0xFF, 0, 0, 1, 24)
+    struct.pack_into("<I", type_chunk, 20, 0)
+    struct.pack_into("<HHI", type_chunk, 24, 8, 0, 0)
+    struct.pack_into("<HBBI", type_chunk, 32, 8, 0, 3, 0)
+
+    package_size = 288 + len(type_pool) + len(key_pool) + len(type_chunk)
+    package = bytearray(package_size)
+    struct.pack_into("<HHI", package, 0, 0x0200, 288, package_size)
+    struct.pack_into("<I", package, 8, (resource_id >> 24) & 0xFF)
+    package_name = "com.example.app".encode("utf-16le")
+    package[12:12 + len(package_name)] = package_name
+    type_offset = 288
+    key_offset = type_offset + len(type_pool)
+    struct.pack_into("<I", package, 268, type_offset)
+    struct.pack_into("<I", package, 276, key_offset)
+    struct.pack_into("<I", package, 284, 0)
+    package[type_offset:type_offset + len(type_pool)] = type_pool
+    package[key_offset:key_offset + len(key_pool)] = key_pool
+    cursor = key_offset + len(key_pool)
+    package[cursor:cursor + len(type_chunk)] = type_chunk
+
+    body = global_pool + bytes(package)
+    table = struct.pack("<HHII", 0x0002, 12, 12 + len(body), 1) + body
+    return table
 
 
 def test_extracts_package_and_permissions():
@@ -123,3 +157,32 @@ def test_reports_unresolved_resource_reference_in_component_process():
     assert service["resolved_process"] is None
     assert result["unresolved_process_references"] == ["@0x7f123456"]
     assert result["process_resolution_complete"] is False
+
+
+def test_parses_simple_string_values_from_resources_arsc():
+    resource_id = 0x7F010000
+    table = resource_table_string(resource_id, "com.example.app:remote")
+    values = parse_resource_table_string_values(table)
+    assert values == {resource_id: "com.example.app:remote"}
+
+
+def test_resolves_manifest_process_resource_reference_from_resources_arsc():
+    resource_id = 0x7F010000
+    strings = [
+        "manifest", "package", "com.example.app",
+        "service", "name", "com.example.SyncService", "process",
+    ]
+    manifest = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("service", [
+            ("name", "com.example.SyncService"),
+            ("process", resource_id, "reference"),
+        ]),
+    ])
+    result = parse_binary_manifest(manifest, resource_table_string(resource_id, ":remote"))
+    service = next(item for item in result["components"] if item["type"] == "service")
+    assert service["process"] == "@0x7f010000"
+    assert service["resolved_process"] == "com.example.app:remote"
+    assert result["processes"] == ["com.example.app:remote"]
+    assert result["unresolved_process_references"] == []
+    assert result["process_resolution_complete"] is True
