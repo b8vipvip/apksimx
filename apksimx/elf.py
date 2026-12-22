@@ -160,7 +160,7 @@ def _inspect_dynamic_symbols_from_segments(
             highest = 0
             for index in range(bucket_count):
                 bucket = struct.unpack(endian + "I", data[buckets_offset + index * 4:buckets_offset + index * 4 + 4])[0]
-                if bucket <= symbol_offset:
+                if bucket < symbol_offset:
                     continue
                 symbol_index = bucket
                 while True:
