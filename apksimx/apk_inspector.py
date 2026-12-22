@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import PurePosixPath
 from typing import Any
 
+from apksimx.elf import inspect_elf
 from apksimx.axml import AxmlError, parse_binary_manifest
 
 ABI_MACHINES = {
@@ -82,7 +83,7 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             abi = parts[1] if len(parts) >= 3 else "unknown"
             abi_counts[abi] += 1
             try:
-                header = inspect_elf_header(archive.read(name)[:64])
+                header = inspect_elf(archive.read(name))
                 native_libraries.append({"path": name, **header})
             except (ValueError, OSError):
                 malformed_native.append(name)
@@ -151,7 +152,7 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             "findings": findings,
             "limitations": [
                 "Static inspection does not prove runtime compatibility.",
-                "Binary AndroidManifest.xml is not decoded by this dependency-free tool.",
+                "Manifest metadata is extracted from Android binary XML; unsupported chunk types are ignored.",
                 "DT_NEEDED dependencies, JNI calls, dynamic loading and split delivery are not fully resolved.",
                 "An ABI match does not imply Android framework or device-service compatibility.",
             ],
