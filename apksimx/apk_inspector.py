@@ -49,6 +49,40 @@ def inspect_elf_header(data: bytes) -> dict[str, Any]:
     }
 
 
+def build_native_dependency_graph(native_libraries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Resolve DT_NEEDED edges against libraries packaged for the same APK ABI.
+
+    Dependencies not packaged in the APK are reported as external candidates;
+    they may be Android system libraries and are not automatically classified
+    as missing.
+    """
+    by_abi_and_name: dict[tuple[str, str], list[str]] = {}
+    for item in native_libraries:
+        key = (str(item.get("abi", "unknown")), PurePosixPath(str(item["path"])).name)
+        by_abi_and_name.setdefault(key, []).append(str(item["path"]))
+
+    graph = []
+    for item in native_libraries:
+        abi = str(item.get("abi", "unknown"))
+        resolved = []
+        external = []
+        for dependency in item.get("needed_libraries", []):
+            matches = by_abi_and_name.get((abi, dependency), [])
+            if matches:
+                resolved.extend(matches)
+            else:
+                external.append(dependency)
+        graph.append({
+            "path": item["path"],
+            "abi": abi,
+            "needed_libraries": list(item.get("needed_libraries", [])),
+            "resolved_packaged_dependencies": sorted(set(resolved)),
+            "external_dependency_candidates": sorted(set(external)),
+            "dynamic_dependencies_inspected": bool(item.get("dynamic_dependencies_inspected")),
+        })
+    return graph
+
+
 def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
     """Inspect APK ZIP structure, DEX count, native ABI and selected native libs."""
     if host_abi not in ABI_MACHINES:
@@ -135,6 +169,8 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
         else:
             manifest_errors.append("AndroidManifest.xml is missing")
 
+        native_dependency_graph = build_native_dependency_graph(native_libraries)
+
         return {
             "schema_version": 1,
             "input": path,
@@ -151,6 +187,7 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
                 "mmkv_libraries": mmkv,
                 "tinker_related_libraries": tinker,
             },
+            "native_dependency_graph": native_dependency_graph,
             "manifest": manifest_report,
             "manifest_errors": manifest_errors,
             "findings": findings,
