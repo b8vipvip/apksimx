@@ -21,6 +21,22 @@ class ContentProviderStartupTest {
   }
 
   @Test
+  fun providerInitOrderIsDescendingAndCompletedBeforeApplicationOnCreate() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    assertEquals(
+      "Providers must initialize in descending android:initOrder before Application.onCreate",
+      listOf("high", "low"),
+      ComposeApp.providerInitOrderAtCreate,
+    )
+    val high = ctx.packageManager.resolveContentProvider("${ctx.packageName}.initorder.high", 0)
+    val low = ctx.packageManager.resolveContentProvider("${ctx.packageName}.initorder.low", 0)
+    assertNotNull("high initOrder provider must resolve", high)
+    assertNotNull("low initOrder provider must resolve", low)
+    assertEquals(200, high!!.initOrder)
+    assertEquals(100, low!!.initOrder)
+  }
+
+  @Test
   fun providerAttachInfoOnCreateAuthorityCrudAndCallAreConsistent() {
     val ctx = ApplicationProvider.getApplicationContext<Context>()
     val authority = "${ctx.packageName}.lifecycle"

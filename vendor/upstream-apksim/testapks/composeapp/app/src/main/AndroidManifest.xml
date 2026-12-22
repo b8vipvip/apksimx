@@ -586,6 +586,11 @@
         <!-- Not exported, grantUriPermissions: another app reads its file through a granted URI (apksim://crossapp). -->
         <provider android:name=".SharedProvider" android:authorities="${applicationId}.shared" android:exported="false"
             android:grantUriPermissions="true" />
+        <!-- Android initializes higher initOrder providers first, before Application.onCreate. -->
+        <provider android:name=".InitOrderHighProvider" android:authorities="${applicationId}.initorder.high"
+            android:exported="false" android:initOrder="200" />
+        <provider android:name=".InitOrderLowProvider" android:authorities="${applicationId}.initorder.low"
+            android:exported="false" android:initOrder="100" />
         <provider android:name=".StartupProvider" android:authorities="${applicationId}.startup" android:exported="false" />
         <!-- Contract fixture: attachInfo, onCreate, authority resolution, CRUD and call. -->
         <provider android:name=".LifecycleContractProvider" android:authorities="${applicationId}.lifecycle" android:exported="false" />
