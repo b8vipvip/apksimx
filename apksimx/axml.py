@@ -73,6 +73,10 @@ def _parse_string_pool(chunk: bytes) -> list[str]:
 def _typed_value(data_type: int, data: int, strings: list[str]) -> Any:
     if data_type == 0x03:
         return strings[data] if data < len(strings) else None
+    if data_type == 0x01:
+        return f"@0x{data:08x}"
+    if data_type == 0x02:
+        return f"?0x{data:08x}"
     if data_type == 0x12:
         return bool(data)
     if data_type == 0x10:
@@ -155,9 +159,15 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
         if value is None or value == "":
             return package_name
         value = str(value)
+        if value.startswith(("@0x", "?0x")):
+            return None
         if value.startswith(":") and package_name:
             return package_name + value
         return value
+
+    unresolved_process_refs = set()
+    if isinstance(application_process, str) and application_process.startswith(("@0x", "?0x")):
+        unresolved_process_refs.add(application_process)
 
     component_tags = {"activity", "activity-alias", "service", "receiver", "provider"}
     components = []
@@ -173,7 +183,11 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
     for element_name, attrs in elements:
         if element_name not in component_tags:
             continue
-        resolved = resolve_process(attrs.get("process"))
+        declared_process = attrs.get("process")
+        effective_process = declared_process if declared_process not in (None, "") else application_process
+        resolved = resolve_process(declared_process)
+        if isinstance(effective_process, str) and effective_process.startswith(("@0x", "?0x")):
+            unresolved_process_refs.add(effective_process)
         if resolved:
             process_names.add(resolved)
         component = {"type": element_name}
@@ -201,5 +215,7 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
         "component_count": len(components),
         "processes": sorted(process_names),
         "has_multiple_processes": len(process_names) > 1,
+        "unresolved_process_references": sorted(unresolved_process_refs),
+        "process_resolution_complete": not unresolved_process_refs,
         "element_count": len(elements),
     }
