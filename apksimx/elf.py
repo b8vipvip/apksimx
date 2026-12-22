@@ -31,6 +31,8 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
     phsize = struct.calcsize(phfmt)
     if phnum and phentsize < phsize:
         raise ValueError("invalid ELF program header size")
+    if phnum and (phoff > len(data) or phnum > (len(data) - phoff) // phentsize):
+        raise ValueError("ELF program header table exceeds file bounds")
 
     segments = []
     for i in range(phnum):
@@ -50,8 +52,12 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
     if dynamic:
         _, dyn_offset, _, dyn_size = dynamic
         entry_size = struct.calcsize(dynfmt)
+        if dyn_offset > len(data) or dyn_size > len(data) - dyn_offset:
+            raise ValueError("ELF dynamic segment exceeds file bounds")
+        if dyn_size % entry_size:
+            raise ValueError("ELF dynamic segment has a partial entry")
         tags = []
-        stop = min(dyn_offset + dyn_size, len(data))
+        stop = dyn_offset + dyn_size
         for pos in range(dyn_offset, stop, entry_size):
             if pos + entry_size > len(data):
                 break

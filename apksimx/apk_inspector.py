@@ -85,7 +85,7 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             try:
                 header = inspect_elf(archive.read(name))
                 native_libraries.append({"path": name, **header})
-            except (ValueError, OSError):
+            except (ValueError, OSError, struct.error, IndexError):
                 malformed_native.append(name)
 
         present_abis = sorted(abi_counts)
