@@ -31,15 +31,30 @@ jobs:
           set -euo pipefail
           docker pull --platform linux/arm64 "ghcr.io/aglose/apksim:${IMAGE_VERSION}-arm64"
 
-      - name: Verify ARM64 userspace and Java runtime under QEMU
+      - name: Verify ARM64 userspace under QEMU
         env:
-          IMAGE_VERSION: ${{ inputs.image_version }}
+          IMAGE_VERSION: ${{ inputs.image_version || '0.102.0' }}
         run: |
           set -euo pipefail
           image="ghcr.io/aglose/apksim:${IMAGE_VERSION}-arm64"
           machine="$(docker run --rm --platform linux/arm64 --entrypoint /bin/uname "$image" -m)"
           echo "Container machine: $machine"
           test "$machine" = "aarch64"
-          docker run --rm --platform linux/arm64 "$image" --version
-          docker run --rm --platform linux/arm64 "$image" --help >/tmp/apksim-arm64-help.txt
-          grep -qi "usage\|apksim" /tmp/apksim-arm64-help.txt
+
+      - name: Verify ARM64 JVM under QEMU
+        env:
+          IMAGE_VERSION: ${{ inputs.image_version || '0.102.0' }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/aglose/apksim:${IMAGE_VERSION}-arm64"
+          docker run --rm --platform linux/arm64 --entrypoint /opt/java/openjdk/bin/java "$image" -version
+
+      - name: Verify APKSIM CLI under QEMU
+        env:
+          IMAGE_VERSION: ${{ inputs.image_version || '0.102.0' }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/aglose/apksim:${IMAGE_VERSION}-arm64"
+          docker run --rm --platform linux/arm64 "$image" --version 2>&1 | tee /tmp/apksim-arm64-version.txt
+          docker run --rm --platform linux/arm64 "$image" --help > /tmp/apksim-arm64-help.txt 2>&1
+          grep -qi "apksim" /tmp/apksim-arm64-help.txt
