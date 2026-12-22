@@ -38,6 +38,11 @@ jobs:
           test -s "$jar"
           jar tf "$jar" | grep -Fx "org/apache/http/message/BasicNameValuePair.class"
 
+      - name: Enable ARM64 QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:
@@ -73,3 +78,14 @@ jobs:
             --apksim "docker run --rm -v $PWD:/work apksimx:ci" \
             -e class dev.apksim.composeapp.ContentProviderStartupTest \
             --xml /tmp/apksim-content-provider-startup.xml
+
+      - name: Run Android ContentProvider startup tests on ARM64 QEMU
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          app="testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
+          test_apk="testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          python3 scripts/instrument.py "$app" "$test_apk" \
+            --apksim "docker run --rm --platform linux/arm64 -v $PWD:/work ghcr.io/aglose/apksim:0.102.0-arm64" \
+            -e class dev.apksim.composeapp.ContentProviderStartupTest \
+            --xml /tmp/apksim-content-provider-startup-arm64.xml
