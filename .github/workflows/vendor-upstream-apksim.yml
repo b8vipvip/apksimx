@@ -1,0 +1,63 @@
+name: Vendor upstream APKSIM
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream branch, tag, or commit to vendor
+        required: true
+        default: main
+      target_branch:
+        description: Destination base branch
+        required: true
+        default: main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout APKSIMX
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target_branch }}
+          fetch-depth: 0
+
+      - name: Checkout upstream APKSIM
+        uses: actions/checkout@v4
+        with:
+          repository: aglose/apksim
+          ref: ${{ inputs.upstream_ref }}
+          path: .upstream-apksim
+
+      - name: Vendor source and notices
+        run: |
+          bash scripts/vendor-upstream-apksim.sh .upstream-apksim vendor/upstream-apksim
+
+      - name: Create vendoring pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_BRANCH: ${{ inputs.target_branch }}
+          RUN_NUMBER: ${{ github.run_number }}
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          branch="vendor/upstream-apksim-${RUN_NUMBER}"
+          git checkout -b "$branch"
+          git add vendor/upstream-apksim
+          if git diff --cached --quiet; then
+            echo "Vendored upstream source is already current."
+            exit 0
+          fi
+          git commit -m "vendor: import aglose/apksim at ${UPSTREAM_REF}"
+          git push origin "$branch"
+          gh pr create \
+            --base "$TARGET_BRANCH" \
+            --head "$branch" \
+            --title "vendor: import upstream APKSIM source" \
+            --body "Automated vendoring of aglose/apksim (${UPSTREAM_REF}). Source snapshot includes upstream LICENSE, NOTICE and THIRD-PARTY-NOTICES. Test APK fixtures and generated binaries are excluded; upstream source, build files, scripts, docs and resources are retained."
