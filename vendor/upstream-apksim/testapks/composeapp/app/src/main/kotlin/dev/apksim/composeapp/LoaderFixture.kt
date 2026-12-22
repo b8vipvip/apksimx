@@ -1,0 +1,51 @@
+package dev.apksim.composeapp
+
+import android.content.res.AssetManager
+
+/**
+ * The native library testapks/loader-fixture builds (libloaderfixture.so): checks of what apksim's ELF loader and
+ * bionic shims must get right for Android code. Each returns "ok" or what went wrong. NativeLoaderTest runs them.
+ */
+object LoaderFixture {
+  init {
+    System.loadLibrary("loaderfixture")
+  }
+
+  external fun glVersion(): String?
+
+  /** One of stackGuard, tls, mutex, cond, threadAttr, barrier, setjmp, zlib, ioctl, rtldNext, assignable, looperThread, looperJava*. */
+  external fun check(name: String): String
+
+  /**
+   * Bionic calls whose structs, constants or calling convention differ from the host's, in [dir] (a writable folder):
+   * uname, statfs, times, termios, sigaltstack, rlimits, multibyte, files, signals, variadics, wideText, dlopen, numbers, locale, glob, text,
+   * transfers, processors, kernelFiles, ownMemory, walk; `unimplemented`
+   * says "none" when dlopen finds none of the system libraries apksim has nothing of.
+   */
+  external fun checkLibc(name: String, dir: String): String
+
+  /** Bionic-only fortified stdio/unistd calls, h_errno and ATrace, on a file in [dir] (a writable folder). */
+  external fun bionicExtras(dir: String): String
+
+  /**
+   * Recurses in native code until the stack runs out, on the calling thread or ([ownThread]) on one the library
+   * starts with pthread_create: ends the process (issue 876).
+   */
+  external fun overflowStack(ownThread: Boolean): Int
+
+  external fun stackArgs(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int): Int
+
+  external fun loadA(loader: ClassLoader, name: String): Class<*>
+  external fun load(loader: ClassLoader, name: String): Class<*>
+
+  /** A nested type, so an overload's long JNI name spells its '$' as _00024. */
+  interface Callback
+
+  /** Overloads, so each is bound by its long JNI name (the argument types after "__"). */
+  external fun overloaded(callback: Callback?): String
+
+  external fun overloaded(n: Int): String
+
+  /** The app's assets under loader-fixture/ read through libandroid's AAssetManager_* and AAsset_*. */
+  external fun assets(am: AssetManager): String
+}

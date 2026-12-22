@@ -1,0 +1,282 @@
+package dev.apksim.composeapp
+
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.GLES20
+import android.opengl.GLES30
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.nio.ByteBuffer
+import javax.microedition.khronos.egl.EGL10
+import javax.microedition.khronos.egl.EGLConfig as EGLConfig10
+import javax.microedition.khronos.egl.EGLContext as EGLContext10
+import java.nio.ByteOrder
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Offscreen GLES 2, as a 3D viewer's device test renders: a pbuffer, a shader program, one triangle, read back with
+ * glReadPixels. On apksim this reaches a real GLES (ANGLE on a Mac, Mesa on Linux), not Robolectric's stand-ins.
+ */
+@RunWith(AndroidJUnit4::class)
+class GlesTest {
+  @Test
+  fun drawsATriangleIntoAPbuffer() {
+    val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    assertNotEquals(EGL14.EGL_NO_DISPLAY, dpy)
+    val version = IntArray(2)
+    assertTrue("eglInitialize: ${EGL14.eglGetError()}", EGL14.eglInitialize(dpy, version, 0, version, 1))
+    try {
+      val configs = arrayOfNulls<EGLConfig>(1)
+      val count = IntArray(1)
+      val attribs = intArrayOf(
+        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+        EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_NONE)
+      assertTrue(EGL14.eglChooseConfig(dpy, attribs, 0, configs, 0, 1, count, 0))
+      assertEquals("configs", 1, count[0])
+      val ctx = EGL14.eglCreateContext(dpy, configs[0], EGL14.EGL_NO_CONTEXT,
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+      assertNotEquals("eglCreateContext: ${EGL14.eglGetError()}", EGL14.EGL_NO_CONTEXT, ctx)
+      val surface = EGL14.eglCreatePbufferSurface(dpy, configs[0],
+        intArrayOf(EGL14.EGL_WIDTH, SIZE, EGL14.EGL_HEIGHT, SIZE, EGL14.EGL_NONE), 0)
+      assertNotEquals("eglCreatePbufferSurface: ${EGL14.eglGetError()}", EGL14.EGL_NO_SURFACE, surface)
+      assertTrue(EGL14.eglMakeCurrent(dpy, surface, surface, ctx))
+      try {
+        android.util.Log.i("GlesTest", "EGL ${version[0]}.${version[1]}, ${GLES20.glGetString(GLES20.GL_RENDERER)}")
+        val nativeVersion = LoaderFixture.glVersion()
+        assertTrue("native GL version: $nativeVersion", nativeVersion?.startsWith("OpenGL ES") == true)
+        assertEquals(GLES20.glGetString(GLES20.GL_VERSION), nativeVersion)
+        drawAndCheck()
+      } finally {
+        EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        assertEquals(null, LoaderFixture.glVersion())
+        EGL14.eglDestroySurface(dpy, surface)
+        EGL14.eglDestroyContext(dpy, ctx)
+      }
+    } finally {
+      EGL14.eglTerminate(dpy)
+    }
+  }
+
+  /**
+   * A pbuffer from one short-lived thread after another, each leaving its context current, as a video player's
+   * placeholder surface does per player. On a Mac ANGLE's desktop OpenGL display crashed the process here: it knew a
+   * thread by an address the next thread got again.
+   */
+  @Test
+  fun threadsThatComeAndGoEachGetAPbuffer() {
+    val failed = java.util.Collections.synchronizedList(mutableListOf<String>())
+    repeat(60) { n ->
+      (0 until 3).map {
+        Thread {
+          try {
+            val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            val version = IntArray(2)
+            check(EGL14.eglInitialize(dpy, version, 0, version, 1)) { "eglInitialize" }
+            val configs = arrayOfNulls<EGLConfig>(1)
+            EGL14.eglChooseConfig(dpy, intArrayOf(EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE,
+              EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE), 0, configs, 0, 1, IntArray(1), 0)
+            val ctx = EGL14.eglCreateContext(dpy, configs[0], EGL14.EGL_NO_CONTEXT,
+              intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0)
+            val surface = EGL14.eglCreatePbufferSurface(dpy, configs[0],
+              intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
+            check(surface != EGL14.EGL_NO_SURFACE) { "eglCreatePbufferSurface: ${EGL14.eglGetError()}" }
+            check(EGL14.eglMakeCurrent(dpy, surface, surface, ctx)) { "eglMakeCurrent: ${EGL14.eglGetError()}" }
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+            GLES20.glFinish()
+            EGL14.eglDestroySurface(dpy, surface)
+            EGL14.eglDestroyContext(dpy, ctx)
+          } catch (e: IllegalStateException) {
+            failed += "thread $n: ${e.message}"
+          }
+        }.apply { start() }
+      }.forEach { it.join() }
+    }
+    assertEquals(emptyList<String>(), failed.toList())
+  }
+
+  /** Makes an ES 3 context and a pbuffer current on this thread for [body]. */
+  private fun <T> inEs3Context(body: () -> T): T {
+    val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    val version = IntArray(2)
+    check(EGL14.eglInitialize(dpy, version, 0, version, 1)) { "eglInitialize" }
+    val configs = arrayOfNulls<EGLConfig>(1)
+    val attribs = intArrayOf(EGL14.EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT_KHR */, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+      EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_NONE)
+    check(EGL14.eglChooseConfig(dpy, attribs, 0, configs, 0, 1, IntArray(1), 0)) { "eglChooseConfig" }
+    val ctx = EGL14.eglCreateContext(dpy, configs[0], EGL14.EGL_NO_CONTEXT,
+      intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+    val surface = EGL14.eglCreatePbufferSurface(dpy, configs[0],
+      intArrayOf(EGL14.EGL_WIDTH, SIZE, EGL14.EGL_HEIGHT, SIZE, EGL14.EGL_NONE), 0)
+    check(EGL14.eglMakeCurrent(dpy, surface, surface, ctx)) { "eglMakeCurrent: ${EGL14.eglGetError()}" }
+    try {
+      return body()
+    } finally {
+      EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+      EGL14.eglDestroySurface(dpy, surface)
+      EGL14.eglDestroyContext(dpy, ctx)
+    }
+  }
+
+  /**
+   * The context is the thread's, whoever asks (issue 897): native code reads the version, the extensions and the errors
+   * Java reads, and nothing on a thread without a context or once it is released.
+   */
+  @Test
+  fun nativeCodeAsksTheContextJavaMadeCurrent() {
+    val none = listOf<String?>("0.0")
+    assertEquals("before", none, MissingFixture.glQueries().toList())
+    inEs3Context {
+      val n = IntArray(3)
+      GLES20.glGetIntegerv(GLES30.GL_MAJOR_VERSION, n, 0)
+      GLES20.glGetIntegerv(GLES30.GL_MINOR_VERSION, n, 1)
+      GLES20.glGetIntegerv(GLES30.GL_NUM_EXTENSIONS, n, 2)
+      val java = listOf<String?>("${n[0]}.${n[1]}") + (0 until n[2]).map { GLES30.glGetStringi(GLES20.GL_EXTENSIONS, it) }
+      assertTrue("version and extensions: $java", n[0] == 3 && n[2] > 0 && java.none { it.isNullOrEmpty() })
+      assertEquals(java, MissingFixture.glQueries().toList())
+      GLES20.glEnable(0x7fff)
+      assertEquals("Java's error, in native code", GLES20.GL_INVALID_ENUM, MissingFixture.glError())
+      assertEquals("and only once", GLES20.GL_NO_ERROR, GLES20.glGetError())
+      var other = emptyList<String?>()
+      Thread { other = MissingFixture.glQueries().toList() }.apply { start() }.join()
+      assertEquals("on a thread without a context", none, other)
+    }
+    assertEquals("released", none, MissingFixture.glQueries().toList())
+    assertEquals("released", GLES20.GL_NO_ERROR, MissingFixture.glError())
+  }
+
+  /** Native code draws in Java's context, on several threads at once with one of their own each. */
+  @Test
+  fun nativeCodeDrawsInTheContextJavaMadeCurrent() {
+    assertEquals("ok", inEs3Context { MissingFixture.glDraw() })
+    val results = java.util.Collections.synchronizedList(mutableListOf<String>())
+    repeat(10) {
+      (0 until 3).map { Thread { results += try { inEs3Context { MissingFixture.glDraw() } } catch (e: IllegalStateException) { "${e.message}" } }.apply { start() } }.forEach { it.join() }
+    }
+    assertEquals(List(30) { "ok" }, results.toList())
+  }
+
+  /**
+   * WebRTC's EglBase asks for a config without a surface type, which EGL takes to mean window surfaces (on apksim a window
+   * surface is a pbuffer of its size). Mesa's surfaceless EGL has no window configs, so apksim must still find one.
+   */
+  @Test
+  fun aConfigWithoutASurfaceTypeIsFound() {
+    val dpy = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    val version = IntArray(2)
+    assertTrue(EGL14.eglInitialize(dpy, version, 0, version, 1))
+    try {
+      val configs = arrayOfNulls<EGLConfig>(1)
+      val count = IntArray(1)
+      val plain = intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, 0x3142 /* EGL_RECORDABLE_ANDROID */, 1, EGL14.EGL_NONE)
+      assertTrue(EGL14.eglChooseConfig(dpy, plain, 0, configs, 0, 1, count, 0))
+      assertEquals("configs", 1, count[0])
+    } finally {
+      EGL14.eglTerminate(dpy)
+    }
+  }
+
+  /**
+   * The legacy EGL10 API, as an older camera preview renders into a SurfaceTexture (issue 574): its implementation class
+   * initialised through an unshadowed native and ended the app. A window surface made from a SurfaceTexture, a context
+   * (version 2), clear, read back, swap.
+   */
+  @Test
+  fun egl10RendersIntoAWindowSurfaceOfASurfaceTexture() {
+    val egl = EGLContext10.getEGL() as EGL10
+    val dpy = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY)
+    assertNotEquals(EGL10.EGL_NO_DISPLAY, dpy)
+    val version = IntArray(2)
+    assertTrue("eglInitialize: ${egl.eglGetError()}", egl.eglInitialize(dpy, version))
+    val texture = android.graphics.SurfaceTexture(0)
+    texture.setDefaultBufferSize(64, 64)
+    try {
+      val configs = arrayOfNulls<EGLConfig10>(1)
+      val count = IntArray(1)
+      val attribs = intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+        EGL10.EGL_ALPHA_SIZE, 8, 0x3040 /* EGL_RENDERABLE_TYPE */, 4 /* ES2 */, EGL10.EGL_NONE)
+      assertTrue(egl.eglChooseConfig(dpy, attribs, configs, 1, count))
+      assertEquals("configs", 1, count[0])
+      val ctx = egl.eglCreateContext(dpy, configs[0], EGL10.EGL_NO_CONTEXT,
+        intArrayOf(0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 2, EGL10.EGL_NONE))
+      assertNotEquals("eglCreateContext: ${egl.eglGetError()}", EGL10.EGL_NO_CONTEXT, ctx)
+      val surface = egl.eglCreateWindowSurface(dpy, configs[0], texture, null)
+      assertNotEquals("eglCreateWindowSurface: ${egl.eglGetError()}", EGL10.EGL_NO_SURFACE, surface)
+      assertTrue(egl.eglMakeCurrent(dpy, surface, surface, ctx))
+      try {
+        assertEquals(ctx, egl.eglGetCurrentContext())
+        GLES20.glClearColor(0f, 1f, 0f, 1f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        val px = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder())
+        GLES20.glReadPixels(0, 0, 1, 1, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, px)
+        assertEquals("green", 255, px.get(1).toInt() and 0xff)
+        assertEquals("red", 0, px.get(0).toInt() and 0xff)
+        assertTrue(egl.eglSwapBuffers(dpy, surface))
+      } finally {
+        egl.eglMakeCurrent(dpy, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT)
+        egl.eglDestroySurface(dpy, surface)
+        egl.eglDestroyContext(dpy, ctx)
+      }
+    } finally {
+      texture.release()
+      egl.eglTerminate(dpy)
+    }
+  }
+
+  private fun drawAndCheck() {
+    GLES20.glViewport(0, 0, SIZE, SIZE)
+    GLES20.glClearColor(0f, 0f, 1f, 1f)
+    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+    val program = GLES20.glCreateProgram()
+    GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER,
+      "attribute vec2 pos; void main() { gl_Position = vec4(pos, 0.0, 1.0); }"))
+    GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER,
+      "precision mediump float; uniform vec4 color; void main() { gl_FragColor = color; }"))
+    GLES20.glBindAttribLocation(program, 0, "pos")
+    GLES20.glLinkProgram(program)
+    val linked = IntArray(1)
+    GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, linked, 0)
+    assertEquals(GLES20.glGetProgramInfoLog(program), GLES20.GL_TRUE, linked[0])
+    GLES20.glUseProgram(program)
+    GLES20.glUniform4f(GLES20.glGetUniformLocation(program, "color"), 1f, 0f, 0f, 1f)
+    // A triangle over the lower left half of the pbuffer (below the diagonal from top left to bottom right).
+    val vertices = ByteBuffer.allocateDirect(6 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
+    vertices.put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f)).position(0)
+    GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, vertices)
+    GLES20.glEnableVertexAttribArray(0)
+    GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3)
+    GLES20.glFinish()
+    assertEquals("glGetError", GLES20.GL_NO_ERROR, GLES20.glGetError())
+
+    val pixels = ByteBuffer.allocateDirect(SIZE * SIZE * 4).order(ByteOrder.nativeOrder())
+    GLES20.glReadPixels(0, 0, SIZE, SIZE, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, pixels)
+    // glReadPixels rows start at the bottom: (8, 8) is inside the triangle, (SIZE - 8, SIZE - 8) outside it.
+    assertEquals("inside the triangle", 0xffff0000.toInt(), rgba(pixels, 8, 8))
+    assertEquals("outside the triangle", 0xff0000ff.toInt(), rgba(pixels, SIZE - 8, SIZE - 8))
+    GLES20.glDeleteProgram(program)
+  }
+
+  private fun shader(type: Int, source: String): Int {
+    val s = GLES20.glCreateShader(type)
+    GLES20.glShaderSource(s, source)
+    GLES20.glCompileShader(s)
+    val ok = IntArray(1)
+    GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0)
+    assertEquals(GLES20.glGetShaderInfoLog(s), GLES20.GL_TRUE, ok[0])
+    return s
+  }
+
+  /** The pixel as 0xAARRGGBB. */
+  private fun rgba(pixels: ByteBuffer, x: Int, y: Int): Int {
+    val i = (y * SIZE + x) * 4
+    fun b(k: Int) = pixels.get(i + k).toInt() and 0xff
+    return (b(3) shl 24) or (b(0) shl 16) or (b(1) shl 8) or b(2)
+  }
+
+  private companion object {
+    const val SIZE = 64
+  }
+}
