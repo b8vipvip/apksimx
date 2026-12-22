@@ -66,7 +66,7 @@ jobs:
           test "$machine" = "x86_64"
           docker run --rm --entrypoint /bin/sh apksimx:ci -c 'test -s /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar && python3 -c "import zipfile; z=zipfile.ZipFile(\"/opt/apksim/work/runtime/lib/httpcore-4.4.16.jar\"); assert \"org/apache/http/message/BasicNameValuePair.class\" in z.namelist()"'
 
-      - name: Run Android ContentProvider startup instrumentation
+      - name: Run Android ContentProvider and child JVM instrumentation
         working-directory: vendor/upstream-apksim
         run: |
           set -euo pipefail
@@ -77,11 +77,11 @@ jobs:
           mkdir -p artifacts/ci
           python3 scripts/instrument.py "$app" "$test_apk" \
             --apksim "docker run --rm -v $PWD:/work apksimx:ci" \
-            -e class dev.apksim.composeapp.ContentProviderStartupTest,dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage,dev.apksim.composeapp.ServiceAnswersTest#appSpecificExternalDirectoriesAreStableAndWritable,dev.apksim.composeapp.ServiceAnswersTest#internalAppDirectoriesAreDistinctAndWritable \
+            -e class dev.apksim.composeapp.ContentProviderStartupTest,dev.apksim.composeapp.ChildJvmLauncherTest,dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage,dev.apksim.composeapp.ServiceAnswersTest#appSpecificExternalDirectoriesAreStableAndWritable,dev.apksim.composeapp.ServiceAnswersTest#internalAppDirectoriesAreDistinctAndWritable \
             --test-timeout 300 -j 1 \
             --xml artifacts/ci/content-provider-startup-amd64.xml
 
-      - name: Run Android ContentProvider startup tests on ARM64 QEMU
+      - name: Run Android ContentProvider and child JVM tests on ARM64 QEMU
         working-directory: vendor/upstream-apksim
         run: |
           set -euo pipefail
