@@ -30,6 +30,19 @@ jobs:
           runtime: 'true'
           test-app: 'true'
 
+      - name: Verify Apache HttpCore in runtime classpath
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          jar="work/runtime/lib/httpcore-4.4.16.jar"
+          test -s "$jar"
+          jar tf "$jar" | grep -Fx "org/apache/http/message/BasicNameValuePair.class"
+
+      - name: Enable ARM64 QEMU
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
         with:
@@ -51,3 +64,39 @@ jobs:
           machine="$(docker run --rm --entrypoint /bin/uname apksimx:ci -m)"
           echo "Built image architecture: $machine"
           test "$machine" = "x86_64"
+          docker run --rm --entrypoint /bin/sh apksimx:ci -c 'test -s /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar && python3 -c "import zipfile; z=zipfile.ZipFile(\"/opt/apksim/work/runtime/lib/httpcore-4.4.16.jar\"); assert \"org/apache/http/message/BasicNameValuePair.class\" in z.namelist()"'
+
+      - name: Run Android ContentProvider startup instrumentation
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          app="testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
+          test_apk="testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          test -s "$app"
+          test -s "$test_apk"
+          mkdir -p artifacts/ci
+          python3 scripts/instrument.py "$app" "$test_apk" \
+            --apksim "docker run --rm -v $PWD:/work apksimx:ci" \
+            -e class dev.apksim.composeapp.ContentProviderStartupTest,dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage \
+            --test-timeout 300 -j 1 \
+            --xml artifacts/ci/content-provider-startup-amd64.xml
+
+      - name: Run Android ContentProvider startup tests on ARM64 QEMU
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          app="testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
+          test_apk="testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          python3 scripts/instrument.py "$app" "$test_apk" \
+            --apksim "docker run --rm --platform linux/arm64 -v $PWD:/work ghcr.io/aglose/apksim:0.102.0-arm64" \
+            -e class dev.apksim.composeapp.ContentProviderStartupTest,dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage \
+            --test-timeout 300 -j 1 \
+            --xml artifacts/ci/content-provider-startup-arm64.xml
+
+      - name: Upload Android compatibility test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apksim-android-compatibility-tests
+          path: vendor/upstream-apksim/artifacts/ci/*.xml
+          if-no-files-found: ignore
