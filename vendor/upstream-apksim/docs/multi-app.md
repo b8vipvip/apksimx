@@ -10,6 +10,13 @@ Why processes and not several apps in one JVM: apksim loads the Android framewor
 the startup cache can hold it, and Robolectric keeps one Application and one main looper per JVM. Separate processes
 also keep a crash to one app and a macOS sandbox per app.
 
+**This is process isolation between different APKs, not yet between process names declared by one APK.** If one APK
+declares components with `android:process=":remote"`, APKSIM currently retains that process name in manifest metadata
+but does not start a second JVM for it. Those components still share the app's main process; a Provider assigned to
+that secondary process is not created. Cross-app Binder proxies described below do not change this limitation.
+See [One process per app](../website/pages/limitations.md#one-process-per-app). Same-APK process isolation remains
+open in [APKSIMX issue #4](https://github.com/b8vipvip/apksimx/issues/4).
+
 ## Using it
 
 ```bash
