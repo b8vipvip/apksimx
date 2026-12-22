@@ -65,7 +65,7 @@ def make_elf64_with_dynamic_symbols():
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 40, 512)
     struct.pack_into("<HH", data, 58, 64, 3)
-    strings = b"\\x00__android_log_print\\x00JNI_OnLoad\\x00"
+    strings = b"\x00__android_log_print\x00JNI_OnLoad\x00"
     data[256:256 + len(strings)] = strings
     # Three entries: null, undefined imported function, defined exported function.
     struct.pack_into("<IBBHQQ", data, 320, 0, 0, 0, 0, 0, 0)
