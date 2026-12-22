@@ -75,8 +75,9 @@ jobs:
           fi
           git commit -m "vendor: import aglose/apksim at ${UPSTREAM_REF}"
           git push origin "$branch"
-          gh pr create \
-            --base "$TARGET_BRANCH" \
-            --head "$branch" \
-            --title "vendor: import upstream APKSIM source" \
-            --body "Automated vendoring of aglose/apksim (${UPSTREAM_REF}). Source snapshot includes upstream LICENSE, NOTICE and THIRD-PARTY-NOTICES. Compiled test APKs and generated binaries are excluded; test-app source, media fixtures, upstream source, build files, scripts, docs and resources are retained."
+          body="Automated vendoring of aglose/apksim (${UPSTREAM_REF}). Source snapshot includes upstream LICENSE, NOTICE and THIRD-PARTY-NOTICES. Compiled test APKs and generated binaries are excluded; test-app source, media fixtures, upstream source, build files, scripts, docs and resources are retained."
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pulls" \
+            -f title="vendor: import upstream APKSIM source" \
+            -f head="$branch" \
+            -f base="$TARGET_BRANCH" \
+            -f body="$body"
