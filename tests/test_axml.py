@@ -365,3 +365,74 @@ def test_application_process_counts_toward_multiple_process_requirement():
     assert result["processes"] == ["com.example.app:main", "com.example.app:sync"]
     assert result["has_multiple_processes"] is True
     assert result["runtime_compatibility"]["requires_multiple_processes"] is True
+
+
+def test_process_execution_plan_distinguishes_primary_and_secondary_processes():
+    strings = [
+        "manifest", "package", "com.example.app",
+        "application", "process", ":main",
+        "activity", "name", "com.example.MainActivity",
+        "service", "com.example.SyncService", ":sync",
+        "provider", "com.example.RemoteProvider", "authorities", "com.example.remote",
+    ]
+    manifest = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("application", [("process", ":main")]),
+        ("activity", [("name", "com.example.MainActivity")]),
+        ("service", [("name", "com.example.SyncService"), ("process", ":sync")]),
+        ("provider", [
+            ("name", "com.example.RemoteProvider"),
+            ("authorities", "com.example.remote"),
+            ("process", ":sync"),
+        ]),
+    ])
+    result = parse_binary_manifest(manifest)
+    plan = result["process_execution_plan"]
+    assert plan["primary_process"] == "com.example.app:main"
+    assert plan["status"] == "unsupported"
+    assert plan["required_capabilities"] == ["secondary_process"]
+    assert plan["processes"] == [
+        {
+            "name": "com.example.app:main",
+            "role": "primary",
+            "launch_status": "primary_process",
+            "components": [{"type": "activity", "name": "com.example.MainActivity", "isolated_process": False}],
+        },
+        {
+            "name": "com.example.app:sync",
+            "role": "secondary",
+            "launch_status": "unsupported_secondary_process",
+            "components": [
+                {"type": "service", "name": "com.example.SyncService", "isolated_process": False},
+                {"type": "provider", "name": "com.example.RemoteProvider", "isolated_process": False},
+            ],
+        },
+    ]
+
+
+def test_isolated_process_requires_isolation_even_without_a_second_declared_process():
+    strings = [
+        "manifest", "package", "com.example.app",
+        "service", "name", "com.example.IsolatedService", "isolatedProcess",
+    ]
+    manifest = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("service", [
+            ("name", "com.example.IsolatedService"),
+            ("isolatedProcess", True, "boolean"),
+        ]),
+    ])
+    result = parse_binary_manifest(manifest)
+    compatibility = result["runtime_compatibility"]
+    plan = result["process_execution_plan"]
+    assert result["has_multiple_processes"] is False
+    assert compatibility["requires_multiple_processes"] is False
+    assert compatibility["requires_process_isolation"] is True
+    assert compatibility["multi_process_status"] == "unsupported"
+    assert plan["required_capabilities"] == ["isolated_process"]
+    assert plan["status"] == "unsupported"
+    assert plan["isolated_components"] == [{
+        "type": "service",
+        "name": "com.example.IsolatedService",
+        "process": "com.example.app",
+    }]
