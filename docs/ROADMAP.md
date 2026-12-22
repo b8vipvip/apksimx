@@ -9,7 +9,8 @@
 ### M0 — 基线与上游审查（当前）
 
 - [x] 记录酷狗 APK SHA-256、ABI、DEX、Native 库和 APKSIM 0.102.0 检测结果。
-- [ ] 固定 APKSIM 上游 commit/tag、容器 digest、启动参数和宿主环境（已增加运行基线采集脚本；仍待在目标主机采集并固化实际 digest）。
+- [x] 固定 APKSIM 上游源码快照 commit：`d628b11dd0fa3110629b6c25c3abf79fdf2ea90d`，并核对 `v0.102.0` tag 指向的 commit。
+- [ ] 固化目标运行镜像 RepoDigest、启动参数和宿主环境（PR #35 已提供采集脚本，仍待目标 Linux 主机执行）。
 - [ ] 获取完整启动日志、崩溃栈、缺失类/方法、native linker 错误。
 - [ ] 对上游代码结构、扩展点、许可证、依赖和构建流程做审查。
 - [ ] 建立不含 APK 二进制的可公开回归测试夹具；私有 APK 仅在授权环境保存。
