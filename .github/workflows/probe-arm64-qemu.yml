@@ -1,0 +1,45 @@
+name: Probe ARM64 APKSIM on x86_64 with QEMU
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/probe-arm64-qemu.yml']
+  workflow_dispatch:
+    inputs:
+      image_version:
+        description: Pinned upstream APKSIM image version
+        required: true
+        default: "0.102.0"
+
+permissions:
+  contents: read
+
+jobs:
+  arm64-userland:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Enable ARM64 emulation
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Pull pinned ARM64 image
+        env:
+          IMAGE_VERSION: ${{ inputs.image_version || '0.102.0' }}
+        run: |
+          set -euo pipefail
+          docker pull --platform linux/arm64 "ghcr.io/aglose/apksim:${IMAGE_VERSION}-arm64"
+
+      - name: Verify ARM64 userspace and Java runtime under QEMU
+        env:
+          IMAGE_VERSION: ${{ inputs.image_version }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/aglose/apksim:${IMAGE_VERSION}-arm64"
+          machine="$(docker run --rm --platform linux/arm64 --entrypoint /bin/uname "$image" -m)"
+          echo "Container machine: $machine"
+          test "$machine" = "aarch64"
+          docker run --rm --platform linux/arm64 "$image" --version
+          docker run --rm --platform linux/arm64 "$image" --help >/tmp/apksim-arm64-help.txt
+          grep -qi "usage\|apksim" /tmp/apksim-arm64-help.txt
