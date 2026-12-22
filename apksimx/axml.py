@@ -294,7 +294,8 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
     component_fields = (
         "name", "process", "exported", "permission", "authorities", "enabled",
         "directBootAware", "isolatedProcess", "targetActivity", "launchMode", "initOrder",
-        "grantUriPermissions", "multiprocess",
+        "grantUriPermissions", "multiprocess", "readPermission", "writePermission",
+        "foregroundServiceType", "stopWithTask", "taskAffinity", "configChanges",
     )
     for element_name, attrs in elements:
         if element_name not in component_tags:
@@ -339,6 +340,8 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         for item in components if item.get("isolatedProcess") is True
     ]
     process_groups: dict[str, list[dict[str, Any]]] = {}
+    if main_process:
+        process_groups.setdefault(str(main_process), [])
     for item in components:
         process = item.get("resolved_process")
         if process:
@@ -367,7 +370,7 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         "component_count": len(components),
         "providers": providers,
         "provider_count": len(providers),
-        "processes": sorted(process_names),
+        "processes": sorted(runtime_processes),
         "process_groups": process_groups,
         "isolated_process_components": isolated_components,
         "runtime_compatibility": {
@@ -379,7 +382,7 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
             "isolated_process_components": isolated_components,
             "isolated_process_status": "unsupported" if isolated_components else "not_declared",
         },
-        "has_multiple_processes": len(process_names) > 1,
+        "has_multiple_processes": requires_multiple_processes,
         "unresolved_process_references": sorted(unresolved_process_refs),
         "process_resolution_complete": not unresolved_process_refs,
         "element_count": len(elements),
