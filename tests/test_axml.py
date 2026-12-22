@@ -238,3 +238,46 @@ def test_default_resource_configuration_wins_over_variant():
     assert parse_resource_table_string_values(table) == {
         resource_id: "com.example.app:remote",
     }
+
+
+def test_manifest_reports_provider_authorities_and_process_groups():
+    strings = [
+        "manifest", "package", "com.example.app",
+        "application", "provider", "name", "com.example.InitProvider",
+        "authorities", "com.example.app.init", "process", ":remote",
+        "exported", "permission", "com.example.READ",
+        "isolatedProcess",
+    ]
+    manifest = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("application", []),
+        ("provider", [
+            ("name", "com.example.InitProvider"),
+            ("authorities", "com.example.app.init"),
+            ("process", ":remote"),
+            ("exported", True, "boolean"),
+            ("permission", "com.example.READ"),
+            ("isolatedProcess", False, "boolean"),
+        ]),
+    ])
+    result = parse_binary_manifest(manifest)
+    assert result["provider_count"] == 1
+    assert result["providers"] == [{
+        "name": "com.example.InitProvider",
+        "authorities": "com.example.app.init",
+        "process": "com.example.app:remote",
+        "declared_process": ":remote",
+        "exported": True,
+        "permission": "com.example.READ",
+        "readPermission": None,
+        "writePermission": None,
+        "grantUriPermissions": None,
+        "multiprocess": None,
+        "initOrder": None,
+        "isolatedProcess": False,
+    }]
+    assert result["process_groups"]["com.example.app:remote"] == [{
+        "type": "provider", "name": "com.example.InitProvider",
+    }]
+    assert result["has_multiple_processes"] is True
+    assert result["isolated_process_components"] == []
