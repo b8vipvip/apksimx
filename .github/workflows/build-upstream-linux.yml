@@ -60,3 +60,16 @@ jobs:
           echo "Built image architecture: $machine"
           test "$machine" = "x86_64"
           docker run --rm --entrypoint /bin/sh apksimx:ci -c 'test -s /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar && jar tf /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar | grep -Fx org/apache/http/message/BasicNameValuePair.class'
+
+      - name: Run Android ContentProvider startup instrumentation
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          app="testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk"
+          test_apk="testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          test -s "$app"
+          test -s "$test_apk"
+          python3 scripts/instrument.py "$app" "$test_apk" \
+            --apksim "docker run --rm -v $PWD:/work apksimx:ci" \
+            -e class dev.apksim.composeapp.ContentProviderStartupTest \
+            --xml /tmp/apksim-content-provider-startup.xml
