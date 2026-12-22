@@ -146,17 +146,60 @@ def parse_binary_manifest(data: bytes) -> dict[str, Any]:
         if name in ("uses-permission", "uses-permission-sdk-23", "uses-permission-sdk-m")
         and attrs.get("name") is not None
     })
+    package_name = manifest_attrs.get("package")
+    application_process = app_attrs.get("process")
+
+    def resolve_process(value: Any) -> str | None:
+        if value is None or value == "":
+            value = application_process
+        if value is None or value == "":
+            return package_name
+        value = str(value)
+        if value.startswith(":") and package_name:
+            return package_name + value
+        return value
+
+    component_tags = {"activity", "activity-alias", "service", "receiver", "provider"}
+    components = []
+    process_names = set()
+    resolved_app_process = resolve_process(application_process)
+    if resolved_app_process:
+        process_names.add(resolved_app_process)
+    component_fields = (
+        "name", "process", "exported", "permission", "authorities", "enabled",
+        "directBootAware", "isolatedProcess", "targetActivity", "launchMode", "initOrder",
+        "grantUriPermissions", "multiprocess",
+    )
+    for element_name, attrs in elements:
+        if element_name not in component_tags:
+            continue
+        resolved = resolve_process(attrs.get("process"))
+        if resolved:
+            process_names.add(resolved)
+        component = {"type": element_name}
+        component.update({key: attrs[key] for key in component_fields if key in attrs})
+        component["resolved_process"] = resolved
+        components.append(component)
+
     return {
-        "package": manifest_attrs.get("package"),
+        "package": package_name,
         "version_code": manifest_attrs.get("versionCode"),
         "version_name": manifest_attrs.get("versionName"),
         "min_sdk": sdk_attrs.get("minSdkVersion"),
         "target_sdk": sdk_attrs.get("targetSdkVersion"),
         "permissions": permissions,
         "application": {
-            key: app_attrs[key]
-            for key in ("label", "debuggable", "allowBackup", "usesCleartextTraffic", "extractNativeLibs")
-            if key in app_attrs
+            **{
+                key: app_attrs[key]
+                for key in ("label", "debuggable", "allowBackup", "usesCleartextTraffic", "extractNativeLibs")
+                if key in app_attrs
+            },
+            "process": application_process,
+            "resolved_process": resolved_app_process,
         },
+        "components": components,
+        "component_count": len(components),
+        "processes": sorted(process_names),
+        "has_multiple_processes": len(process_names) > 1,
         "element_count": len(elements),
     }
