@@ -40,6 +40,10 @@ class ContentProviderStartupTest {
     assertEquals(authority, LifecycleContractProvider.attachedAuthority)
     assertEquals(false, LifecycleContractProvider.attachedExported)
     assertEquals(ctx.packageName, LifecycleContractProvider.initializedPackage)
+    assertTrue("filesDir must be initialized during provider onCreate", LifecycleContractProvider.filesDirAtCreate?.isNotBlank() == true)
+    assertTrue("cacheDir must be initialized during provider onCreate", LifecycleContractProvider.cacheDirAtCreate?.isNotBlank() == true)
+    assertTrue("externalFilesDir must be initialized during provider onCreate", LifecycleContractProvider.externalFilesDirAtCreate?.isNotBlank() == true)
+    assertTrue("app-specific storage directories must exist during provider onCreate", LifecycleContractProvider.storageDirsReadyAtCreate)
 
     val values = ContentValues().apply { put("value", "first") }
     assertEquals(uri.buildUpon().appendPath("1").build(), ctx.contentResolver.insert(uri, values))
