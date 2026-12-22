@@ -25,9 +25,9 @@ public class ShadowSimProcess extends ShadowProcess {
     Process.setStartTimes(elapsed, uptime, elapsed, uptime);
     String pkg = manifest == null ? null : manifest.getPackageName();
     if (pkg == null || pkg.isEmpty()) return;
-    String name = manifest.getProcessName();
-    if (name == null || name.isEmpty()) name = pkg;
-    if (name.startsWith(":")) name = pkg + name;
+    // A future same-APK process launcher starts another APKSIM JVM with this explicit identity.
+    // Until then, ordinary launches keep the Manifest's application process unchanged.
+    String name = ProcessIdentity.resolve(pkg, manifest.getProcessName(), System.getProperty("apksim.processName"));
     ShadowProcess.setProcessName(name);
     DevicePaths.processStarts(name);
   }
