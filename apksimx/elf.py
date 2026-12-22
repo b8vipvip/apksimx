@@ -81,7 +81,7 @@ def _inspect_dynamic_symbols(data: bytes, endian: str, is64: bool) -> dict[str, 
         symbol_type = info & 0x0F
         if name_offset == 0 or binding not in (1, 2) or name_offset >= len(strings):
             continue
-        end = strings.find(b"\\x00", name_offset)
+        end = strings.find(b"\x00", name_offset)
         if end < 0:
             continue
         name = strings[name_offset:end].decode("utf-8", errors="replace")
