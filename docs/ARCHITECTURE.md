@@ -71,6 +71,14 @@ Manifest 中声明的进程是运行语义的一部分。不同进程可能具�
 
 不可把 B/C 描述成完整 Android 多进程。Provider 需要 authority 注册、创建顺序、onCreate、CRUD、权限和跨进程行为测试。
 
+### 5.1 Manifest 进程执行计划
+
+静态检查输出 `process_execution_plan`，将应用主进程、次级进程、组件归属和 isolated-process 要求整理为结构化计划。计划中的 `launch_status` 只表示当前运行时能力边界：主进程可进入现有启动路径，次级进程与 isolated process 在独立执行器实现前均标记为 unsupported。该计划不启动 JVM、不模拟 Binder，也不改变 Android UID/PID。
+
+`android:isolatedProcess="true"` 即使没有显式的第二个 `android:process` 名称，也需要单独的隔离身份与进程环境；因此不能仅通过统计 processName 数量来判断 APK 是否可在单进程运行时完整兼容。
+
+后续进程执行器应消费该计划，而不是再次解析原始 Manifest。只有在真实独立 PID、每进程 Application/Provider 生命周期、UID/权限边界、Binder IPC 和进程死亡恢复均有自动化证据后，才能把相应能力从 unsupported 提升。
+
 ## 6. Native ABI 决策门
 
 酷狗 APK 当前只有 `arm64-v8a` 原生库，而宿主是 `x86_64`。Java 层兼容无法解决 ELF 指令集不匹配。
