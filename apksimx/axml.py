@@ -278,8 +278,6 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
     components = []
     process_names = set()
     resolved_app_process = resolve_process(application_process)
-    if resolved_app_process:
-        process_names.add(resolved_app_process)
     component_fields = (
         "name", "process", "exported", "permission", "authorities", "enabled",
         "directBootAware", "isolatedProcess", "targetActivity", "launchMode", "initOrder",
