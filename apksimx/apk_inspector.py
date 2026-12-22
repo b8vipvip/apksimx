@@ -13,6 +13,8 @@ from collections import Counter
 from pathlib import PurePosixPath
 from typing import Any
 
+from apksimx.elf import inspect_elf
+
 ABI_MACHINES = {
     "armeabi-v7a": (40, "ELF32"),
     "arm64-v8a": (183, "ELF64"),
@@ -80,7 +82,7 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             abi = parts[1] if len(parts) >= 3 else "unknown"
             abi_counts[abi] += 1
             try:
-                header = inspect_elf_header(archive.read(name)[:64])
+                header = inspect_elf(archive.read(name))
                 native_libraries.append({"path": name, **header})
             except (ValueError, OSError):
                 malformed_native.append(name)
