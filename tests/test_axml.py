@@ -40,6 +40,9 @@ def start_element(strings, name, attrs):
             raw_index = strings.index(item[3]) if len(item) >= 4 else 0xFFFFFFFF
             struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), raw_index)
             struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 0x01, value)
+        elif len(item) >= 3 and item[2] == "boolean":
+            struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), 0xFFFFFFFF)
+            struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 0x12, int(bool(value)))
         else:
             struct.pack_into("<III", chunk, pos, 0xFFFFFFFF, strings.index(attr_name), strings.index(value))
             struct.pack_into("<HBBI", chunk, pos + 12, 8, 0, 3, strings.index(value))
@@ -238,3 +241,51 @@ def test_default_resource_configuration_wins_over_variant():
     assert parse_resource_table_string_values(table) == {
         resource_id: "com.example.app:remote",
     }
+
+
+def test_manifest_reports_provider_authorities_and_process_groups():
+    strings = [
+        "manifest", "package", "com.example.app",
+        "application", "activity", "name", "com.example.MainActivity",
+        "provider", "com.example.InitProvider",
+        "authorities", "com.example.app.init", "process", ":remote",
+        "exported", "permission", "com.example.READ",
+        "isolatedProcess",
+    ]
+    manifest = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("application", []),
+        ("activity", [("name", "com.example.MainActivity")]),
+        ("provider", [
+            ("name", "com.example.InitProvider"),
+            ("authorities", "com.example.app.init"),
+            ("process", ":remote"),
+            ("exported", True, "boolean"),
+            ("permission", "com.example.READ"),
+            ("isolatedProcess", False, "boolean"),
+        ]),
+    ])
+    result = parse_binary_manifest(manifest)
+    assert result["provider_count"] == 1
+    assert result["providers"] == [{
+        "name": "com.example.InitProvider",
+        "authorities": "com.example.app.init",
+        "process": "com.example.app:remote",
+        "declared_process": ":remote",
+        "exported": True,
+        "permission": "com.example.READ",
+        "readPermission": None,
+        "writePermission": None,
+        "grantUriPermissions": None,
+        "multiprocess": None,
+        "initOrder": None,
+        "isolatedProcess": False,
+    }]
+    assert result["process_groups"]["com.example.app:remote"] == [{
+        "type": "provider", "name": "com.example.InitProvider",
+    }]
+    assert result["process_groups"]["com.example.app"] == [{
+        "type": "activity", "name": "com.example.MainActivity",
+    }]
+    assert result["has_multiple_processes"] is True
+    assert result["isolated_process_components"] == []
