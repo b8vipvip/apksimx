@@ -76,6 +76,8 @@ def resource_table_string(resource_id, value):
     struct.pack_into("<I", package, 268, type_offset)
     struct.pack_into("<I", package, 276, key_offset)
     struct.pack_into("<I", package, 284, 0)
+    package[type_offset:type_offset + len(type_pool)] = type_pool
+    package[key_offset:key_offset + len(key_pool)] = key_pool
     cursor = key_offset + len(key_pool)
     package[cursor:cursor + len(type_chunk)] = type_chunk
 
