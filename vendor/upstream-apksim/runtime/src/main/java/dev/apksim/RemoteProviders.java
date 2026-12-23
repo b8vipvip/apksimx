@@ -207,7 +207,8 @@ final class RemoteProviders {
     private IBinder binder(Uri uri) {
       if (localRoute != null) {
         synchronized (this) {
-          if (binder != null && binder.isBinderAlive()) return binder;
+          // Revalidate the child process on every resolver acquisition. BinderProxy.isBinderAlive()
+          // alone cannot detect an endpoint that died before its first post-crash transaction.
           return binder = LocalProviderProcesses.acquire(localRoute);
         }
       }
