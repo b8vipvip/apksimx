@@ -140,7 +140,7 @@ class ContentProviderStartupTest {
     ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
       assertFalse(cursor!!.moveToFirst())
     }
-    assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid())
+    assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid().toLong())
     assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
 
     // A second call reuses the ready child process rather than launching another generation.
