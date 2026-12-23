@@ -30,7 +30,7 @@ public class ShadowSimPackageParser {
   @Implementation
   protected PackageParser.Package parsePackage(File packageFile, int flags) throws PackageParser.PackageParserException {
     PackageParser.Package pkg = reflector(Parser.class, real).parsePackage(packageFile, flags);
-    if (pkg != null) addInstalled(pkg);
+    if (pkg != null) addInstalled(pkg, isLaunchApk(packageFile) ? System.getProperty("apksim.processName") : null);
     if (pkg != null) addSplits(pkg, packageFile);
     if (pkg != null) addNativeLibraryDir(pkg, packageFile);
     return pkg;
@@ -43,7 +43,7 @@ public class ShadowSimPackageParser {
    * the package manager, which is the app's own object unless the framework had a reason to copy it: with
    * {@code <meta-data>} on the application, the app's getApplicationInfo() had neither (issue 896).
    */
-  private static void addInstalled(PackageParser.Package pkg) {
+  private static void addInstalled(PackageParser.Package pkg, String runtimeProcessName) {
     ApplicationInfo app = pkg.applicationInfo;
     if (app == null) return;
     app.flags |= ApplicationInfo.FLAG_INSTALLED;
@@ -54,7 +54,7 @@ public class ShadowSimPackageParser {
     for (PackageParser.Activity r : pkg.receivers) components.add(r.info);
     for (PackageParser.Service s : pkg.services) components.add(s.info);
     for (PackageParser.Provider p : pkg.providers) components.add(p.info);
-    applyProcessIdentity(app, components, System.getProperty("apksim.processName"));
+    applyProcessIdentity(app, components, runtimeProcessName);
   }
 
   /**
@@ -88,6 +88,12 @@ public class ShadowSimPackageParser {
    * libraries are extracted to. Robolectric leaves it null; SoLoader (React Native) makes a File of it in
    * Application.onCreate and threw a NullPointerException.
    */
+  private static boolean isLaunchApk(File packageFile) {
+    String apk = System.getProperty("apksim.apk");
+    return apk != null && Path.of(packageFile.getPath()).toAbsolutePath().normalize()
+        .equals(Path.of(apk).toAbsolutePath().normalize());
+  }
+
   private static void addNativeLibraryDir(PackageParser.Package pkg, File packageFile) {
     String apk = System.getProperty("apksim.apk");
     if (pkg.applicationInfo == null || apk == null) return;
