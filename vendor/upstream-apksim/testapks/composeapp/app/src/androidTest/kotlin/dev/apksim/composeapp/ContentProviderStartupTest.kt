@@ -110,7 +110,7 @@ class ContentProviderStartupTest {
     localProcesses.getDeclaredMethod("install", Application::class.java).apply { isAccessible = true }.invoke(null, ctx)
     val shadowResolver = Class.forName("org.robolectric.shadows.ShadowContentResolver")
     val resolverProvider = shadowResolver.getMethod("getProvider", Uri::class.java).invoke(null, uri)
-    assertEquals("dev.apksim.RemoteProviders$Remote", resolverProvider.javaClass.name)
+    assertEquals("dev.apksim.RemoteProviders\$Remote", resolverProvider.javaClass.name)
 
     val reply = ctx.contentResolver.call(uri, "ping", null, null)
     val appMarker = ctx.filesDir.resolve("other-process-application-started")
