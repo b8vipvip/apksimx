@@ -149,4 +149,31 @@ class ChildJvmLauncherTest {
       }
     }
   }
+  @Test
+  fun childApkBootstrapWaitsForApplicationReadinessMarker() {
+    val launcherType = Class.forName("dev.apksim.ChildJvmLauncher")
+    val launcher = launcherType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val bootstrapType = Class.forName("dev.apksim.ChildApkProcessLauncher")
+    val bootstrap = bootstrapType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val log = Files.createTempFile("apksim-child-ready-", ".log")
+    try {
+      val start = launcherType.getMethod("start", String::class.java, String::class.java,
+        java.util.List::class.java, java.nio.file.Path::class.java)
+      val child = start.invoke(launcher, "dev.example.app:remote",
+        "dev.apksim.ChildProcessReadyProbe", listOf("dev.example.app"), log)
+      bootstrapType.getMethod("awaitReady", Class.forName("dev.apksim.ChildJvmLauncher\$ManagedProcess"),
+        java.nio.file.Path::class.java, java.time.Duration::class.java)
+        .invoke(bootstrap, child, log, java.time.Duration.ofSeconds(5))
+      val output = Files.readString(log)
+      assertTrue(output, output.contains("APKSIM_CHILD_PROCESS_READY"))
+      assertTrue(output, output.contains("process=dev.example.app:remote"))
+      child.javaClass.getMethod("waitFor", Long::class.javaPrimitiveType, TimeUnit::class.java)
+        .invoke(child, 5L, TimeUnit.SECONDS)
+    } finally {
+      bootstrap.close()
+      launcher.close()
+      Files.deleteIfExists(log)
+    }
+  }
+
 }
