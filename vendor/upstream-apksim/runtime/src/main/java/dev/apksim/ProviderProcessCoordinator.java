@@ -137,7 +137,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       if (child != null && child.isAlive()) child.stop();
       Status failed;
       synchronized (slot) {
-        if (slot.generation == generation) {
+        if (slot.generation == generation && slot.state != State.STOPPED) {
           slot.process = null;
           slot.state = child != null && !child.isAlive() ? State.CRASHED : State.FAILED;
           slot.lastError = message(error);
