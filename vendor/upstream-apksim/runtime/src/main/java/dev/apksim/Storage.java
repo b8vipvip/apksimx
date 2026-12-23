@@ -138,7 +138,20 @@ final class Storage {
     if (!dir.startsWith(root.resolve("data").normalize()) || !Files.isDirectory(dir)) {
       throw new IOException("shared app data slot does not exist: " + slot);
     }
-    if (!Files.isRegularFile(dir.resolve(".lock"))) throw new IOException("shared app data slot has no owner lock: " + slot);
+    Path ownerLock = dir.resolve(".lock");
+    if (!Files.isRegularFile(ownerLock)) throw new IOException("shared app data slot has no owner lock: " + slot);
+    // A child may attach only while the instance owner still holds the exclusive slot lock.
+    try (FileChannel owner = FileChannel.open(ownerLock, StandardOpenOption.WRITE)) {
+      try {
+        FileLock probe = owner.tryLock();
+        if (probe != null) {
+          probe.release();
+          throw new IOException("shared app data slot has no active owner: " + slot);
+        }
+      } catch (java.nio.channels.OverlappingFileLockException e) {
+        throw new IOException("shared data attachment must run in a separate JVM", e);
+      }
+    }
     Path leases = dir.resolve(".process-locks");
     Files.createDirectories(leases);
     Path leasePath = leases.resolve(ProcessHandle.current().pid() + ".lock");
