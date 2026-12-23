@@ -3,6 +3,7 @@ package dev.apksim.composeapp
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
 
@@ -21,11 +22,33 @@ class OtherProcessProvider : ContentProvider() {
     return true
   }
 
-  override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor? = null
-  override fun getType(uri: Uri): String? = null
-  override fun insert(uri: Uri, values: ContentValues?): Uri? = null
-  override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
-  override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?): Int = 0
+  private var value: String? = "ready"
+
+  override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor {
+    return MatrixCursor(arrayOf("value", "pid", "process")).apply {
+      val current = value
+      if (current != null) addRow(arrayOf(current, android.os.Process.myPid(), android.os.Process.myProcessName()))
+    }
+  }
+
+  override fun getType(uri: Uri): String = "vnd.android.cursor.item/vnd.apksim.process"
+
+  override fun insert(uri: Uri, values: ContentValues?): Uri {
+    value = values?.getAsString("value") ?: ""
+    return uri.buildUpon().appendPath("1").build()
+  }
+
+  override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int {
+    if (value == null) return 0
+    value = null
+    return 1
+  }
+
+  override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?): Int {
+    if (value == null) return 0
+    value = values?.getAsString("value") ?: ""
+    return 1
+  }
   override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = Bundle().apply {
     putInt("pid", android.os.Process.myPid())
     putString("process", android.os.Process.myProcessName())
