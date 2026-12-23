@@ -13,6 +13,17 @@ import java.nio.file.Path;
 public final class ChildApkProcessMain {
   private ChildApkProcessMain() {}
 
+  static void validateDeclaredProcess(ProcessExecutionPlan plan, String processName) {
+    if (plan == null) throw new IllegalArgumentException("APK process plan is unavailable");
+    if (processName == null || processName.isBlank()) throw new IllegalArgumentException("child process name is missing");
+    if (processName.equals(plan.mainProcess())) {
+      throw new IllegalArgumentException("the APK main process cannot be launched as a secondary process");
+    }
+    if (!plan.processNames().contains(processName)) {
+      throw new IllegalArgumentException("process is not declared by the APK manifest: " + processName);
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     if (args == null || args.length != 5) {
       throw new IllegalArgumentException("expected cache root, APK path, package name, process name and data slot");
