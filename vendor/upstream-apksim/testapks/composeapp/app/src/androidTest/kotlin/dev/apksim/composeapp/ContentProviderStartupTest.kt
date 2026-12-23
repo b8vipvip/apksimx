@@ -171,6 +171,19 @@ class ContentProviderStartupTest {
     ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
       assertFalse(cursor!!.moveToFirst())
     }
+
+    // bulkInsert is part of the public ContentResolver contract and must cross the same-APK
+    // Binder bridge without silently falling back to a zero-row result.
+    val bulk = arrayOf(
+      ContentValues().apply { put("value", "bulk-first") },
+      ContentValues().apply { put("value", "bulk-second") },
+    )
+    assertEquals(2, ctx.contentResolver.bulkInsert(uri, bulk))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertNotNull(cursor)
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("bulk-second", cursor.getString(0))
+    }
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid().toLong())
     assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
 
