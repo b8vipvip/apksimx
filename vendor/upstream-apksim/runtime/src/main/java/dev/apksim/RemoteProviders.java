@@ -524,7 +524,7 @@ final class RemoteProviders {
             reachable(caller, uri);
             String method = data.readString(), arg = data.readString();
             Bundle extras = data.readBundle(provider.getContext().getClassLoader());
-            Bundle r = provider.call(uri.getAuthority(), method, arg, extras);
+            Bundle r = provider.call(method, arg, extras);
             reply.writeNoException();
             reply.writeBundle(r);
           }
