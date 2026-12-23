@@ -23,6 +23,19 @@ requested process name, and process exit/duplicate protection. This proves proce
 supervision only. It does not yet boot the Android app in the child, register components with the
 system broker, route Binder/ContentResolver calls, or reproduce Android UID/storage semantics.
 
+### Manifest process execution plan (metadata)
+
+The APK manifest reader now exposes an immutable `ProcessExecutionPlan`: it inventories
+the application process and the process assignments of enabled activities, activity aliases,
+services, receivers and providers. Relative process names such as `:remote` are expanded
+against the package name; components without an override inherit the application's process.
+Callers can query the process-name set and the components assigned to each process.
+
+This is intentionally a metadata-only stage. It does not yet launch the APK's secondary
+process, invoke its Application lifecycle, or dispatch components to it. The runtime must
+consume this plan only after a separate child bootstrap protocol and per-process framework
+initialization are implemented.
+
 **This is process isolation between different APKs, not yet between process names declared by one APK.** If one APK
 declares components with `android:process=":remote"`, APKSIM currently retains that process name in manifest metadata
 but does not start a second JVM for it. Those components still share the app's main process; a Provider assigned to
