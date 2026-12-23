@@ -280,11 +280,12 @@ class ChildJvmLauncherTest {
 
       val start = childLauncherType.getMethod(
         "start", planType, String::class.java, Path::class.java, Path::class.java, String::class.java, Path::class.java)
-      child = start.invoke(childLauncher, plan, processName, apk, cacheRoot, slot, childLog)
+      val childProcess = start.invoke(childLauncher, plan, processName, apk, cacheRoot, slot, childLog)
+      child = childProcess
       val awaitReady = childLauncherType.getMethod(
         "awaitReady", Class.forName("dev.apksim.ChildJvmLauncher\$ManagedProcess"),
         Path::class.java, Duration::class.java)
-      awaitReady.invoke(childLauncher, child, childLog, Duration.ofSeconds(60))
+      awaitReady.invoke(childLauncher, childProcess, childLog, Duration.ofSeconds(60))
 
       val providerMarker = dataDir.resolve("files/other-process-provider-ready")
       val applicationMarker = dataDir.resolve("files/other-process-application-started")
