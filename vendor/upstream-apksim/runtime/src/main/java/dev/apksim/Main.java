@@ -154,6 +154,7 @@ public final class Main {
     else if (adb != null) AdbServer.start(adb.equals("auto") ? 0 : Integer.parseInt(adb));
     String testApk = System.getProperty("apksim.instrument");
     if (testApk != null) EngineHint.silence();  // the other engine runs no tests
+    else System.setProperty("apksim.installContentProviders", "true");
     // A test run is headless (tests run on a simulated clock, see Instrument); `--window` only adds a viewer (below).
     if (testApk != null) System.setProperty("apksim.headless", "true");
     System.setProperty("apksim.qualifiers", device.qualifiers());
