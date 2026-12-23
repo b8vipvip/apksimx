@@ -99,6 +99,9 @@ class ContentProviderStartupTest {
     assertNotNull("the remote provider call must return a Bundle", reply)
     assertTrue("first resolver use must start the secondary process and create its provider", marker.isFile)
     val identity = marker.readText().trim().split("|")
+    assertEquals("Binder reply must come from the child process", identity[1].toInt(), reply!!.getInt("pid"))
+    assertEquals("Binder reply must preserve the manifest process identity",
+      "${ctx.packageName}:other", reply.getString("process"))
     assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
     assertEquals(2, identity.size)
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid())
