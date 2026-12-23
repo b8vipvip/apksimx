@@ -114,6 +114,8 @@ public final class ChildJvmLauncher implements AutoCloseable {
     // MappedClassPath replaces JDK URLClassPath JarLoaders with APKSIM's mapped ZIP readers.
     // Each child is a fresh JVM and must receive the same narrow module opening as the parent.
     command.add("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED");
+    // Robolectric's class-loader shadowing reflects on ClassLoader.findLoadedClass.
+    command.add("--add-opens=java.base/java.lang=ALL-UNNAMED");
     command.add("-Dapksim.processName=" + processName);
     command.add("-Dapksim.childProcess=true");
     command.add("-cp");
