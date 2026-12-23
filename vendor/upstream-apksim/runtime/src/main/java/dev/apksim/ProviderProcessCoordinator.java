@@ -118,6 +118,14 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     try {
       child = starter.start(processName);
       if (child == null) throw new IllegalStateException("starter returned no process for " + processName);
+      synchronized (slot) {
+        if (slot.generation != generation || slot.state != State.STARTING) {
+          child.stop();
+          throw new IllegalStateException("provider process startup was cancelled: " + processName);
+        }
+        // Publish the handle while STARTING so close() can terminate a child that is still bootstrapping.
+        slot.process = child;
+      }
       if (!child.isAlive()) throw new IllegalStateException("child exited immediately after launch: " + processName);
       starter.awaitReady(child, timeout);
       if (!child.isAlive()) throw new IllegalStateException("child exited before READY: " + processName);
@@ -127,7 +135,6 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
           child.stop();
           throw new IllegalStateException("provider process generation was superseded: " + processName);
         }
-        slot.process = child;
         slot.state = State.READY;
         slot.readyAtNanos = System.nanoTime();
         ready = snapshot(slot, processName);
