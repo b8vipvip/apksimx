@@ -34,6 +34,7 @@ class ChildJvmLauncherTest {
       assertTrue("child JVM must open ClassLoader reflection", args.contains("--add-opens=java.base/java.lang=ALL-UNNAMED"))
       assertTrue("child JVM must open Java reflection", args.contains("--add-opens=java.base/java.lang.reflect=ALL-UNNAMED"))
       assertTrue("child JVM must enable native access", args.contains("--enable-native-access=ALL-UNNAMED"))
+      assertTrue("child JVM must match APKSIM remote bytecode verification policy", args.contains("-XX:-BytecodeVerificationRemote"))
       assertTrue("child process identity must be explicit", args.contains("-Dapksim.processName=com.example.app:remote"))
       assertTrue("child JVM must receive its class path", args.contains("-cp"))
       inherited.forEach { (key, value) -> assertTrue("child JVM must inherit $key", args.contains("-D$key=$value")) }
