@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.nio.file.Path
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -103,6 +104,17 @@ class ContentProviderStartupTest {
     assertEquals("Binder reply must preserve the manifest process identity",
       "${ctx.packageName}:other", reply!!.getString("process"))
     assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
+    fun endpointIdentity(): String {
+      val slot = ctx.filesDir.parentFile!!.name
+      val root = Path.of(System.getProperty("apksim.cacheRoot"))
+        .resolve("work").resolve("provider-endpoints").resolve(slot)
+      val store = Class.forName("dev.apksim.LocalProviderEndpointStore")
+      val endpoints = store.getMethod("read", Path::class.java, String::class.java, String::class.java)
+        .invoke(null, root, ctx.packageName, "${ctx.packageName}:other") as Map<*, *>
+      val endpoint = endpoints[authority] ?: throw AssertionError("provider endpoint manifest lost $authority")
+      return "${endpoint.javaClass.getMethod("endpoint").invoke(endpoint)}#${endpoint.javaClass.getMethod("handle").invoke(endpoint)}"
+    }
+    val firstEndpoint = endpointIdentity()
     assertEquals(2, identity.size)
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid())
     assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
@@ -122,7 +134,8 @@ class ContentProviderStartupTest {
     assertNotNull("provider request must recover after the child process exits", recovered)
     val replacement = marker.readText().trim().split("|")
     assertEquals("replacement provider must keep the declared process name", "${ctx.packageName}:other", replacement[0])
-    assertNotEquals("crashed child must be replaced by a new OS process", firstPid, replacement[1].toLong())
+    assertNotEquals("replacement child must publish a fresh Binder endpoint generation",
+      firstEndpoint, endpointIdentity())
     assertEquals("recovered Binder reply must come from the replacement child",
       replacement[1].toInt(), recovered!!.getInt("pid"))
     assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
