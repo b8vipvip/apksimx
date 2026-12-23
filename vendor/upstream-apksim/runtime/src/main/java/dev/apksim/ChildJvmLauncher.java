@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>This is the low-level process primitive only. It does not yet bootstrap Android components,
  * register the child with the system broker, assign Android UID semantics, or route Binder calls.
  */
-public final class ChildJvmLauncher {
+public final class ChildJvmLauncher implements AutoCloseable {
+  private boolean closed;
   private final Map<String, ManagedProcess> children = new ConcurrentHashMap<>();
 
   public ManagedProcess start(String processName, String mainClass, List<String> arguments, Path outputLog)
@@ -25,6 +26,7 @@ public final class ChildJvmLauncher {
     }
     List<String> command = command(processName, mainClass, arguments);
     synchronized (children) {
+      if (closed) throw new IllegalStateException("launcher is closed");
       ManagedProcess current = children.get(processName);
       if (current != null && current.isAlive()) {
         throw new IllegalStateException("process is already running: " + processName);
@@ -43,6 +45,15 @@ public final class ChildJvmLauncher {
       children.put(processName, managed);
       process.onExit().thenRun(() -> children.remove(processName, managed));
       return managed;
+    }
+  }
+
+  /** Stop all children owned by this launcher and reject subsequent launches. */
+  @Override
+  public void close() {
+    synchronized (children) {
+      closed = true;
+      for (ManagedProcess child : children.values()) child.destroyForcibly();
     }
   }
 
