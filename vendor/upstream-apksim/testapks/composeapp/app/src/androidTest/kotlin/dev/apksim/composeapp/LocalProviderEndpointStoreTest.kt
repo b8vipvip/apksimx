@@ -1,10 +1,8 @@
 package dev.apksim.composeapp
 
 import java.nio.file.Files
-import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -82,6 +80,6 @@ class LocalProviderEndpointStoreTest {
     val type = Class.forName("dev.apksim.RemoteBinders")
     val method = type.getDeclaredMethod("packageOf", Int::class.javaPrimitiveType).apply { isAccessible = true }
     val actual = method.invoke(null, android.os.Process.myUid()) as String
-    assertEquals(android.app.ApplicationProvider.getApplicationContext<android.content.Context>().packageName, actual)
+    assertEquals(org.robolectric.RuntimeEnvironment.getApplication().packageName, actual)
   }
 }
