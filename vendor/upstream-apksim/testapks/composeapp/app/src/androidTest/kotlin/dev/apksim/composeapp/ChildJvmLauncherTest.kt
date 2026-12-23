@@ -335,7 +335,7 @@ class ChildJvmLauncherTest {
       assertTrue("child must publish the manifest-declared provider authority", published.containsKey(authority))
       val endpoint = published[authority] ?: throw AssertionError("provider Binder endpoint is missing")
       assertTrue("provider Binder handle must be positive",
-        endpoint.javaClass.getMethod("handle").invoke(endpoint) as Int > 0)
+        (endpoint.javaClass.getMethod("handle").invoke(endpoint) as Int) > 0)
       assertTrue("provider must report the child OS PID: $provider", provider.endsWith("|" +
         childProcess.javaClass.getMethod("pid").invoke(childProcess).toString()))
       assertTrue("Application.onCreate must observe the provider already initialized",
