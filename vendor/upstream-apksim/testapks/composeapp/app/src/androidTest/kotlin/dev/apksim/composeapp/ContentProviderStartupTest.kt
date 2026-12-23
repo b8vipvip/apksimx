@@ -79,28 +79,32 @@ class ContentProviderStartupTest {
     assertEquals(1, ctx.contentResolver.delete(uri, null, null))
   }
 
-  // A provider declared with android:process=":other" must never run its onCreate in the app's main process,
-  // neither at startup nor when the main process calls its authority (issue 799).
+  // A provider declared with android:process=":other" must start lazily in a distinct child JVM and answer
+  // ContentResolver calls through the same-APK Binder endpoint, never in the main process (issue 799).
   @Test
-  fun otherProcessProviderIsNotCreatedInMainProcessOnFirstUse() {
+  fun otherProcessProviderStartsOnFirstUseAndAnswersThroughBinder() {
     val ctx = ApplicationProvider.getApplicationContext<Context>()
     val authority = "${ctx.packageName}.otherprocess"
     val uri = Uri.parse("content://$authority")
+    val marker = ctx.filesDir.resolve("other-process-provider-ready")
+    marker.delete()
     val info = ctx.packageManager.resolveContentProvider(authority, 0)
     assertNotNull("the secondary-process provider declaration must remain discoverable", info)
     assertEquals("${ctx.packageName}:other", info!!.processName)
-    assertEquals(
-      "the current runtime must report its actual main process, not pretend the provider has a separate PID",
-      ctx.packageName,
-      android.os.Process.myProcessName(),
-    )
+    assertEquals(ctx.packageName, android.os.Process.myProcessName())
     assertFalse("OtherProcessProvider.onCreate must not run at startup", OtherProcessProvider.created)
-    try {
-      ctx.contentResolver.call(uri, "ping", null, null)
-    } catch (_: IllegalArgumentException) {
-      // Unknown authority is expected when the other process is not running.
-    }
-    ctx.contentResolver.query(uri, null, null, null, null)?.close()
-    assertFalse("OtherProcessProvider.onCreate must not run in the main process on first use", OtherProcessProvider.created)
+
+    val reply = ctx.contentResolver.call(uri, "ping", null, null)
+    assertNotNull("the remote provider call must return a Bundle", reply)
+    assertTrue("first resolver use must start the secondary process and create its provider", marker.isFile)
+    val identity = marker.readText().trim().split("|")
+    assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
+    assertEquals(2, identity.size)
+    assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid())
+    assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
+
+    // A second call reuses the ready child process rather than launching another generation.
+    assertNotNull(ctx.contentResolver.call(uri, "ping", null, null))
+    assertFalse("second call must still leave provider out of the main JVM", OtherProcessProvider.created)
   }
 }
