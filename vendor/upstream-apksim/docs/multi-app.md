@@ -10,6 +10,19 @@ Why processes and not several apps in one JVM: apksim loads the Android framewor
 the startup cache can hold it, and Robolectric keeps one Application and one main looper per JVM. Separate processes
 also keep a crash to one app and a macOS sandbox per app.
 
+### Same-APK child JVM launcher (host primitive)
+
+The runtime now has a supervised child-JVM primitive. It starts the current Java runtime as a
+separate OS process, passes an explicit `-Dapksim.processName=PACKAGE:remote` identity and
+`-Dapksim.childProcess=true`, records the PID, prevents duplicate live children with the same
+process name, and removes the registration when the child exits. The current implementation is
+deliberately generic: callers supply the main class and arguments.
+
+The instrumentation test launches a small host-side probe and verifies a distinct OS PID, the
+requested process name, and process exit/duplicate protection. This proves process creation and
+supervision only. It does not yet boot the Android app in the child, register components with the
+system broker, route Binder/ContentResolver calls, or reproduce Android UID/storage semantics.
+
 **This is process isolation between different APKs, not yet between process names declared by one APK.** If one APK
 declares components with `android:process=":remote"`, APKSIM currently retains that process name in manifest metadata
 but does not start a second JVM for it. Those components still share the app's main process; a Provider assigned to

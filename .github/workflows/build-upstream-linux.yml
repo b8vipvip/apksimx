@@ -66,6 +66,16 @@ jobs:
           test "$machine" = "x86_64"
           docker run --rm --entrypoint /bin/sh apksimx:ci -c 'test -s /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar && python3 -c "import zipfile; z=zipfile.ZipFile(\"/opt/apksim/work/runtime/lib/httpcore-4.4.16.jar\"); assert \"org/apache/http/message/BasicNameValuePair.class\" in z.namelist()"'
 
+      - name: Run child JVM instrumentation on x86_64
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/ci
+          python3 scripts/instrument.py testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+            --apksim "docker run --rm -v $PWD:/work apksimx:ci" \
+            -e class dev.apksim.composeapp.ChildJvmLauncherTest \
+            --test-timeout 300 -j 1 --xml artifacts/ci/child-jvm-amd64.xml
+
       - name: Run Android ContentProvider startup instrumentation
         working-directory: vendor/upstream-apksim
         run: |
@@ -81,7 +91,7 @@ jobs:
             --test-timeout 300 -j 1 \
             --xml artifacts/ci/content-provider-startup-amd64.xml
 
-      - name: Run Android ContentProvider startup tests on ARM64 QEMU
+      - name: Run upstream baseline ContentProvider tests on ARM64 QEMU
         working-directory: vendor/upstream-apksim
         run: |
           set -euo pipefail
@@ -92,6 +102,25 @@ jobs:
             -e class dev.apksim.composeapp.ContentProviderStartupTest,dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage,dev.apksim.composeapp.ServiceAnswersTest#appSpecificExternalDirectoriesAreStableAndWritable,dev.apksim.composeapp.ServiceAnswersTest#internalAppDirectoriesAreDistinctAndWritable \
             --test-timeout 300 -j 1 \
             --xml artifacts/ci/content-provider-startup-arm64.xml
+
+      - name: Build vendored APKSIM ARM64 image
+        working-directory: vendor/upstream-apksim
+        env:
+          CI: 'true'
+        run: |
+          set -euo pipefail
+          scripts/docker-build.sh apksimx:ci-arm64 --platform linux/arm64 --build-arg TRAIN=0
+          test "$(docker run --rm --platform linux/arm64 --entrypoint /bin/uname apksimx:ci-arm64 -m)" = "aarch64"
+
+      - name: Run child JVM instrumentation on vendored ARM64 QEMU
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/ci
+          python3 scripts/instrument.py testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
+            --apksim "docker run --rm --platform linux/arm64 -v $PWD:/work apksimx:ci-arm64" \
+            -e class dev.apksim.composeapp.ChildJvmLauncherTest \
+            --test-timeout 300 -j 1 --xml artifacts/ci/child-jvm-arm64.xml
 
       - name: Upload Android compatibility test reports
         if: always()
