@@ -30,7 +30,6 @@ final class AppInfo {
 
   private AppInfo() {}
 
-  /** Startup entry-point classes (internal names) read from AndroidManifest.xml, for speculative translation. */
   /** The immutable per-component process assignment from the currently loaded APK. */
   static ProcessExecutionPlan processExecutionPlan() {
     ParsedManifest pm = parsed;
@@ -38,6 +37,7 @@ final class AppInfo {
     return new ProcessExecutionPlan(pm.pkg, pm.process, pm.processComponents);
   }
 
+  /** Startup entry-point classes (internal names) read from AndroidManifest.xml, for speculative translation. */
   static List<String> startupClasses() {
     return startup;
   }
