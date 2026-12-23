@@ -259,6 +259,11 @@ final class RemoteProviders {
         synchronized (this) {
           binder = null;
         }
+        if (localRoute != null) {
+          // A local provider write may have reached the child before its reply was lost. Surface
+          // the ambiguous outcome instead of translating it into a false null/zero success.
+          throw new IllegalStateException("same-APK provider process failed during " + uri, e);
+        }
         return null;
       } catch (RuntimeException e) {
         reply.recycle();
