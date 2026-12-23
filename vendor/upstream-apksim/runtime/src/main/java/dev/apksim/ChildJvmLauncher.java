@@ -111,6 +111,9 @@ public final class ChildJvmLauncher implements AutoCloseable {
         System.getProperty("os.name", "").toLowerCase().contains("win") ? "java.exe" : "java");
     List<String> command = new ArrayList<>();
     command.add(java.toString());
+    // MappedClassPath replaces JDK URLClassPath JarLoaders with APKSIM's mapped ZIP readers.
+    // Each child is a fresh JVM and must receive the same narrow module opening as the parent.
+    command.add("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED");
     command.add("-Dapksim.processName=" + processName);
     command.add("-Dapksim.childProcess=true");
     command.add("-cp");
