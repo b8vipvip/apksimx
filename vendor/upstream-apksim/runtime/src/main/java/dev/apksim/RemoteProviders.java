@@ -62,7 +62,7 @@ import org.robolectric.shadows.ShadowContentResolver;
  * ContentObservers across apps (notifyChange reaches only the provider app's own observers).
  */
 final class RemoteProviders {
-  private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8;
+  private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9;
   private static final String DESCRIPTOR = "dev.apksim.IRemoteProvider";
   /** How long a call waits for the provider's app to start and hand its provider over. */
   private static final long ACQUIRE_MS = 20_000;
@@ -353,6 +353,23 @@ final class RemoteProviders {
     }
 
     @Override
+    public ContentProviderResult[] applyBatch(ArrayList<ContentProviderOperation> operations)
+        throws android.content.OperationApplicationException {
+      if (operations == null || operations.isEmpty()) return new ContentProviderResult[0];
+      Uri first = operations.get(0).getUri();
+      if (first == null) throw new IllegalArgumentException("ContentProviderOperation URI is required");
+      Parcel data = request(first);
+      data.writeTypedList(operations);
+      Parcel reply = call(first, APPLY_BATCH, data);
+      if (reply == null) throw new IllegalStateException("provider process did not return an applyBatch result");
+      try {
+        return reply.createTypedArray(ContentProviderResult.CREATOR);
+      } finally {
+        reply.recycle();
+      }
+    }
+
+    @Override
     public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
       Parcel data = request(uri);
       writeValues(data, values);
@@ -508,6 +525,24 @@ final class RemoteProviders {
             int r = provider.bulkInsert(uri, values);
             reply.writeNoException();
             reply.writeInt(r);
+          }
+          case APPLY_BATCH -> {
+            ArrayList<ContentProviderOperation> operations = data.createTypedArrayList(ContentProviderOperation.CREATOR);
+            if (operations == null || operations.isEmpty()) {
+              reply.writeNoException();
+              reply.writeTypedArray(new ContentProviderResult[0], Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+              return true;
+            }
+            for (ContentProviderOperation operation : operations) {
+              Uri operationUri = operation.getUri();
+              if (operationUri == null || !uri.getAuthority().equals(operationUri.getAuthority())) {
+                throw new IllegalArgumentException("applyBatch operations must target the routed provider authority");
+              }
+              check(caller, operationUri, operation.isWriteOperation());
+            }
+            ContentProviderResult[] results = provider.applyBatch(operations);
+            reply.writeNoException();
+            reply.writeTypedArray(results, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
           }
           case UPDATE -> {
             check(caller, uri, true);
