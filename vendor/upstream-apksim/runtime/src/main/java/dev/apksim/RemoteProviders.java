@@ -540,9 +540,13 @@ final class RemoteProviders {
               }
               check(caller, operationUri, operation.isWriteOperation());
             }
-            ContentProviderResult[] results = provider.applyBatch(operations);
-            reply.writeNoException();
-            reply.writeTypedArray(results, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+            try {
+              ContentProviderResult[] results = provider.applyBatch(operations);
+              reply.writeNoException();
+              reply.writeTypedArray(results, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
+            } catch (android.content.OperationApplicationException e) {
+              reply.writeException(e);
+            }
           }
           case UPDATE -> {
             check(caller, uri, true);
