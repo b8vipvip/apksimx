@@ -149,4 +149,87 @@ class ChildJvmLauncherTest {
       }
     }
   }
+  @Test
+  fun childApkBootstrapWaitsForApplicationReadinessMarker() {
+    val launcherType = Class.forName("dev.apksim.ChildJvmLauncher")
+    val launcher = launcherType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val bootstrapType = Class.forName("dev.apksim.ChildApkProcessLauncher")
+    val bootstrap = bootstrapType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val log = Files.createTempFile("apksim-child-ready-", ".log")
+    try {
+      val start = launcherType.getMethod("start", String::class.java, String::class.java,
+        java.util.List::class.java, java.nio.file.Path::class.java)
+      val child = start.invoke(launcher, "dev.example.app:remote",
+        "dev.apksim.ChildProcessReadyProbe", listOf("dev.example.app"), log)
+      bootstrapType.getMethod("awaitReady", Class.forName("dev.apksim.ChildJvmLauncher\$ManagedProcess"),
+        java.nio.file.Path::class.java, java.time.Duration::class.java)
+        .invoke(bootstrap, child, log, java.time.Duration.ofSeconds(5))
+      val output = Files.readString(log)
+      assertTrue(output, output.contains("APKSIM_CHILD_PROCESS_READY"))
+      assertTrue(output, output.contains("process=dev.example.app:remote"))
+      child.javaClass.getMethod("waitFor", Long::class.javaPrimitiveType, TimeUnit::class.java)
+        .invoke(child, 5L, TimeUnit.SECONDS)
+    } finally {
+      bootstrap.close()
+      launcher.close()
+      Files.deleteIfExists(log)
+    }
+  }
+
+  @Test
+  fun apkChildLauncherRejectsMainAndUndeclaredProcesses() {
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
+    val component = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
+      .newInstance("service", "dev.example.app.RemoteService", ":remote")
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("dev.example.app", null, listOf(component))
+    val launcherType = Class.forName("dev.apksim.ChildApkProcessLauncher")
+    val launcher = launcherType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val apk = Files.createTempFile("apksim-child-plan-", ".apk")
+    val cacheRoot = Files.createTempDirectory("apksim-child-cache-")
+    val log = Files.createTempFile("apksim-child-plan-", ".log")
+    try {
+      val start = launcherType.getMethod("start", planType, String::class.java, java.nio.file.Path::class.java,
+        java.nio.file.Path::class.java, String::class.java, java.nio.file.Path::class.java)
+      for (name in listOf("dev.example.app", "dev.example.app:missing")) {
+        try {
+          start.invoke(launcher, plan, name, apk, cacheRoot, "default", log)
+          throw AssertionError("launcher accepted process outside secondary declared component set: $name")
+        } catch (expected: java.lang.reflect.InvocationTargetException) {
+          assertTrue(expected.cause is IllegalArgumentException)
+        }
+      }
+    } finally {
+      launcher.close()
+      Files.deleteIfExists(log)
+      Files.deleteIfExists(apk)
+      Files.walk(cacheRoot).use { paths ->
+        paths.sorted(java.util.Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+      }
+    }
+  }
+
+  @Test
+  fun childBootstrapRevalidatesProcessAgainstLoadedManifestPlan() {
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
+    val component = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
+      .newInstance("service", "dev.example.app.RemoteService", ":remote")
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("dev.example.app", null, listOf(component))
+    val bootstrap = Class.forName("dev.apksim.ChildApkProcessMain")
+    val validate = bootstrap.getDeclaredMethod("validateDeclaredProcess", planType, String::class.java)
+    validate.isAccessible = true
+    validate.invoke(null, plan, "dev.example.app:remote")
+    for (name in listOf("dev.example.app", "dev.example.app:undeclared")) {
+      try {
+        validate.invoke(null, plan, name)
+        throw AssertionError("child bootstrap accepted an invalid process assignment: $name")
+      } catch (expected: java.lang.reflect.InvocationTargetException) {
+        assertTrue(expected.cause is IllegalArgumentException)
+      }
+    }
+  }
+
 }
