@@ -28,12 +28,13 @@ public final class ChildApkProcessMain {
     if (!packageName.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) {
       throw new IllegalArgumentException("invalid package name: " + packageName);
     }
-    if (!(processName.equals(packageName) || processName.startsWith(packageName + ":")
-        || processName.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) {
+    String qualifiedProcess = "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+(:[A-Za-z0-9_.-]+)?";
+    if (!processName.matches(qualifiedProcess)) {
       throw new IllegalArgumentException("invalid process name: " + processName);
     }
-    if (processName.chars().anyMatch(Character::isWhitespace)) {
-      throw new IllegalArgumentException("process name must not contain whitespace");
+    if (!(processName.equals(packageName) || processName.startsWith(packageName + ":")
+        || processName.matches(qualifiedProcess))) {
+      throw new IllegalArgumentException("process name is not a valid Android process identifier: " + processName);
     }
     if (!dataSlot.matches("[a-z][a-z0-9-]{0,63}")) throw new IllegalArgumentException("invalid data slot: " + dataSlot);
 
