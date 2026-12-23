@@ -18,13 +18,30 @@ class ChildJvmLauncherTest {
     val command = type.getDeclaredMethod(
       "command", String::class.java, String::class.java, java.util.List::class.java
     ).apply { isAccessible = true }
-    @Suppress("UNCHECKED_CAST")
-    val args = command.invoke(null, "com.example.app:remote", "dev.apksim.ChildApkProcessMain", emptyList<String>())
-      as List<String>
-    assertTrue("child JVM must open the JDK URLClassPath package", args.contains("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED"))
-    assertTrue("child process identity must be explicit", args.contains("-Dapksim.processName=com.example.app:remote"))
-    assertTrue("child JVM must receive its class path", args.contains("-cp"))
-    assertTrue("Robolectric child bootstrap requires ClassLoader reflection", args.contains("--add-opens=java.base/java.lang=ALL-UNNAMED"))
+    val inherited = mapOf(
+      "apksim.root" to "/opt/apksim",
+      "apksim.cacheRoot" to "/tmp/apksim-cache",
+      "apksim.runtime" to "/opt/apksim/work/runtime",
+      "robolectric.dependency.dir" to "/opt/apksim/work/runtime/lib",
+    )
+    val previous = inherited.mapValues { System.getProperty(it.key) }
+    try {
+      inherited.forEach { (key, value) -> System.setProperty(key, value) }
+      @Suppress("UNCHECKED_CAST")
+      val args = command.invoke(null, "com.example.app:remote", "dev.apksim.ChildApkProcessMain", emptyList<String>())
+        as List<String>
+      assertTrue("child JVM must open JDK URLClassPath", args.contains("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED"))
+      assertTrue("child JVM must open ClassLoader reflection", args.contains("--add-opens=java.base/java.lang=ALL-UNNAMED"))
+      assertTrue("child JVM must open Java reflection", args.contains("--add-opens=java.base/java.lang.reflect=ALL-UNNAMED"))
+      assertTrue("child JVM must enable native access", args.contains("--enable-native-access=ALL-UNNAMED"))
+      assertTrue("child process identity must be explicit", args.contains("-Dapksim.processName=com.example.app:remote"))
+      assertTrue("child JVM must receive its class path", args.contains("-cp"))
+      inherited.forEach { (key, value) -> assertTrue("child JVM must inherit $key", args.contains("-D$key=$value")) }
+    } finally {
+      previous.forEach { (key, value) ->
+        if (value == null) System.clearProperty(key) else System.setProperty(key, value)
+      }
+    }
   }
 
   @Test
