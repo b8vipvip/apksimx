@@ -96,6 +96,15 @@ class ContentProviderStartupTest {
     assertEquals(ctx.packageName, android.os.Process.myProcessName())
     assertFalse("OtherProcessProvider.onCreate must not run at startup", OtherProcessProvider.created)
 
+    val appInfo = Class.forName("dev.apksim.AppInfo")
+    val registry = appInfo.getDeclaredMethod("providerRouteRegistry").apply { isAccessible = true }.invoke(null)
+    val route = registry.javaClass.getMethod("find", String::class.java).invoke(registry, authority)
+    assertNotNull("AppInfo must publish the APK's provider route registry before Host startup", route)
+    assertEquals("${ctx.packageName}:other", route.javaClass.getMethod("processName").invoke(route))
+    val shadowResolver = Class.forName("org.robolectric.shadows.ShadowContentResolver")
+    val resolverProvider = shadowResolver.getMethod("getProvider", Uri::class.java).invoke(null, uri)
+    assertEquals("dev.apksim.RemoteProviders$Remote", resolverProvider.javaClass.name)
+
     val reply = ctx.contentResolver.call(uri, "ping", null, null)
     val appMarker = ctx.filesDir.resolve("other-process-application-started")
     val callMarker = ctx.filesDir.resolve("other-process-provider-call")
