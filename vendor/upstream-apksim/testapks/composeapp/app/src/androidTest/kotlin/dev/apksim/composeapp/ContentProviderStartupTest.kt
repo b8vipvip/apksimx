@@ -101,7 +101,7 @@ class ContentProviderStartupTest {
     val identity = marker.readText().trim().split("|")
     assertEquals("Binder reply must come from the child process", identity[1].toInt(), reply!!.getInt("pid"))
     assertEquals("Binder reply must preserve the manifest process identity",
-      "${ctx.packageName}:other", reply.getString("process"))
+      "${ctx.packageName}:other", reply!!.getString("process"))
     assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
     assertEquals(2, identity.size)
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid())
