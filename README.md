@@ -29,7 +29,7 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 - APKSIM 镜像：`ghcr.io/aglose/apksim:0.102.0`
 - 宿主：Linux x86_64
 
-该样本在现有环境中报告无 x86_64 库（likely blocker），并报告单进程、独立进程 Provider 不创建、WebView 空白、部分 Framework 默认实现等限制。详见 [兼容性基线](docs/compatibility/kugou-baseline.md)。
+该样本在现有环境中报告无 x86_64 库（likely blocker），并报告 WebView 空白、部分 Framework 默认实现等限制。多进程 Provider 的基础执行和路由已有自动化覆盖，但酷狗真实 APK 仍待授权实机验收。详见 [兼容性基线](docs/compatibility/kugou-baseline.md)。
 
 ## 重要技术原则
 
@@ -39,6 +39,20 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 - **不伪造系统能力。** 对无法真实实现的 Camera、WebView、Binder、MediaCodec、Play Services 等能力明确标记 unsupported / partial。
 - **优先增量兼容。** 保留上游 APKSIM 的轻量架构；只有经过原型和基准证明后才引入更重的运行时组件。
 - **合法使用 APK。** 测试样本由使用者合法提供；不绕过账号、付费、DRM 或服务端访问控制。
+
+## 当前多进程能力
+
+| 能力 | 状态 | 证据 / 边界 |
+|---|---|---|
+| Manifest 进程与 Provider authority 解析 | 已实现 | 进程执行计划及唯一 authority 路由 |
+| 同 APK 次级 JVM | 已实现 | 独立 OS PID、共享 app-data slot、READY 握手 |
+| 次级进程 Provider 初始化与 endpoint 发布 | 已实现 | Provider 在声明进程初始化，原子发布 Binder endpoint |
+| ContentResolver 基础路由 | 部分实现 | getType/call/query/insert/update/delete；PR #59 |
+| 子进程 crash/restart | 已实现基础恢复 | 重新启动并获取新 endpoint generation |
+| batch、Cursor window/observer、文件描述符、取消 | 待开发 | 不在当前 Binder bridge 支持范围 |
+| 完整权限 / URI grant / calling identity 一致性 | 待审计 | 不宣称与 Android 完全等价 |
+| Service / Receiver / Activity 次级进程调度 | 待开发 | 不宣称完整组件多进程支持 |
+| isolatedProcess 独立 UID 隔离 | 不支持 | 未实现真实独立 UID 前保持 unsupported |
 
 ## 文档导航
 
@@ -55,7 +69,7 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 |---|---|---|
 | P0 | 仓库基线、上游审查、可复现测试夹具 | 部分完成；目标主机镜像 digest 与运行日志待采集 |
 | P1 | Context / Framework / Java API 兼容 | 部分验证；基础 Context 目录测试通过，酷狗现场 NPE 尚未复现 |
-| P2 | 组件注册、Provider 与多进程能力 | Manifest 静态清单完成；真实多进程仍不支持 |
+| P2 | 组件注册、Provider 与多进程能力 | 次级 JVM、Provider 启动和基础 ContentResolver 路由已通过双架构 CI；完整 IPC / 组件生命周期仍待开发 |
 | P3 | Native ABI 路线验证（ARM64 / x86_64） | ELF 依赖/符号分析完成；ARM64 APK 在 x86_64 上执行尚未验证 |
 | P4 | MMKV / Tinker / WebView / 媒体专项 | 待进行真实 APK 专项验证 |
 | P5 | 酷狗端到端验收与稳定性 | 待进行 |
@@ -66,4 +80,4 @@ APKSIMX 的研发基于对公开 APKSIM 项目的兼容性研究。上游项目�
 
 ## 当前状态
 
-当前仓库已包含 APKSIM 上游源码快照（具体 commit 见 `vendor/upstream-apksim/UPSTREAM_COMMIT`）、运行时构建入口和静态兼容性工具。已通过的 QEMU / CI 测试只证明对应测试用例通过，不代表酷狗 APK 已可运行。当前尚未验证 ARM64 Native 库在 x86_64 宿主上的真实执行，也未实现完整 Android 多进程。
+当前仓库已包含 APKSIM 上游源码快照（具体 commit 见 `vendor/upstream-apksim/UPSTREAM_COMMIT`）、运行时构建入口和静态兼容性工具。已通过的 QEMU / CI 测试只证明对应测试用例通过，不代表酷狗 APK 已可运行。当前尚未验证 ARM64 Native 库在 x86_64 宿主上的真实执行，也未完成 Android 多进程的全部 IPC、安全和组件生命周期语义。
