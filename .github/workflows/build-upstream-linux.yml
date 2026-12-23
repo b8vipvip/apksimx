@@ -73,7 +73,7 @@ jobs:
           mkdir -p artifacts/ci
           python3 scripts/instrument.py testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
             --apksim "docker run --rm -v $PWD:/work apksimx:ci" \
-            -e class dev.apksim.composeapp.ChildJvmLauncherTest,dev.apksim.composeapp.ProviderProcessAssignmentTest,dev.apksim.composeapp.ProviderRouteRegistryTest,dev.apksim.composeapp.ProviderProcessCoordinatorTest \
+            -e class dev.apksim.composeapp.ChildJvmLauncherTest,dev.apksim.composeapp.ProviderProcessAssignmentTest,dev.apksim.composeapp.ProviderRouteRegistryTest,dev.apksim.composeapp.LocalProviderEndpointStoreTest,dev.apksim.composeapp.ProviderProcessCoordinatorTest \
             --test-timeout 300 -j 1 --xml artifacts/ci/child-jvm-amd64.xml
 
       - name: Run Android ContentProvider startup instrumentation
@@ -119,7 +119,7 @@ jobs:
           mkdir -p artifacts/ci
           python3 scripts/instrument.py testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
             --apksim "docker run --rm --platform linux/arm64 -v $PWD:/work apksimx:ci-arm64" \
-            -e class dev.apksim.composeapp.ChildJvmLauncherTest,dev.apksim.composeapp.ProviderProcessAssignmentTest,dev.apksim.composeapp.ProviderRouteRegistryTest,dev.apksim.composeapp.ProviderProcessCoordinatorTest \
+            -e class dev.apksim.composeapp.ChildJvmLauncherTest,dev.apksim.composeapp.ProviderProcessAssignmentTest,dev.apksim.composeapp.ProviderRouteRegistryTest,dev.apksim.composeapp.LocalProviderEndpointStoreTest,dev.apksim.composeapp.ProviderProcessCoordinatorTest \
             --test-timeout 300 -j 1 --xml artifacts/ci/child-jvm-arm64.xml
 
       - name: Upload Android compatibility test reports
