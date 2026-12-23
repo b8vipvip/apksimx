@@ -41,6 +41,12 @@ open class ComposeApp : Application() {
   @SuppressLint("HardwareIds", "MissingPermission")
   override fun onCreate() {
     super.onCreate()
+    if (android.os.Process.myProcessName().endsWith(":other")) {
+      val providerReady = java.io.File(filesDir, "other-process-provider-ready").isFile
+      java.io.File(filesDir, "other-process-application-started").writeText(
+        "process=${android.os.Process.myProcessName()}|pid=${android.os.Process.myPid()}|providerBeforeCreate=$providerReady"
+      )
+    }
     networkAtStart = GreetingClient.connectivity(getSystemService(ConnectivityManager::class.java))
     androidIdAtCreate = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID)
     // Another app of the device is installed before this one's first line, as on a device (apksim's --peer).
