@@ -77,7 +77,7 @@ public final class ChildJvmLauncher implements AutoCloseable {
       timeoutNanos = Long.MAX_VALUE;
     }
     long started = System.nanoTime();
-    long deadline = timeoutNanos >= Long.MAX_VALUE - started ? Long.MAX_VALUE : started + timeoutNanos;
+    long deadline = timeoutNanos > 0 && started > Long.MAX_VALUE - timeoutNanos ? Long.MAX_VALUE : started + timeoutNanos;
     for (ManagedProcess child : owned) child.destroy();
     for (ManagedProcess child : owned) {
       long remaining = Math.max(0L, deadline - System.nanoTime());
