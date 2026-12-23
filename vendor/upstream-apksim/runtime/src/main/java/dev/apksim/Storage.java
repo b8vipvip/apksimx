@@ -20,7 +20,10 @@ import java.util.stream.Stream;
  * else is scratch, removed on exit and swept on the next launch if a process was killed.
  */
 final class Storage {
-  private static FileLock held; // Kept for the life of the process.
+  private static FileLock held; // Exclusive owner lock for an ordinary app instance.
+  private static FileChannel heldChannel;
+  private static FileLock processLease;
+  private static FileChannel processLeaseChannel;
   private static volatile String heldSlot;
 
   /** The name of the data slot this process holds (default, instance-1, serve-0...), or null before one is taken. */
@@ -119,6 +122,68 @@ final class Storage {
     }
   }
 
+
+  /**
+   * Attach this JVM to an existing app data slot without claiming the instance-owner lock.
+   * Each secondary process holds its own PID lease, so the slot cannot be reassigned if the
+   * original process exits unexpectedly while a child is still alive.
+   */
+  static Path attachDataDir(Path root, String pkg, String slot) throws IOException {
+    if (pkg == null || !pkg.matches("[A-Za-z0-9_.]+")) throw new IOException("invalid package name");
+    if (slot == null || !slot.matches("[a-z][a-z0-9-]{0,63}")) throw new IOException("invalid shared data slot");
+    if (processLease != null && processLease.isValid() && slot.equals(heldSlot)) {
+      return root.resolve("data").resolve(pkg).resolve(slot);
+    }
+    Path dir = root.resolve("data").resolve(pkg).resolve(slot).normalize();
+    if (!dir.startsWith(root.resolve("data").normalize()) || !Files.isDirectory(dir)) {
+      throw new IOException("shared app data slot does not exist: " + slot);
+    }
+    if (!Files.isRegularFile(dir.resolve(".lock"))) throw new IOException("shared app data slot has no owner lock: " + slot);
+    Path leases = dir.resolve(".process-locks");
+    Files.createDirectories(leases);
+    Path leasePath = leases.resolve(ProcessHandle.current().pid() + ".lock");
+    FileChannel channel = FileChannel.open(leasePath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+    FileLock lease;
+    try {
+      lease = channel.tryLock();
+    } catch (java.nio.channels.OverlappingFileLockException e) {
+      channel.close();
+      throw new IOException("this JVM already holds a process lease for slot " + slot, e);
+    }
+    if (lease == null) {
+      channel.close();
+      throw new IOException("process lease is already held for PID " + ProcessHandle.current().pid());
+    }
+    processLeaseChannel = channel;
+    processLease = lease;
+    heldSlot = slot;
+    return dir;
+  }
+
+  /** True when any secondary process still holds a lease in this slot; stale lease files are removed. */
+  private static boolean hasLiveProcessLeases(Path dir) throws IOException {
+    Path leases = dir.resolve(".process-locks");
+    if (!Files.isDirectory(leases)) return false;
+    try (Stream<Path> files = Files.list(leases)) {
+      for (Path file : files.toList()) {
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
+          FileLock lock;
+          try {
+            lock = channel.tryLock();
+          } catch (java.nio.channels.OverlappingFileLockException e) {
+            return true;
+          }
+          if (lock == null) return true;
+          lock.release();
+        } catch (java.nio.file.NoSuchFileException ignored) {
+          // A child released and removed its lease concurrently.
+        }
+        Files.deleteIfExists(file);
+      }
+    }
+    return false;
+  }
+
   /**
    * A path from a command, against the launch's working directory. Not Path.toAbsolutePath: the JDK fixes that at
    * JVM start, and an instance from a standby (Standby) started elsewhere and moved to the launch's directory.
@@ -151,6 +216,8 @@ final class Storage {
    * served session's --fresh never empties the owner's own data.
    */
   static Path dataDir(Path root, String pkg) throws IOException {
+    String sharedSlot = System.getProperty("apksim.sharedDataSlot");
+    if (sharedSlot != null && !sharedSlot.isBlank()) return attachDataDir(root, pkg, sharedSlot);
     String name = System.getProperty("apksim.dataSlots");
     if (name != null && !name.matches("[a-z][a-z0-9]{0,15}")) throw new IOException("bad --data-slots name: " + name);
     // An app that restarted its process comes back in the slot it left (Restarts), and in no other: the instance that
@@ -165,7 +232,13 @@ final class Storage {
         FileChannel lock = FileChannel.open(dir.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         FileLock l = lock.tryLock();
         if (l != null) {
+          if (hasLiveProcessLeases(dir)) {
+            l.release();
+            lock.close();
+            throw new IOException("the restarted app's data slot " + kept + " is still used by another process");
+          }
           held = l;
+          heldChannel = lock;
           heldSlot = kept;
           return dir;
         }
@@ -185,7 +258,13 @@ final class Storage {
       FileChannel lock = FileChannel.open(dir.resolve(".lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
       FileLock l = lock.tryLock();
       if (l != null) {
+        if (hasLiveProcessLeases(dir)) {
+          l.release();
+          lock.close();
+          continue;
+        }
         held = l;
+        heldChannel = lock;
         heldSlot = slotName;
         return dir;
       }
