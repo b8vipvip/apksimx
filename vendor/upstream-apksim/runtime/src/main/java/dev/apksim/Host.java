@@ -200,6 +200,13 @@ public class Host {
     Timing.detail("host-setup");
     app = RuntimeEnvironment.getApplication();
     Timing.detail("got-application");
+    if (Boolean.getBoolean("apksim.childBootstrap")) {
+      String processName = System.getProperty("apksim.processName", app.getPackageName());
+      System.out.println("APKSIM_CHILD_PROCESS_READY pid=" + ProcessHandle.current().pid()
+          + " process=" + processName + " package=" + app.getPackageName()
+          + " application=" + app.getClass().getName());
+      System.out.flush();
+    }
     useDeviceGestureThresholds(app);
     // MediaCodec decoders (VideoToolbox / AudioToolbox) install lazily on first MediaCodec / MediaCodecList use.
     w = app.getResources().getDisplayMetrics().widthPixels;
@@ -235,7 +242,9 @@ public class Host {
     Replay.HostSide replaySide = replay == null ? null : replaySide();
     try {
       if (replay == null) {
-        LaunchBroadcasts.send(app);  // --broadcast: after Application.onCreate, before the first activity
+        if (!Boolean.getBoolean("apksim.childBootstrap")) {
+          LaunchBroadcasts.send(app);  // --broadcast: after Application.onCreate, before the first activity
+        }
         // -Dapksim.deps: the app's start (launch to here) is a span of its own, kept for `deps start` (crawl.py
         // --record-deps, docs/crawl.md); the first activity's span begins now.
         if (dev.apksim.dex.Probes.ON) dev.apksim.dex.Probes.endStartSpan();
