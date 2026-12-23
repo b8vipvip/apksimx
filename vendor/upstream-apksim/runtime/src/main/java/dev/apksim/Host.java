@@ -211,6 +211,8 @@ public class Host {
           + " process=" + processName + " package=" + app.getPackageName()
           + " application=" + app.getClass().getName());
       System.out.flush();
+    } else {
+      LocalProviderProcesses.install(app);
     }
     useDeviceGestureThresholds(app);
     // MediaCodec decoders (VideoToolbox / AudioToolbox) install lazily on first MediaCodec / MediaCodecList use.
@@ -1534,6 +1536,7 @@ public class Host {
   }
 
   private static void exit(int code, String reason) {
+    LocalProviderProcesses.close();
     Exits.log(code, reason);
     SlotDevice.flush();
     ClassCache.flush();
