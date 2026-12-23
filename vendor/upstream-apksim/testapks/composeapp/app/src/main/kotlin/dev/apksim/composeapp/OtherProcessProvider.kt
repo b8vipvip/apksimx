@@ -26,7 +26,10 @@ class OtherProcessProvider : ContentProvider() {
   override fun insert(uri: Uri, values: ContentValues?): Uri? = null
   override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
   override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?): Int = 0
-  override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = Bundle.EMPTY
+  override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = Bundle().apply {
+    putInt("pid", android.os.Process.myPid())
+    putString("process", android.os.Process.myProcessName())
+  }
 
   companion object {
     @Volatile var created = false
