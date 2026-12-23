@@ -13,6 +13,21 @@ import org.junit.Test
 /** Verifies OS child JVM supervision, real same-APK bootstrap, and process-scoped provider startup. */
 class ChildJvmLauncherTest {
   @Test
+  fun childJvmCommandOpensOnlyTheJdkModuleRequiredByMappedClassPath() {
+    val type = Class.forName("dev.apksim.ChildJvmLauncher")
+    val command = type.getDeclaredMethod(
+      "command", String::class.java, String::class.java, java.util.List::class.java
+    ).apply { isAccessible = true }
+    @Suppress("UNCHECKED_CAST")
+    val args = command.invoke(null, "com.example.app:remote", "dev.apksim.ChildApkProcessMain", emptyList<String>())
+      as List<String>
+    assertTrue(args, args.contains("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED"))
+    assertTrue(args, args.contains("-Dapksim.processName=com.example.app:remote"))
+    assertTrue(args, args.contains("-cp"))
+    assertFalse(args, args.contains("--add-opens=java.base/java.lang=ALL-UNNAMED"))
+  }
+
+  @Test
   fun startsDistinctJvmWithExplicitProcessIdentityAndReapsIt() {
     val launcherType = Class.forName("dev.apksim.ChildJvmLauncher")
     val launcher = launcherType.getDeclaredConstructor().newInstance()
