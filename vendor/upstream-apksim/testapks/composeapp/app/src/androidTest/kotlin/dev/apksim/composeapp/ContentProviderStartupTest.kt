@@ -105,6 +105,20 @@ class ContentProviderStartupTest {
 
     // A second call reuses the ready child process rather than launching another generation.
     assertNotNull(ctx.contentResolver.call(uri, "ping", null, null))
-    assertFalse("second call must still leave provider out of the main JVM", OtherProcessProvider.created)
+    val firstPid = identity[1].toLong()
+    assertEquals("a healthy child must be reused", firstPid,
+      marker.readText().trim().split("|")[1].toLong())
+
+    // Kill the real child JVM. The next resolver acquisition must observe the dead generation,
+    // launch a replacement, and use its new endpoint key even if the OS reuses the old port.
+    val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
+    firstProcess.destroyForcibly()
+    firstProcess.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS)
+    assertNotNull("provider request must recover after the child process exits",
+      ctx.contentResolver.call(uri, "ping", null, null))
+    val replacement = marker.readText().trim().split("|")
+    assertEquals("replacement provider must keep the declared process name", "${ctx.packageName}:other", replacement[0])
+    assertNotEquals("crashed child must be replaced by a new OS process", firstPid, replacement[1].toLong())
+    assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
   }
 }
