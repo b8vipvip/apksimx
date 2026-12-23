@@ -48,12 +48,58 @@ public final class ChildJvmLauncher implements AutoCloseable {
     }
   }
 
-  /** Stop all children owned by this launcher and reject subsequent launches. */
+  /**
+   * Stop all children owned by this launcher and reject subsequent launches.
+   *
+   * <p>Shutdown is bounded: children first receive a graceful termination request, then any
+   * survivors are forcibly terminated. The method waits for process exit before returning.
+   */
   @Override
   public void close() {
+    close(java.time.Duration.ofSeconds(2));
+  }
+
+  /** Stop owned children, waiting no longer than the supplied total timeout. */
+  public void close(java.time.Duration timeout) {
+    if (timeout == null || timeout.isNegative()) {
+      throw new IllegalArgumentException("timeout must be non-negative");
+    }
+    List<ManagedProcess> owned;
     synchronized (children) {
+      if (closed) return;
       closed = true;
-      for (ManagedProcess child : children.values()) child.destroyForcibly();
+      owned = List.copyOf(children.values());
+    }
+    long timeoutNanos;
+    try {
+      timeoutNanos = timeout.toNanos();
+    } catch (ArithmeticException overflow) {
+      timeoutNanos = Long.MAX_VALUE;
+    }
+    long started = System.nanoTime();
+    long deadline = timeoutNanos > 0 && started > Long.MAX_VALUE - timeoutNanos ? Long.MAX_VALUE : started + timeoutNanos;
+    for (ManagedProcess child : owned) child.destroy();
+    for (ManagedProcess child : owned) {
+      long remaining = Math.max(0L, deadline - System.nanoTime());
+      if (remaining == 0L) break;
+      try {
+        child.waitFor(remaining, java.util.concurrent.TimeUnit.NANOSECONDS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+    }
+    List<ManagedProcess> survivors = owned.stream().filter(ManagedProcess::isAlive).toList();
+    for (ManagedProcess child : survivors) child.destroyForcibly();
+    for (ManagedProcess child : survivors) {
+      long remaining = Math.max(0L, deadline - System.nanoTime());
+      if (remaining == 0L) break;
+      try {
+        child.waitFor(remaining, java.util.concurrent.TimeUnit.NANOSECONDS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        break;
+      }
     }
   }
 

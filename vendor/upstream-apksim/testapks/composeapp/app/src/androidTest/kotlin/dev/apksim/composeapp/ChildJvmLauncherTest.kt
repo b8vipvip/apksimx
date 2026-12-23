@@ -74,6 +74,7 @@ class ChildJvmLauncherTest {
     try {
       val child = start.invoke(launcher, "com.example.app:remote", "dev.apksim.ChildJvmProbe", listOf("sleep"), log)
       launcher.close()
+      assertFalse("close must not return while an owned child is alive", child.javaClass.getMethod("isAlive").invoke(child) as Boolean)
       val wait = child.javaClass.getMethod("waitFor", Long::class.javaPrimitiveType, TimeUnit::class.java)
       assertTrue(wait.invoke(child, 10L, TimeUnit.SECONDS) as Boolean)
       try {
