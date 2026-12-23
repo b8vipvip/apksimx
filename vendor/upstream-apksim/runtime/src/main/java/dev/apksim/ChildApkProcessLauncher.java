@@ -30,7 +30,20 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
 
     @Override public long pid() { return process.pid(); }
     @Override public boolean isAlive() { return process.isAlive(); }
-    @Override public void stop() { process.destroy(); }
+    @Override
+    public void stop() {
+      if (!process.isAlive()) return;
+      process.destroy();
+      try {
+        if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
+          process.destroyForcibly();
+          process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
+        }
+      } catch (InterruptedException interrupted) {
+        process.destroyForcibly();
+        Thread.currentThread().interrupt();
+      }
+    }
   }
 
   /**
