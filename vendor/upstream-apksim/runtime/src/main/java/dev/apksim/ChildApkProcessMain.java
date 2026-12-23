@@ -66,6 +66,8 @@ public final class ChildApkProcessMain {
     }
     System.setProperty("apksim.runtime", runtimeDir.toString());
     System.setProperty("apksim.sharedDataSlot", dataSlot);
+    System.setProperty("apksim.providerEndpointDir",
+        cacheRoot.resolve("work").resolve("provider-endpoints").resolve(dataSlot).toString());
     System.setProperty("apksim.processName", processName);
     System.setProperty("apksim.childProcess", "true");
     System.setProperty("apksim.childBootstrap", "true");

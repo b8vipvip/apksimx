@@ -402,6 +402,7 @@ final class RemoteBinders {
 
   /** The package of a uid that has called or been called here, or null. */
   static String packageOf(int uid) {
+    if (uid == android.os.Process.myUid()) return Caller.SELF.pkg();
     Caller c = callers.get(uid);
     return c == null ? null : c.pkg();
   }
