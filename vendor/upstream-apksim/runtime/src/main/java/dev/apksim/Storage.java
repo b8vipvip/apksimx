@@ -235,7 +235,7 @@ final class Storage {
           if (hasLiveProcessLeases(dir)) {
             l.release();
             lock.close();
-            throw new IOException("the restarted app's data slot " + kept + " is still used by another process");
+            return attachDataDir(root, pkg, kept);
           }
           held = l;
           heldChannel = lock;
