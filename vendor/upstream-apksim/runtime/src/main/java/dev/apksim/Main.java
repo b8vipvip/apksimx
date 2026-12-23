@@ -360,6 +360,18 @@ public final class Main {
         apk = splits.base();
       }
       AppInfo.load(apk, entry);
+      ProcessExecutionPlan processPlan = AppInfo.processExecutionPlan();
+      String requestedProcess = System.getProperty("apksim.processName");
+      if (requestedProcess == null || requestedProcess.isBlank()) {
+        System.setProperty("apksim.processName", processPlan.mainProcess());
+      } else if (!processPlan.processNames().contains(requestedProcess)) {
+        throw new IllegalArgumentException("requested process is not declared by the loaded APK: " + requestedProcess);
+      }
+      // The simulator installs providers at process startup; instrumentation tests keep Robolectric's
+      // per-test provider behavior unless they explicitly opt in.
+      if (System.getProperty("apksim.instrument") == null) {
+        System.setProperty("apksim.installContentProviders", "true");
+      }
     } catch (AppInfo.LaunchError e) {
       System.err.println("[apksim] " + e.getMessage());
       Storage.deleteScratch();
