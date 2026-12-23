@@ -210,4 +210,26 @@ class ChildJvmLauncherTest {
     }
   }
 
+  @Test
+  fun childBootstrapRevalidatesProcessAgainstLoadedManifestPlan() {
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
+    val component = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
+      .newInstance("service", "dev.example.app.RemoteService", ":remote")
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("dev.example.app", null, listOf(component))
+    val bootstrap = Class.forName("dev.apksim.ChildApkProcessMain")
+    val validate = bootstrap.getDeclaredMethod("validateDeclaredProcess", planType, String::class.java)
+    validate.isAccessible = true
+    validate.invoke(null, plan, "dev.example.app:remote")
+    for (name in listOf("dev.example.app", "dev.example.app:undeclared")) {
+      try {
+        validate.invoke(null, plan, name)
+        throw AssertionError("child bootstrap accepted an invalid process assignment: $name")
+      } catch (expected: java.lang.reflect.InvocationTargetException) {
+        assertTrue(expected.cause is IllegalArgumentException)
+      }
+    }
+  }
+
 }
