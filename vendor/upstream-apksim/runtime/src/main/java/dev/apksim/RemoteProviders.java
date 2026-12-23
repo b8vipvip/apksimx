@@ -67,6 +67,32 @@ final class RemoteProviders {
 
   private RemoteProviders() {}
 
+  /** Endpoint exported by a provider owned by another process of this same APK. */
+  record LocalEndpoint(String endpoint, int handle) {}
+
+  /**
+   * Export a provider already installed in this APK process without involving the multi-app system broker.
+   * The endpoint is returned to the parent process through LocalProviderEndpointStore.
+   */
+  static LocalEndpoint exportLocal(Application app, ProviderRouteRegistry.Route route) throws java.io.IOException {
+    if (app == null || route == null) throw new IllegalArgumentException("application and provider route are required");
+    if (!app.getPackageName().equals(route.packageName())) {
+      throw new SecurityException("provider route belongs to another package: " + route.packageName());
+    }
+    ProviderInfo info = app.getPackageManager().resolveContentProvider(route.authority(), 0);
+    if (info == null || !app.getPackageName().equals(info.packageName)
+        || !route.className().equals(info.name)) {
+      throw new IllegalStateException("provider is not installed in process " + System.getProperty("apksim.processName")
+          + ": " + route.authority());
+    }
+    ContentProvider provider = ShadowContentResolver.getProvider(Uri.parse("content://" + route.authority()));
+    if (provider == null || provider instanceof Remote) {
+      throw new IllegalStateException("local ContentProvider instance is unavailable: " + route.authority());
+    }
+    Stub stub = stubs.computeIfAbsent(route.authority(), ignored -> new Stub(provider, info));
+    return new LocalEndpoint(RemoteBinders.endpoint(), RemoteBinders.export(stub));
+  }
+
   // ---------------------------------------------------------------- the client's side
 
   /** `system peer APK`: the providers of another app, reachable from this app's ContentResolver. */
