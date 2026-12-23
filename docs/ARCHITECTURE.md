@@ -73,11 +73,13 @@ Manifest 中声明的进程是运行语义的一部分。不同进程可能具�
 
 ### 5.1 Manifest 进程执行计划
 
-静态检查输出 `process_execution_plan`，将应用主进程、次级进程、组件归属和 isolated-process 要求整理为结构化计划。计划中的 `launch_status` 只表示当前运行时能力边界：主进程可进入现有启动路径，次级进程与 isolated process 在独立执行器实现前均标记为 unsupported。该计划不启动 JVM、不模拟 Binder，也不改变 Android UID/PID。
+静态检查输出 `process_execution_plan`，将应用主进程、次级进程、组件归属和 isolated-process 要求整理为结构化计划。运行时现已消费该计划启动同 APK 次级 JVM，并共享应用数据槽；次级 JVM 具有独立 OS PID、明确 processName 和 Application READY 握手。
 
-`android:isolatedProcess="true"` 即使没有显式的第二个 `android:process` 名称，也需要单独的隔离身份与进程环境；因此不能仅通过统计 processName 数量来判断 APK 是否可在单进程运行时完整兼容。
+Provider 路由已实现：主进程首次访问次级进程 Provider 时按需启动/复用子进程，等待 Provider endpoint 发布后，通过 Binder bridge 转发 getType/call/query/insert/update/delete。子进程死亡后重新启动并获取新的 endpoint generation，避免端口复用导致旧 Binder proxy 污染新连接。PR #59 已通过 Python CI、x86_64 与 ARM64 QEMU 自动化验收。
 
-后续进程执行器应消费该计划，而不是再次解析原始 Manifest。只有在真实独立 PID、每进程 Application/Provider 生命周期、UID/权限边界、Binder IPC 和进程死亡恢复均有自动化证据后，才能把相应能力从 unsupported 提升。
+当前仍为 partial：bulkInsert/applyBatch、Cursor window/observer、文件描述符/流式传输、取消、完整 exported/permission/URI grant/calling identity 语义尚未实现或完成审计。Service、Receiver、Activity 的跨进程调度也尚未实现。
+
+`android:isolatedProcess="true"` 需要独立 UID 与隔离环境；当前未实现，必须继续明确标记 unsupported。不得将次级 JVM + Provider 基础路由描述为完整 Android 多进程支持。
 
 ## 6. Native ABI 决策门
 
