@@ -268,6 +268,11 @@ public class SimRunner extends RobolectricTestRunner {
         TestEnvironmentLifecyclePlugin[] plugins) {
       super(runtimeSdk, compileSdk, providers, plugins);
       this.providers = providers;
+      // The standalone simulator installs this process's declared providers before
+      // Application.onCreate. Instrumentation runs retain Robolectric's test isolation.
+      if (Boolean.getBoolean("apksim.installContentProviders")) {
+        setInstallContentProviders(true);
+      }
     }
 
     /**
