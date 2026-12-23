@@ -6,9 +6,9 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ComponentInfo;
 import android.content.pm.PackageParser;
 import android.content.pm.ProviderInfo;
-import java.util.ArrayList;
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -47,8 +47,9 @@ public class ShadowSimPackageParser {
     ApplicationInfo app = pkg.applicationInfo;
     if (app == null) return;
     app.flags |= ApplicationInfo.FLAG_INSTALLED;
-    String declaredAppProcess = app.processName == null ? pkg.packageName : app.processName;
-    if (app.processName == null) app.processName = declaredAppProcess;
+    String declaredAppProcess = app.processName == null || app.processName.isBlank()
+        ? pkg.packageName : app.processName;
+    if (app.processName == null || app.processName.isBlank()) app.processName = declaredAppProcess;
     List<ComponentInfo> components = new ArrayList<>();
     for (PackageParser.Activity a : pkg.activities) components.add(a.info);
     for (PackageParser.Activity r : pkg.receivers) components.add(r.info);
