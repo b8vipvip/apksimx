@@ -101,6 +101,12 @@ class ContentProviderStartupTest {
     val route = registry.javaClass.getMethod("find", String::class.java).invoke(registry, authority)
     assertNotNull("AppInfo must publish the APK's provider route registry before Host startup", route)
     assertEquals("${ctx.packageName}:other", route.javaClass.getMethod("processName").invoke(route))
+
+    // Instrumentation tests do not run Host.run(); reproduce its data-slot and resolver-proxy bootstrap explicitly.
+    val host = Class.forName("dev.apksim.Host")
+    host.getDeclaredMethod("usePersistentDataDir", Application::class.java).apply { isAccessible = true }.invoke(null, ctx)
+    val localProcesses = Class.forName("dev.apksim.LocalProviderProcesses")
+    localProcesses.getDeclaredMethod("install", Application::class.java).apply { isAccessible = true }.invoke(null, ctx)
     val shadowResolver = Class.forName("org.robolectric.shadows.ShadowContentResolver")
     val resolverProvider = shadowResolver.getMethod("getProvider", Uri::class.java).invoke(null, uri)
     assertEquals("dev.apksim.RemoteProviders$Remote", resolverProvider.javaClass.name)
