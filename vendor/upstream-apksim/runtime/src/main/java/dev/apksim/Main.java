@@ -210,6 +210,10 @@ public final class Main {
       }
       classesHolder[0] = prepareApk(apk, taking);
       if (classesHolder[0] == null) return;
+      if (Boolean.getBoolean("apksim.childBootstrap")) {
+        ChildApkProcessMain.validateDeclaredProcess(
+            AppInfo.processExecutionPlan(), System.getProperty("apksim.processName"));
+      }
     }
     if (testApk != null) {
       int code = Instrument.run(Path.of(testApk).toAbsolutePath(), classesHolder[0]);
