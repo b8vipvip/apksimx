@@ -1533,6 +1533,10 @@ public class Host {
     Path link = RuntimeEnvironment.getTempDirectory().getBasePath().resolve(pkg + "-dataDir");
     Storage.deleteTree(link);
     Files.createSymbolicLink(link, data);
+    // Providers are already installed at this point, and this first call occurs immediately before
+    // Application.onCreate. Register secondary-process proxies now so the Application itself can
+    // use ContentResolver against its manifest-declared sibling-process providers.
+    LocalProviderProcesses.install(app);
   }
 
   private static void exit(int code, String reason) {
