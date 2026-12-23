@@ -1,6 +1,8 @@
 package dev.apksim.composeapp
 
 import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Duration
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -228,6 +230,85 @@ class ChildJvmLauncherTest {
         throw AssertionError("child bootstrap accepted an invalid process assignment: $name")
       } catch (expected: java.lang.reflect.InvocationTargetException) {
         assertTrue(expected.cause is IllegalArgumentException)
+      }
+    }
+  }
+
+  @Test
+  fun bootsRealDeclaredProviderProcessAndRunsItsProviderBeforeApplicationOnCreate() {
+    val cacheRoot = Path.of(System.getProperty("apksim.cacheRoot")
+      ?: throw AssertionError("apksim.cacheRoot was not provided"))
+    val apk = Path.of(System.getProperty("apksim.apk")
+      ?: throw AssertionError("apksim.apk was not provided"))
+    val appInfo = Class.forName("dev.apksim.AppInfo")
+    val planMethod = appInfo.getDeclaredMethod("processExecutionPlan").apply { isAccessible = true }
+    val plan = planMethod.invoke(null)
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val packageName = planType.getMethod("packageName").invoke(plan) as String
+    val processName = "$packageName:other"
+    @Suppress("UNCHECKED_CAST")
+    val declared = planType.getMethod("processNames").invoke(plan) as Set<String>
+    assertTrue("fixture APK must declare its :other provider process", declared.contains(processName))
+
+    val slot = "childtest-${ProcessHandle.current().pid()}"
+    val dataDir = cacheRoot.resolve("data").resolve(packageName).resolve(slot)
+    val ownerLog = Files.createTempFile("apksim-data-owner-", ".log")
+    val childLog = Files.createTempFile("apksim-real-child-", ".log")
+    val ownerLauncherType = Class.forName("dev.apksim.ChildJvmLauncher")
+    val ownerLauncher = ownerLauncherType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val ownerStart = ownerLauncherType.getMethod(
+      "start", String::class.java, String::class.java, java.util.List::class.java, Path::class.java)
+    val ownerName = "apksim-test-owner-${ProcessHandle.current().pid()}"
+    var owner: Any? = null
+    val childLauncherType = Class.forName("dev.apksim.ChildApkProcessLauncher")
+    val childLauncher = childLauncherType.getDeclaredConstructor().newInstance() as AutoCloseable
+    var child: Any? = null
+    try {
+      owner = ownerStart.invoke(
+        ownerLauncher, ownerName, "dev.apksim.DataSlotOwnerProbe",
+        listOf(cacheRoot.toString(), packageName, slot), ownerLog)
+      val ownerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+      while (!Files.readString(ownerLog).contains("DATA_SLOT_OWNER_READY")
+        && System.nanoTime() < ownerDeadline) {
+        if (!(owner.javaClass.getMethod("isAlive").invoke(owner) as Boolean)) {
+          throw AssertionError("data-slot owner exited before locking the slot: ${Files.readString(ownerLog)}")
+        }
+        Thread.sleep(25)
+      }
+      assertTrue("separate owner JVM must hold the slot lock", Files.readString(ownerLog).contains("DATA_SLOT_OWNER_READY"))
+
+      val start = childLauncherType.getMethod(
+        "start", planType, String::class.java, Path::class.java, Path::class.java, String::class.java, Path::class.java)
+      child = start.invoke(childLauncher, plan, processName, apk, cacheRoot, slot, childLog)
+      val awaitReady = childLauncherType.getMethod(
+        "awaitReady", Class.forName("dev.apksim.ChildJvmLauncher\$ManagedProcess"),
+        Path::class.java, Duration::class.java)
+      awaitReady.invoke(childLauncher, child, childLog, Duration.ofSeconds(60))
+
+      val providerMarker = dataDir.resolve("files/other-process-provider-ready")
+      val applicationMarker = dataDir.resolve("files/other-process-application-started")
+      assertTrue("remote provider must be initialized in the child JVM before READY: ${Files.readString(childLog)}",
+        Files.isRegularFile(providerMarker))
+      val provider = Files.readString(providerMarker)
+      assertTrue("provider must report the declared remote process: $provider", provider.startsWith("$processName|"))
+      assertTrue("provider must report the child OS PID: $provider", provider.endsWith("|" +
+        child.javaClass.getMethod("pid").invoke(child).toString()))
+      assertTrue("Application.onCreate must observe the provider already initialized",
+        Files.isRegularFile(applicationMarker))
+      val app = Files.readString(applicationMarker)
+      assertTrue("provider must run before Application.onCreate: $app", app.contains("providerBeforeCreate=true"))
+      assertTrue("Application must report the child process: $app", app.contains("process=$processName|"))
+    } finally {
+      if (child != null) child.javaClass.getMethod("destroyForcibly").invoke(child)
+      if (owner != null) owner.javaClass.getMethod("destroyForcibly").invoke(owner)
+      childLauncher.close()
+      ownerLauncher.close()
+      Files.deleteIfExists(childLog)
+      Files.deleteIfExists(ownerLog)
+      if (Files.exists(dataDir)) {
+        Files.walk(dataDir).use { paths ->
+          paths.sorted(java.util.Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+        }
       }
     }
   }
