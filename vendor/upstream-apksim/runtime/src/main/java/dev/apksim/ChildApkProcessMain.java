@@ -54,6 +54,17 @@ public final class ChildApkProcessMain {
     Files.createDirectories(scratch);
     System.setProperty("java.io.tmpdir", scratch.toString());
     System.setProperty("apksim.cacheRoot", cacheRoot.toString());
+    String runtimeValue = System.getProperty("apksim.runtime");
+    if (runtimeValue == null || runtimeValue.isBlank()) {
+      throw new IllegalStateException("child JVM is missing -Dapksim.runtime inherited from the APKSIM launcher");
+    }
+    Path runtimeDir = Path.of(runtimeValue).toAbsolutePath().normalize();
+    if (!Files.isDirectory(runtimeDir)
+        || !Files.isDirectory(runtimeDir.resolve("fonts"))
+        || !Files.isRegularFile(runtimeDir.resolve("icu").resolve("icudt.dat"))) {
+      throw new IllegalStateException("child JVM APKSIM runtime directory is incomplete: " + runtimeDir);
+    }
+    System.setProperty("apksim.runtime", runtimeDir.toString());
     System.setProperty("apksim.sharedDataSlot", dataSlot);
     System.setProperty("apksim.processName", processName);
     System.setProperty("apksim.childProcess", "true");

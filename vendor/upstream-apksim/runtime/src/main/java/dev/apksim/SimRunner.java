@@ -338,6 +338,11 @@ public class SimRunner extends RobolectricTestRunner {
       ShadowSimProcess.starting(manifest);
       Device.configured = false;
       DeviceSettings.seed();
+      // Set this at application setup, not the runner constructor: a cold URL launch may
+      // build its warm runner before the APK and its startup flags are available.
+      if (Boolean.getBoolean("apksim.installContentProviders")) {
+        setInstallContentProviders(true);
+      }
       try {
         super.setUpApplicationState(testName, withRunnerApplication(config), manifest);
       } catch (Throwable crash) {

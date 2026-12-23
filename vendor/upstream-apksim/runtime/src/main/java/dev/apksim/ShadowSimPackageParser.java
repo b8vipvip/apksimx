@@ -5,8 +5,10 @@ import static org.robolectric.util.reflector.Reflector.reflector;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ComponentInfo;
 import android.content.pm.PackageParser;
+import android.content.pm.ProviderInfo;
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -28,7 +30,7 @@ public class ShadowSimPackageParser {
   @Implementation
   protected PackageParser.Package parsePackage(File packageFile, int flags) throws PackageParser.PackageParserException {
     PackageParser.Package pkg = reflector(Parser.class, real).parsePackage(packageFile, flags);
-    if (pkg != null) addInstalled(pkg);
+    if (pkg != null) addInstalled(pkg, isLaunchApk(packageFile) ? System.getProperty("apksim.processName") : null);
     if (pkg != null) addSplits(pkg, packageFile);
     if (pkg != null) addNativeLibraryDir(pkg, packageFile);
     return pkg;
@@ -41,19 +43,45 @@ public class ShadowSimPackageParser {
    * the package manager, which is the app's own object unless the framework had a reason to copy it: with
    * {@code <meta-data>} on the application, the app's getApplicationInfo() had neither (issue 896).
    */
-  private static void addInstalled(PackageParser.Package pkg) {
+  private static void addInstalled(PackageParser.Package pkg, String runtimeProcessName) {
     ApplicationInfo app = pkg.applicationInfo;
     if (app == null) return;
     app.flags |= ApplicationInfo.FLAG_INSTALLED;
-    if (app.processName == null) app.processName = pkg.packageName;
-    for (PackageParser.Activity a : pkg.activities) inProcess(a.info, app);
-    for (PackageParser.Activity r : pkg.receivers) inProcess(r.info, app);
-    for (PackageParser.Service s : pkg.services) inProcess(s.info, app);
-    for (PackageParser.Provider p : pkg.providers) inProcess(p.info, app);
+    String declaredAppProcess = app.processName == null || app.processName.isBlank()
+        ? pkg.packageName : app.processName;
+    if (app.processName == null || app.processName.isBlank()) app.processName = declaredAppProcess;
+    List<ComponentInfo> components = new ArrayList<>();
+    for (PackageParser.Activity a : pkg.activities) components.add(a.info);
+    for (PackageParser.Activity r : pkg.receivers) components.add(r.info);
+    for (PackageParser.Service s : pkg.services) components.add(s.info);
+    for (PackageParser.Provider p : pkg.providers) components.add(p.info);
+    applyProcessIdentity(app, components, runtimeProcessName);
   }
 
-  private static void inProcess(ComponentInfo component, ApplicationInfo app) {
-    if (component.processName == null) component.processName = app.processName;
+  /**
+   * Keep each component's manifest-assigned process, then expose the JVM's actual process on its
+   * ApplicationInfo. A multiprocess provider is local to every app process that loads this APK.
+   */
+  static void applyProcessIdentity(
+      ApplicationInfo app, List<? extends ComponentInfo> components, String runtimeProcessName) {
+    if (app == null) return;
+    String declaredAppProcess = app.processName == null || app.processName.isBlank()
+        ? app.packageName : app.processName;
+    if (declaredAppProcess == null || declaredAppProcess.isBlank()) {
+      throw new IllegalArgumentException("application package/process identity is missing");
+    }
+    for (ComponentInfo component : components) {
+      if (component.processName == null || component.processName.isBlank()) {
+        component.processName = declaredAppProcess;
+      }
+    }
+    if (runtimeProcessName == null || runtimeProcessName.isBlank()) return;
+    for (ComponentInfo component : components) {
+      if (component instanceof ProviderInfo provider && provider.multiprocess) {
+        provider.processName = runtimeProcessName;
+      }
+    }
+    app.processName = runtimeProcessName;
   }
 
   /**
@@ -61,6 +89,12 @@ public class ShadowSimPackageParser {
    * libraries are extracted to. Robolectric leaves it null; SoLoader (React Native) makes a File of it in
    * Application.onCreate and threw a NullPointerException.
    */
+  private static boolean isLaunchApk(File packageFile) {
+    String apk = System.getProperty("apksim.apk");
+    return apk != null && Path.of(packageFile.getPath()).toAbsolutePath().normalize()
+        .equals(Path.of(apk).toAbsolutePath().normalize());
+  }
+
   private static void addNativeLibraryDir(PackageParser.Package pkg, File packageFile) {
     String apk = System.getProperty("apksim.apk");
     if (pkg.applicationInfo == null || apk == null) return;

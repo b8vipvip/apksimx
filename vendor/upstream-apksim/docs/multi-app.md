@@ -40,6 +40,23 @@ route Activity launches, implement Binder IPC, or supervise parent death. In par
 the current readiness marker confirms Application availability, not that every component
 assigned to this process has been correctly initialized.
 
+### Process-scoped Provider startup (in progress)
+
+The standalone simulator opts into Robolectric 4.18.1's manifest-provider startup hook;
+instrumentation test runs keep the default per-test behavior. Before PackageParser
+registers the launched APK, APKSIM preserves each component's manifest-declared process,
+sets the current APK's ApplicationInfo process name to the active JVM identity, and maps
+`android:multiprocess="true"` providers into that active process. The upstream installer
+then selects enabled providers whose process matches the current ApplicationInfo, orders
+them by descending `initOrder`, and calls `attachInfo` / `onCreate` before
+`Application.onCreate`.
+
+This is process-local provider installation, not yet automatic process creation or IPC:
+the parent does not yet launch every remote provider process on demand, and a parent
+ContentResolver request is not yet forwarded to a remote provider. Cross-process provider
+routing, permission enforcement and isolated-process UID semantics remain separate work.
+The current branch adds assignment tests; x86_64 and ARM64 runtime tests are pending.
+
 ### Shared app data for same-APK processes
 
 A same-APK secondary process must attach to the owning app instance's data slot rather
@@ -58,15 +75,12 @@ services, receivers and providers. Relative process names such as `:remote` are 
 against the package name; components without an override inherit the application's process.
 Callers can query the process-name set and the components assigned to each process.
 
-This is intentionally a metadata-only stage. It does not yet launch the APK's secondary
-process, invoke its Application lifecycle, or dispatch components to it. The runtime must
-consume this plan only after a separate child bootstrap protocol and per-process framework
-initialization are implemented.
-
-**This is process isolation between different APKs, not yet between process names declared by one APK.** If one APK
-declares components with `android:process=":remote"`, APKSIM currently retains that process name in manifest metadata
-but does not start a second JVM for it. Those components still share the app's main process; a Provider assigned to
-that secondary process is not created. Cross-app Binder proxies described below do not change this limitation.
+This plan is now consumed by the child bootstrap and process-aware PackageParser path. A declared
+non-main process can be started as a separate JVM and its own Application can be initialized. Provider
+installation in a JVM is filtered to that process, with `android:multiprocess="true"` providers treated
+as local to each process. Automatic on-demand process launch, cross-process component dispatch, Binder /
+ContentResolver routing, and UID isolation are still incomplete; see the current checklist in
+[APKSIMX issue #4](https://github.com/b8vipvip/apksimx/issues/4).
 See [One process per app](../website/pages/limitations.md#one-process-per-app). Same-APK process isolation remains
 open in [APKSIMX issue #4](https://github.com/b8vipvip/apksimx/issues/4).
 

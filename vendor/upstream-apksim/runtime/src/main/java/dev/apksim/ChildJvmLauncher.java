@@ -111,6 +111,30 @@ public final class ChildJvmLauncher implements AutoCloseable {
         System.getProperty("os.name", "").toLowerCase().contains("win") ? "java.exe" : "java");
     List<String> command = new ArrayList<>();
     command.add(java.toString());
+    // Match the production launcher: translated APK bytecode may intentionally omit remote
+    // stack-map frames, so the child must use the same verifier policy as the parent JVM.
+    command.add("-XX:+UnlockDiagnosticVMOptions");
+    command.add("-XX:-BytecodeVerificationRemote");
+    // MappedClassPath replaces JDK URLClassPath JarLoaders with APKSIM's mapped ZIP readers.
+    // Each child is a fresh JVM and must receive the same narrow module opening as the parent.
+    // Match the module access required by the normal APKSIM launcher. Robolectric and the
+    // mapped class path use these JDK internals during Android framework bootstrap.
+    command.add("--add-opens=java.base/java.lang=ALL-UNNAMED");
+    command.add("--add-opens=java.base/java.lang.reflect=ALL-UNNAMED");
+    command.add("--add-opens=java.base/java.io=ALL-UNNAMED");
+    command.add("--add-opens=java.base/java.net=ALL-UNNAMED");
+    command.add("--add-opens=java.base/java.util=ALL-UNNAMED");
+    command.add("--add-opens=java.base/java.nio=ALL-UNNAMED");
+    command.add("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED");
+    command.add("--add-opens=java.base/jdk.internal.access=ALL-UNNAMED");
+    command.add("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED");
+    command.add("--add-opens=java.base/sun.nio.ch=ALL-UNNAMED");
+    command.add("--add-opens=java.base/sun.net.www.protocol.jar=ALL-UNNAMED");
+    command.add("--enable-native-access=ALL-UNNAMED");
+    addInheritedProperty(command, "apksim.root");
+    addInheritedProperty(command, "apksim.cacheRoot");
+    addInheritedProperty(command, "apksim.runtime");
+    addInheritedProperty(command, "robolectric.dependency.dir");
     command.add("-Dapksim.processName=" + processName);
     command.add("-Dapksim.childProcess=true");
     command.add("-cp");
@@ -118,6 +142,13 @@ public final class ChildJvmLauncher implements AutoCloseable {
     command.add(mainClass);
     if (arguments != null) command.addAll(arguments);
     return List.copyOf(command);
+  }
+
+  private static void addInheritedProperty(List<String> command, String name) {
+    String value = System.getProperty(name);
+    if (value != null && !value.isBlank()) {
+      command.add("-D" + name + "=" + value);
+    }
   }
 
   private static void requireText(String value, String name) {
