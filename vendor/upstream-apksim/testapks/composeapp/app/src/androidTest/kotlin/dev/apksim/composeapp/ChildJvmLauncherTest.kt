@@ -90,38 +90,61 @@ class ChildJvmLauncherTest {
   }
   @Test
   fun secondaryJvmHoldsSharedDataSlotLeaseUntilItExits() {
-    val root = System.getProperty("apksim.cacheRoot") ?: throw AssertionError("missing cache root")
-    val pkg = System.getProperty("apksim.package") ?: throw AssertionError("missing package")
+    val root = Files.createTempDirectory("apksim-shared-data-root-")
+    val pkg = "dev.apksim.testlease"
+    val slot = "test-slot"
+    val dataDir = root.resolve("data").resolve(pkg).resolve(slot)
+    Files.createDirectories(dataDir)
+    val ownerChannel = java.nio.channels.FileChannel.open(
+      dataDir.resolve(".lock"),
+      java.nio.file.StandardOpenOption.CREATE,
+      java.nio.file.StandardOpenOption.WRITE,
+    )
+    val ownerLock = ownerChannel.lock()
     val storage = Class.forName("dev.apksim.Storage")
-    val slot = storage.getDeclaredMethod("heldSlot").apply { isAccessible = true }.invoke(null) as? String
-      ?: throw AssertionError("the parent app has no held data slot")
-    val dataDir = java.nio.file.Path.of(root, "data", pkg, slot)
     val hasLeases = storage.getDeclaredMethod("hasLiveProcessLeases", java.nio.file.Path::class.java).apply {
       isAccessible = true
     }
     val launcherType = Class.forName("dev.apksim.ChildJvmLauncher")
     val launcher = launcherType.getDeclaredConstructor().newInstance() as AutoCloseable
     val log = Files.createTempFile("apksim-shared-data-lease-", ".log")
+    var child: Any? = null
     try {
-      val start = launcherType.getMethod("start", String::class.java, String::class.java,
-        java.util.List::class.java, java.nio.file.Path::class.java)
-      val child = start.invoke(launcher, "$pkg:remote", "dev.apksim.ChildProcessLeaseProbe",
-        listOf(root, pkg, slot), log)
+      val start = launcherType.getMethod(
+        "start",
+        String::class.java,
+        String::class.java,
+        java.util.List::class.java,
+        java.nio.file.Path::class.java,
+      )
+      child = start.invoke(
+        launcher,
+        "$pkg:remote",
+        "dev.apksim.ChildProcessLeaseProbe",
+        listOf(root.toString(), pkg, slot),
+        log,
+      )
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       while (!Files.readString(log).contains("LEASE_READY") && System.nanoTime() < deadline) {
         Thread.sleep(25)
       }
-      assertTrue("child did not acquire its shared data lease: ${Files.readString(log)}",
-        Files.readString(log).contains("LEASE_READY"))
+      val output = Files.readString(log)
+      assertTrue("child did not acquire its shared data lease: $output", output.contains("LEASE_READY"))
       assertTrue("active child lease must prevent slot reuse", hasLeases.invoke(null, dataDir) as Boolean)
       child.javaClass.getMethod("destroyForcibly").invoke(child)
       val wait = child.javaClass.getMethod("waitFor", Long::class.javaPrimitiveType, TimeUnit::class.java)
       assertTrue("child should terminate", wait.invoke(child, 10L, TimeUnit.SECONDS) as Boolean)
       assertFalse("dead child lease must be reclaimable", hasLeases.invoke(null, dataDir) as Boolean)
     } finally {
+      if (child != null) {
+        child.javaClass.getMethod("destroyForcibly").invoke(child)
+      }
       launcher.close()
       Files.deleteIfExists(log)
+      ownerLock.release()
+      ownerChannel.close()
+      Class.forName("dev.apksim.Storage").getDeclaredMethod("deleteTree", java.nio.file.Path::class.java)
+        .invoke(null, root)
     }
   }
-
 }
