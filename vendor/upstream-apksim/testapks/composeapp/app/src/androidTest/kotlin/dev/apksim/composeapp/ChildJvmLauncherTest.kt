@@ -264,13 +264,14 @@ class ChildJvmLauncherTest {
     val childLauncher = childLauncherType.getDeclaredConstructor().newInstance() as AutoCloseable
     var child: Any? = null
     try {
-      owner = ownerStart.invoke(
+      val ownerProcess = ownerStart.invoke(
         ownerLauncher, ownerName, "dev.apksim.DataSlotOwnerProbe",
         listOf(cacheRoot.toString(), packageName, slot), ownerLog)
+      owner = ownerProcess
       val ownerDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       while (!Files.readString(ownerLog).contains("DATA_SLOT_OWNER_READY")
         && System.nanoTime() < ownerDeadline) {
-        if (!(owner.javaClass.getMethod("isAlive").invoke(owner) as Boolean)) {
+        if (!(ownerProcess.javaClass.getMethod("isAlive").invoke(ownerProcess) as Boolean)) {
           throw AssertionError("data-slot owner exited before locking the slot: ${Files.readString(ownerLog)}")
         }
         Thread.sleep(25)
@@ -292,7 +293,7 @@ class ChildJvmLauncherTest {
       val provider = Files.readString(providerMarker)
       assertTrue("provider must report the declared remote process: $provider", provider.startsWith("$processName|"))
       assertTrue("provider must report the child OS PID: $provider", provider.endsWith("|" +
-        child.javaClass.getMethod("pid").invoke(child).toString()))
+        childProcess.javaClass.getMethod("pid").invoke(childProcess).toString()))
       assertTrue("Application.onCreate must observe the provider already initialized",
         Files.isRegularFile(applicationMarker))
       val app = Files.readString(applicationMarker)
