@@ -23,6 +23,23 @@ requested process name, and process exit/duplicate protection. This proves proce
 supervision only. It does not yet boot the Android app in the child, register components with the
 system broker, route Binder/ContentResolver calls, or reproduce Android UID/storage semantics.
 
+### Headless same-APK child bootstrap (first vertical slice)
+
+`ChildApkProcessLauncher` can now start a declared non-main process through
+`ChildApkProcessMain`. The wrapper validates the APK, package, process name and data slot,
+sets a PID-specific scratch directory, attaches to the existing shared data slot, and invokes
+the normal `Main` launch pipeline with `apksim.noActivity=true` and headless rendering.
+The host emits `APKSIM_CHILD_PROCESS_READY` only after the runtime has obtained the app
+`Application`; the launcher can wait for this marker with a bounded timeout and return the
+child's log if bootstrap exits or times out. Child bootstrap does not send the parent's
+launch broadcasts.
+
+This is the first runtime bootstrap slice, not full Android process semantics. It does not yet
+filter ContentProviders by declared process, instantiate the assigned Service/Receiver,
+route Activity launches, implement Binder IPC, or supervise parent death. In particular,
+the current readiness marker confirms Application availability, not that every component
+assigned to this process has been correctly initialized.
+
 ### Shared app data for same-APK processes
 
 A same-APK secondary process must attach to the owning app instance's data slot rather
