@@ -97,7 +97,19 @@ class ContentProviderStartupTest {
     assertFalse("OtherProcessProvider.onCreate must not run at startup", OtherProcessProvider.created)
 
     val reply = ctx.contentResolver.call(uri, "ping", null, null)
+    val appMarker = ctx.filesDir.resolve("other-process-application-started")
     val callMarker = ctx.filesDir.resolve("other-process-provider-call")
+    val slot = ctx.filesDir.parentFile!!.name
+    val endpointRoot = Path.of(System.getProperty("apksim.cacheRoot"))
+      .resolve("work").resolve("provider-endpoints").resolve(slot)
+    val endpointManifest = Class.forName("dev.apksim.LocalProviderEndpointStore")
+      .getMethod("manifest", Path::class.java, String::class.java, String::class.java)
+      .invoke(null, endpointRoot, ctx.packageName, "${ctx.packageName}:other") as Path
+    assertTrue(
+      "child provider must start before its Binder call: provider=${marker.takeIf { it.isFile }?.readText()} " +
+        "application=${appMarker.takeIf { it.isFile }?.readText()} endpointManifestExists=${endpointManifest.toFile().isFile}",
+      marker.isFile,
+    )
     assertTrue("remote call must reach the child provider; marker=${callMarker.takeIf { it.isFile }?.readText()}", callMarker.isFile)
     assertNotNull("the remote provider call must return a Bundle; marker=${callMarker.readText()}", reply)
     assertTrue("first resolver use must start the secondary process and create its provider", marker.isFile)
