@@ -10,7 +10,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Verifies that the runtime can create and supervise a real OS child JVM (not Android component semantics yet). */
+/** Verifies OS child JVM supervision, real same-APK bootstrap, and process-scoped provider startup. */
 class ChildJvmLauncherTest {
   @Test
   fun startsDistinctJvmWithExplicitProcessIdentityAndReapsIt() {
