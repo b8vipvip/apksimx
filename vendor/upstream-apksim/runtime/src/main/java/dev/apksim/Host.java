@@ -202,6 +202,11 @@ public class Host {
     Timing.detail("got-application");
     if (Boolean.getBoolean("apksim.childBootstrap")) {
       String processName = System.getProperty("apksim.processName", app.getPackageName());
+      String endpointDir = System.getProperty("apksim.providerEndpointDir");
+      if (endpointDir == null || endpointDir.isBlank()) {
+        throw new IllegalStateException("child process is missing its shared provider endpoint directory");
+      }
+      LocalProviderEndpointStore.publishCurrentProcess(app, Path.of(endpointDir), AppInfo.providerRouteRegistry());
       System.out.println("APKSIM_CHILD_PROCESS_READY pid=" + ProcessHandle.current().pid()
           + " process=" + processName + " package=" + app.getPackageName()
           + " application=" + app.getClass().getName());
