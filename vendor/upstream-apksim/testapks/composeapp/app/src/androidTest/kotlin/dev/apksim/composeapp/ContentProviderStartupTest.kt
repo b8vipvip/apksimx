@@ -1,6 +1,7 @@
 package dev.apksim.composeapp
 
 import android.app.Application
+import android.content.ContentProviderOperation
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
