@@ -19,6 +19,48 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
   private static final String READY_PREFIX = "APKSIM_CHILD_PROCESS_READY ";
   private final ChildJvmLauncher jvms = new ChildJvmLauncher();
 
+  private static final class CoordinatedChild implements ProviderProcessCoordinator.ChildProcess {
+    final ChildJvmLauncher.ManagedProcess process;
+    final Path outputLog;
+
+    CoordinatedChild(ChildJvmLauncher.ManagedProcess process, Path outputLog) {
+      this.process = process;
+      this.outputLog = outputLog;
+    }
+
+    @Override public long pid() { return process.pid(); }
+    @Override public boolean isAlive() { return process.isAlive(); }
+    @Override public void stop() { process.destroy(); }
+  }
+
+  /**
+   * Build a single-flight, on-demand process coordinator backed by this real child-JVM launcher.
+   * The coordinator waits for the child's normal Application READY marker before reporting READY.
+   */
+  public ProviderProcessCoordinator coordinator(
+      ProcessExecutionPlan plan, Path apk, Path cacheRoot, String dataSlot, Path logRoot) {
+    if (logRoot == null) throw new IllegalArgumentException("child process log root is required");
+    return new ProviderProcessCoordinator(plan, new ProviderProcessCoordinator.Starter() {
+      @Override
+      public ProviderProcessCoordinator.ChildProcess start(String processName) throws Exception {
+        String file = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(processName.getBytes(java.nio.charset.StandardCharsets.UTF_8))).substring(0, 16);
+        Path log = logRoot.resolve(file + ".log");
+        return new CoordinatedChild(ChildApkProcessLauncher.this.start(
+            plan, processName, apk, cacheRoot, dataSlot, log), log);
+      }
+
+      @Override
+      public void awaitReady(ProviderProcessCoordinator.ChildProcess child, Duration timeout) throws Exception {
+        if (!(child instanceof CoordinatedChild coordinated)) {
+          throw new IllegalArgumentException("child was not created by this APKSIM launcher");
+        }
+        ChildApkProcessLauncher.this.awaitReady(coordinated.process, coordinated.outputLog, timeout);
+      }
+    });
+  }
+
   public ChildJvmLauncher.ManagedProcess start(
       ProcessExecutionPlan plan, String processName, Path apk, Path cacheRoot, String dataSlot, Path outputLog)
       throws IOException {
