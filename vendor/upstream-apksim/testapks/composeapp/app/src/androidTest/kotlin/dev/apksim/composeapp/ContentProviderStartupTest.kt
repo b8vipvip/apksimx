@@ -118,11 +118,13 @@ class ContentProviderStartupTest {
     val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
     firstProcess.destroyForcibly()
     firstProcess.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS)
-    assertNotNull("provider request must recover after the child process exits",
-      ctx.contentResolver.call(uri, "ping", null, null))
+    val recovered = ctx.contentResolver.call(uri, "ping", null, null)
+    assertNotNull("provider request must recover after the child process exits", recovered)
     val replacement = marker.readText().trim().split("|")
     assertEquals("replacement provider must keep the declared process name", "${ctx.packageName}:other", replacement[0])
     assertNotEquals("crashed child must be replaced by a new OS process", firstPid, replacement[1].toLong())
+    assertEquals("recovered Binder reply must come from the replacement child",
+      replacement[1].toInt(), recovered!!.getInt("pid"))
     assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
   }
 }
