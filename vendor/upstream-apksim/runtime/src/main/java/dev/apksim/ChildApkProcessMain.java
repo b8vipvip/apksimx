@@ -32,10 +32,6 @@ public final class ChildApkProcessMain {
     if (!processName.matches(qualifiedProcess)) {
       throw new IllegalArgumentException("invalid process name: " + processName);
     }
-    if (!(processName.equals(packageName) || processName.startsWith(packageName + ":")
-        || processName.matches(qualifiedProcess))) {
-      throw new IllegalArgumentException("process name is not a valid Android process identifier: " + processName);
-    }
     if (!dataSlot.matches("[a-z][a-z0-9-]{0,63}")) throw new IllegalArgumentException("invalid data slot: " + dataSlot);
 
     // Storage.initScratch expects a PID-named directory under cacheRoot/work/tmp. Keeping each
