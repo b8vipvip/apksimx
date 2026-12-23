@@ -27,7 +27,7 @@ class OtherProcessProvider : ContentProvider() {
   override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor {
     return MatrixCursor(arrayOf("value", "pid", "process")).apply {
       val current = value
-      if (current != null) addRow(arrayOf(current, android.os.Process.myPid(), android.os.Process.myProcessName()))
+      if (current != null) addRow(arrayOf<Any?>(current, android.os.Process.myPid(), android.os.Process.myProcessName()))
     }
   }
 
