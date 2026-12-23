@@ -55,6 +55,22 @@ class ProviderRouteRegistryTest {
   }
 
   @Test
+  fun activeApkManifestPublishesLifecycleAndSecondaryProcessAuthorities() {
+    val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+    val appInfo = Class.forName("dev.apksim.AppInfo")
+    val getter = appInfo.getDeclaredMethod("providerRouteRegistry").apply { isAccessible = true }
+    val registry = getter.invoke(null)
+    val find = registry.javaClass.getMethod("find", String::class.java)
+    val lifecycle = find.invoke(registry, "${context.packageName}.lifecycle")
+    val secondary = find.invoke(registry, "${context.packageName}.otherprocess")
+    assertNotNull("launch APK lifecycle provider must be registered", lifecycle)
+    assertNotNull("launch APK secondary provider must be registered", secondary)
+    assertEquals(context.packageName, lifecycle.javaClass.getMethod("processName").invoke(lifecycle))
+    assertEquals("${context.packageName}:other", secondary.javaClass.getMethod("processName").invoke(secondary))
+    assertFalse(secondary.javaClass.getMethod("exported").invoke(secondary) as Boolean)
+  }
+
+  @Test
   fun rejectsDuplicateAuthoritiesInsteadOfSilentlyRoutingToWrongProvider() {
     val first = ProviderInfo().apply {
       name = "com.example.app.FirstProvider"
