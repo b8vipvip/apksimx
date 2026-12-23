@@ -13,6 +13,11 @@ import android.os.Bundle
 class OtherProcessProvider : ContentProvider() {
   override fun onCreate(): Boolean {
     created = true
+    // The parent test process cannot observe this JVM's statics. Persist a process/PID marker
+    // in the shared app data slot so the integration test can prove this provider ran here.
+    context?.filesDir?.resolve("other-process-provider-ready")?.writeText(
+      "${android.os.Process.myProcessName()}|${android.os.Process.myPid()}"
+    )
     return true
   }
 
