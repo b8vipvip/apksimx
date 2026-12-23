@@ -154,7 +154,8 @@ final class Storage {
     }
     Path leases = dir.resolve(".process-locks");
     Files.createDirectories(leases);
-    Path leasePath = leases.resolve(ProcessHandle.current().pid() + ".lock");
+    // A unique token prevents PID reuse from racing stale-file reclamation and locking an unlinked inode.
+    Path leasePath = leases.resolve(ProcessHandle.current().pid() + "-" + java.util.UUID.randomUUID() + ".lock");
     FileChannel channel = FileChannel.open(leasePath, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
     FileLock lease;
     try {
