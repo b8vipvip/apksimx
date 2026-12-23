@@ -5,6 +5,8 @@ import static org.robolectric.util.reflector.Reflector.reflector;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ComponentInfo;
 import android.content.pm.PackageParser;
+import android.content.pm.ProviderInfo;
+import java.util.ArrayList;
 import java.io.File;
 import java.nio.file.Path;
 import java.util.List;
@@ -45,15 +47,40 @@ public class ShadowSimPackageParser {
     ApplicationInfo app = pkg.applicationInfo;
     if (app == null) return;
     app.flags |= ApplicationInfo.FLAG_INSTALLED;
-    if (app.processName == null) app.processName = pkg.packageName;
-    for (PackageParser.Activity a : pkg.activities) inProcess(a.info, app);
-    for (PackageParser.Activity r : pkg.receivers) inProcess(r.info, app);
-    for (PackageParser.Service s : pkg.services) inProcess(s.info, app);
-    for (PackageParser.Provider p : pkg.providers) inProcess(p.info, app);
+    String declaredAppProcess = app.processName == null ? pkg.packageName : app.processName;
+    if (app.processName == null) app.processName = declaredAppProcess;
+    List<ComponentInfo> components = new ArrayList<>();
+    for (PackageParser.Activity a : pkg.activities) components.add(a.info);
+    for (PackageParser.Activity r : pkg.receivers) components.add(r.info);
+    for (PackageParser.Service s : pkg.services) components.add(s.info);
+    for (PackageParser.Provider p : pkg.providers) components.add(p.info);
+    applyProcessIdentity(app, components, System.getProperty("apksim.processName"));
   }
 
-  private static void inProcess(ComponentInfo component, ApplicationInfo app) {
-    if (component.processName == null) component.processName = app.processName;
+  /**
+   * Keep each component's manifest-assigned process, then expose the JVM's actual process on its
+   * ApplicationInfo. A multiprocess provider is local to every app process that loads this APK.
+   */
+  static void applyProcessIdentity(
+      ApplicationInfo app, List<? extends ComponentInfo> components, String runtimeProcessName) {
+    if (app == null) return;
+    String declaredAppProcess = app.processName == null || app.processName.isBlank()
+        ? app.packageName : app.processName;
+    if (declaredAppProcess == null || declaredAppProcess.isBlank()) {
+      throw new IllegalArgumentException("application package/process identity is missing");
+    }
+    for (ComponentInfo component : components) {
+      if (component.processName == null || component.processName.isBlank()) {
+        component.processName = declaredAppProcess;
+      }
+    }
+    if (runtimeProcessName == null || runtimeProcessName.isBlank()) return;
+    for (ComponentInfo component : components) {
+      if (component instanceof ProviderInfo provider && provider.multiprocess) {
+        provider.processName = runtimeProcessName;
+      }
+    }
+    app.processName = runtimeProcessName;
   }
 
   /**
