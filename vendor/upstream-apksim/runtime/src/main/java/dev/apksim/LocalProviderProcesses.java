@@ -34,8 +34,15 @@ final class LocalProviderProcesses {
     if (Boolean.getBoolean("apksim.childBootstrap")) return;
     if (session != null) return;
 
-    ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
-    ProviderRouteRegistry routes = AppInfo.providerRouteRegistry();
+    ProcessExecutionPlan plan;
+    ProviderRouteRegistry routes;
+    try {
+      plan = AppInfo.processExecutionPlan();
+      routes = AppInfo.providerRouteRegistry();
+    } catch (IllegalStateException manifestNotReady) {
+      // Some framework-only and isolated test launches have no installed APK process plan.
+      return;
+    }
     String current = System.getProperty("apksim.processName", app.getPackageName());
     if (!plan.mainProcess().equals(current)) return;
     boolean hasSecondaryProvider = routes.routes().values().stream()
