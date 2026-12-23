@@ -238,7 +238,13 @@ final class RemoteProviders {
 
     /** One call: null when the provider is unknown here, or its app went during the call (as a device's resolver). */
     private Parcel call(Uri uri, int code, Parcel data) {
-      IBinder b = binder(uri);
+      IBinder b;
+      try {
+        b = binder(uri);
+      } catch (RuntimeException failure) {
+        data.recycle();
+        throw failure;
+      }
       if (b == null) {
         data.recycle();
         // A provider this app cannot see is unknown to it: query and getType answer null, the rest throw, as a device's
