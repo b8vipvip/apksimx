@@ -129,6 +129,29 @@ final class RemoteProviders {
     }
   }
 
+  /**
+   * Install resolver-side proxies for providers declared in a secondary process of this same APK.
+   * The proxy is local to the parent process; its Binder target is acquired lazily from the child.
+   */
+  static void installLocalProcessProviders(Application app, ProviderRouteRegistry registry) {
+    String mainProcess = registry.mainProcess();
+    for (ProviderRouteRegistry.Route route : registry.routes().values()) {
+      if (route.multiprocess() || route.processName().equals(mainProcess)) continue;
+      Remote remote = new Remote(route);
+      ProviderInfo info = new ProviderInfo();
+      info.authority = route.authority();
+      info.packageName = route.packageName();
+      info.name = route.className();
+      // This is an in-process resolver proxy, not the provider's security boundary. The remote Stub
+      // enforces the real manifest exported/read/write/URI-grant policy in the provider process.
+      info.exported = true;
+      info.enabled = true;
+      info.applicationInfo = app.getApplicationInfo();
+      remote.attachInfo(app, info);
+      ShadowContentResolver.registerProviderInternal(route.authority(), remote);
+    }
+  }
+
   /** URIs other apps granted this one (kept here only to reach an app this one cannot otherwise see). */
   private static final List<Grant> received = new CopyOnWriteArrayList<>();
 
@@ -145,12 +168,22 @@ final class RemoteProviders {
     final String pkg;
     final SystemLink.PeerProvider decl;
     final boolean visible;
+    final ProviderRouteRegistry.Route localRoute;
     private IBinder binder;
 
     Remote(String pkg, SystemLink.PeerProvider decl, boolean visible) {
       this.pkg = pkg;
       this.decl = decl;
       this.visible = visible;
+      this.localRoute = null;
+    }
+
+    Remote(ProviderRouteRegistry.Route route) {
+      this.pkg = route.packageName();
+      this.decl = new SystemLink.PeerProvider(route.className(), List.of(route.authority()),
+          route.exported(), route.grantUriPermissions(), route.readPermission(), route.writePermission());
+      this.visible = true;
+      this.localRoute = route;
     }
 
     @Override
@@ -172,6 +205,13 @@ final class RemoteProviders {
 
     /** The provider's binder, asked for on first use and again after its app ended; null if the app does not answer. */
     private IBinder binder(Uri uri) {
+      if (localRoute != null) {
+        synchronized (this) {
+          // Revalidate the child process on every resolver acquisition. BinderProxy.isBinderAlive()
+          // alone cannot detect an endpoint that died before its first post-crash transaction.
+          return binder = LocalProviderProcesses.acquire(localRoute);
+        }
+      }
       // As acquireProvider: an app this one cannot see has no providers for it, unless it granted one of their URIs
       // (a grant makes the granter visible), and one that is not exported is reached only by a holder of a grant of it.
       // Which URIs a grant covers is for the provider's app to check, call by call.
@@ -198,7 +238,13 @@ final class RemoteProviders {
 
     /** One call: null when the provider is unknown here, or its app went during the call (as a device's resolver). */
     private Parcel call(Uri uri, int code, Parcel data) {
-      IBinder b = binder(uri);
+      IBinder b;
+      try {
+        b = binder(uri);
+      } catch (RuntimeException failure) {
+        data.recycle();
+        throw failure;
+      }
       if (b == null) {
         data.recycle();
         // A provider this app cannot see is unknown to it: query and getType answer null, the rest throw, as a device's
@@ -218,6 +264,11 @@ final class RemoteProviders {
         reply.recycle();
         synchronized (this) {
           binder = null;
+        }
+        if (localRoute != null) {
+          // A local provider write may have reached the child before its reply was lost. Surface
+          // the ambiguous outcome instead of translating it into a false null/zero success.
+          throw new IllegalStateException("same-APK provider process failed during " + uri, e);
         }
         return null;
       } catch (RuntimeException e) {
@@ -473,7 +524,7 @@ final class RemoteProviders {
             reachable(caller, uri);
             String method = data.readString(), arg = data.readString();
             Bundle extras = data.readBundle(provider.getContext().getClassLoader());
-            Bundle r = provider.call(uri.getAuthority(), method, arg, extras);
+            Bundle r = provider.call(method, arg, extras);
             reply.writeNoException();
             reply.writeBundle(r);
           }
@@ -520,6 +571,7 @@ final class RemoteProviders {
      * holds a grant of it, as acquireProvider would have refused any other.
      */
     private void reachable(String caller, Uri uri) {
+      if (provider.getContext() != null && provider.getContext().getPackageName().equals(caller)) return;
       if (info.exported) return;
       if (caller != null && grantedAny(grants, caller, java.util.Arrays.asList(info.authority.split(";")))) return;
       throw new SecurityException("Permission Denial: opening provider " + info.name + " from " + (caller == null ? "uid " + Binder.getCallingUid() : caller)
@@ -528,6 +580,8 @@ final class RemoteProviders {
 
     /** ContentProvider.Transport's checks for a call from another app's package. */
     private void check(String caller, Uri uri, boolean write) {
+      // Sibling processes of the same APK share its UID and may access its own non-exported providers.
+      if (provider.getContext() != null && provider.getContext().getPackageName().equals(caller)) return;
       int mode = write ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : Intent.FLAG_GRANT_READ_URI_PERMISSION;
       String permission = write ? info.writePermission : info.readPermission;
       if (caller != null) {

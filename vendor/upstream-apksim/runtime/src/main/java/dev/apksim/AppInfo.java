@@ -1,5 +1,6 @@
 package dev.apksim;
 
+import android.content.pm.ProviderInfo;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -38,7 +39,8 @@ final class AppInfo {
   }
 
   private record ParsedManifest(Path apk, Path manifestFile, String pkg, String applicationName, String process,
-      String appComponentFactory, int minSdk, int targetSdk, List<ReceiverSpec> receivers, List<ProcessExecutionPlan.Component> processComponents) {}
+      String appComponentFactory, int minSdk, int targetSdk, List<ReceiverSpec> receivers,
+      List<ProcessExecutionPlan.Component> processComponents, List<ProviderInfo> providers) {}
 
   private AppInfo() {}
 
@@ -182,6 +184,7 @@ final class AppInfo {
     Map<String, ActivityEntry> activities = new LinkedHashMap<>();
     List<ActivityEntry> activityOrder = new ArrayList<>();
     List<ReceiverSpec> receivers = new ArrayList<>();
+    List<ProviderInfo> providers = new ArrayList<>();
     List<ProcessExecutionPlan.Component> processComponents = new ArrayList<>();
     Set<String> seeds = new LinkedHashSet<>();
     KnownGaps.Declared ignored = new KnownGaps.Declared();
@@ -224,6 +227,26 @@ final class AppInfo {
               addSeed(seeds, pkgRef[0], name);
               if (!name.isEmpty()) processComponents.add(new ProcessExecutionPlan.Component(
                   "provider", fullName(pkgRef[0], name), attrs.get(NS + "process")));
+              if (!name.isEmpty()) {
+                ProviderInfo info = new ProviderInfo();
+                info.packageName = pkgRef[0];
+                info.name = fullName(pkgRef[0], name);
+                info.authority = attrs.get(NS + "authorities");
+                info.processName = attrs.get(NS + "process");
+                String exported = attrs.get(NS + "exported");
+                // Android defaults provider exported to true only for targetSdk <= 16.
+                info.exported = exported == null || exported.isEmpty()
+                    ? targetSdk[0] <= 16 : Boolean.parseBoolean(exported);
+                String permission = attrs.get(NS + "permission");
+                info.readPermission = attrs.get(NS + "readPermission");
+                info.writePermission = attrs.get(NS + "writePermission");
+                if (info.readPermission == null || info.readPermission.isEmpty()) info.readPermission = permission;
+                if (info.writePermission == null || info.writePermission.isEmpty()) info.writePermission = permission;
+                info.grantUriPermissions = Boolean.parseBoolean(attrs.getOrDefault(NS + "grantUriPermissions", "false"));
+                info.multiprocess = Boolean.parseBoolean(attrs.getOrDefault(NS + "multiprocess", "false"));
+                info.enabled = true;
+                providers.add(info);
+              }
             }
           }
           case "service" -> {
@@ -300,7 +323,10 @@ final class AppInfo {
     });
 
     parsed = new ParsedManifest(apk, manifest, pkgRef[0], appNameRef[0], processRef[0], appFactoryRef[0], minSdk[0],
-        targetSdk[0], List.copyOf(receivers), List.copyOf(processComponents));
+        targetSdk[0], List.copyOf(receivers), List.copyOf(processComponents), List.copyOf(providers));
+    // Publish the authority routing table from the same binary-manifest pass used by process planning.
+    // Host installs resolver proxies before Application.onCreate; it must not silently skip when no registry exists.
+    publishProviderRouteRegistry(ProviderRouteRegistry.fromProviderInfos(pkgRef[0], processRef[0], providers));
 
     if (needWrite && xml != null) {
       // Written beside it and renamed: processes started together (instrument.py --isolate) read it while others write.

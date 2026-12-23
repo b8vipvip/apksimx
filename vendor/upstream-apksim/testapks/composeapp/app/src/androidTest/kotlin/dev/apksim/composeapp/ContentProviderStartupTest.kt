@@ -1,13 +1,16 @@
 package dev.apksim.composeapp
 
+import android.app.Application
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.nio.file.Path
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -79,28 +82,117 @@ class ContentProviderStartupTest {
     assertEquals(1, ctx.contentResolver.delete(uri, null, null))
   }
 
-  // A provider declared with android:process=":other" must never run its onCreate in the app's main process,
-  // neither at startup nor when the main process calls its authority (issue 799).
+  // A provider declared with android:process=":other" must start lazily in a distinct child JVM and answer
+  // ContentResolver calls through the same-APK Binder endpoint, never in the main process (issue 799).
   @Test
-  fun otherProcessProviderIsNotCreatedInMainProcessOnFirstUse() {
+  fun otherProcessProviderStartsOnFirstUseAndAnswersThroughBinder() {
     val ctx = ApplicationProvider.getApplicationContext<Context>()
     val authority = "${ctx.packageName}.otherprocess"
     val uri = Uri.parse("content://$authority")
+    val marker = ctx.filesDir.resolve("other-process-provider-ready")
+    marker.delete()
     val info = ctx.packageManager.resolveContentProvider(authority, 0)
     assertNotNull("the secondary-process provider declaration must remain discoverable", info)
     assertEquals("${ctx.packageName}:other", info!!.processName)
-    assertEquals(
-      "the current runtime must report its actual main process, not pretend the provider has a separate PID",
-      ctx.packageName,
-      android.os.Process.myProcessName(),
-    )
+    assertEquals(ctx.packageName, android.os.Process.myProcessName())
     assertFalse("OtherProcessProvider.onCreate must not run at startup", OtherProcessProvider.created)
-    try {
-      ctx.contentResolver.call(uri, "ping", null, null)
-    } catch (_: IllegalArgumentException) {
-      // Unknown authority is expected when the other process is not running.
+
+    val appInfo = Class.forName("dev.apksim.AppInfo")
+    val registry = appInfo.getDeclaredMethod("providerRouteRegistry").apply { isAccessible = true }.invoke(null)
+    val route = registry.javaClass.getMethod("find", String::class.java).invoke(registry, authority)
+    assertNotNull("AppInfo must publish the APK's provider route registry before Host startup", route)
+    assertEquals("${ctx.packageName}:other", route.javaClass.getMethod("processName").invoke(route))
+
+    // Instrumentation tests do not run Host.run(); reproduce its data-slot and resolver-proxy bootstrap explicitly.
+    val host = Class.forName("dev.apksim.Host")
+    host.getDeclaredMethod("usePersistentDataDir", Application::class.java).apply { isAccessible = true }.invoke(null, ctx)
+    val localProcesses = Class.forName("dev.apksim.LocalProviderProcesses")
+    localProcesses.getDeclaredMethod("install", Application::class.java).apply { isAccessible = true }.invoke(null, ctx)
+    val shadowResolver = Class.forName("org.robolectric.shadows.ShadowContentResolver")
+    val resolverProvider = shadowResolver.getMethod("getProvider", Uri::class.java).invoke(null, uri)
+    assertEquals("dev.apksim.RemoteProviders\$Remote", resolverProvider.javaClass.name)
+
+    val reply = ctx.contentResolver.call(uri, "ping", null, null)
+    val appMarker = ctx.filesDir.resolve("other-process-application-started")
+    val callMarker = ctx.filesDir.resolve("other-process-provider-call")
+    // Host.dataDir() is the real target of Robolectric's data-dir symlink; filesDir.parentFile is only the link name.
+    val dataDir = host.getDeclaredMethod("dataDir").apply { isAccessible = true }.invoke(null) as Path
+    val slot = dataDir.fileName.toString()
+    val endpointRoot = Path.of(System.getProperty("apksim.cacheRoot"))
+      .resolve("work").resolve("provider-endpoints").resolve(slot)
+    val endpointManifest = Class.forName("dev.apksim.LocalProviderEndpointStore")
+      .getMethod("manifest", Path::class.java, String::class.java, String::class.java)
+      .invoke(null, endpointRoot, ctx.packageName, "${ctx.packageName}:other") as Path
+    assertTrue(
+      "child provider must start before its Binder call: provider=${marker.takeIf { it.isFile }?.readText()} " +
+        "application=${appMarker.takeIf { it.isFile }?.readText()} endpointManifestExists=${endpointManifest.toFile().isFile}",
+      marker.isFile,
+    )
+    assertTrue("remote call must reach the child provider; marker=${callMarker.takeIf { it.isFile }?.readText()}", callMarker.isFile)
+    assertNotNull("the remote provider call must return a Bundle; marker=${callMarker.readText()}", reply)
+    assertTrue("first resolver use must start the secondary process and create its provider", marker.isFile)
+    val identity = marker.readText().trim().split("|")
+    assertEquals("Binder reply must come from the child process", identity[1].toInt(), reply!!.getInt("pid"))
+    assertEquals("Binder reply must preserve the manifest process identity",
+      "${ctx.packageName}:other", reply!!.getString("process"))
+    assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
+    fun endpointIdentity(): String {
+      val root = Path.of(System.getProperty("apksim.cacheRoot"))
+        .resolve("work").resolve("provider-endpoints").resolve(slot)
+      val store = Class.forName("dev.apksim.LocalProviderEndpointStore")
+      val endpoints = store.getMethod("read", Path::class.java, String::class.java, String::class.java)
+        .invoke(null, root, ctx.packageName, "${ctx.packageName}:other") as Map<*, *>
+      val endpoint = endpoints[authority] ?: throw AssertionError("provider endpoint manifest lost $authority")
+      return "${endpoint.javaClass.getMethod("endpoint").invoke(endpoint)}#${endpoint.javaClass.getMethod("handle").invoke(endpoint)}"
     }
-    ctx.contentResolver.query(uri, null, null, null, null)?.close()
-    assertFalse("OtherProcessProvider.onCreate must not run in the main process on first use", OtherProcessProvider.created)
+    val firstEndpoint = endpointIdentity()
+    assertEquals(2, identity.size)
+    assertEquals("vnd.android.cursor.item/vnd.apksim.process", ctx.contentResolver.getType(uri))
+    ctx.contentResolver.query(uri, arrayOf("value", "pid", "process"), null, null, null).use { cursor ->
+      assertNotNull(cursor)
+      assertTrue("secondary provider query must return its row", cursor!!.moveToFirst())
+      assertEquals("ready", cursor.getString(0))
+      assertEquals(identity[1].toInt(), cursor.getInt(1))
+      assertEquals("${ctx.packageName}:other", cursor.getString(2))
+    }
+    val inserted = ContentValues().apply { put("value", "inserted") }
+    assertEquals(uri.buildUpon().appendPath("1").build(), ctx.contentResolver.insert(uri, inserted))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("inserted", cursor.getString(0))
+    }
+    val updated = ContentValues().apply { put("value", "updated") }
+    assertEquals(1, ctx.contentResolver.update(uri, updated, null, null))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("updated", cursor.getString(0))
+    }
+    assertEquals(1, ctx.contentResolver.delete(uri, null, null))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertFalse(cursor!!.moveToFirst())
+    }
+    assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid().toLong())
+    assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
+
+    // A second call reuses the ready child process rather than launching another generation.
+    assertNotNull(ctx.contentResolver.call(uri, "ping", null, null))
+    val firstPid = identity[1].toLong()
+    assertEquals("a healthy child must be reused", firstPid,
+      marker.readText().trim().split("|")[1].toLong())
+
+    // Kill the real child JVM. The next resolver acquisition must observe the dead generation,
+    // launch a replacement, and use its new endpoint key even if the OS reuses the old port.
+    val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
+    firstProcess.destroyForcibly()
+    firstProcess.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS)
+    val recovered = ctx.contentResolver.call(uri, "ping", null, null)
+    assertNotNull("provider request must recover after the child process exits", recovered)
+    val replacement = marker.readText().trim().split("|")
+    assertEquals("replacement provider must keep the declared process name", "${ctx.packageName}:other", replacement[0])
+    assertNotEquals("replacement child must publish a fresh Binder endpoint generation",
+      firstEndpoint, endpointIdentity())
+    assertEquals("recovered Binder reply must come from the replacement child",
+      replacement[1].toInt(), recovered!!.getInt("pid"))
+    assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
   }
 }

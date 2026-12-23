@@ -32,6 +32,8 @@ open class ComposeApp : Application() {
    * before onCreate: apksim must crash as a device does, FATAL EXCEPTION and the process ended (issue 104).
    */
   override fun attachBaseContext(base: android.content.Context) {
+    // Each Android process gets a fresh provider-init trace before manifest providers are created.
+    InitOrderProviderTrace.events.clear()
     super.attachBaseContext(base)
     brightnessAtAttach = try { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) } catch (e: Settings.SettingNotFoundException) { null }
     statAtAttach = readProc("stat")
