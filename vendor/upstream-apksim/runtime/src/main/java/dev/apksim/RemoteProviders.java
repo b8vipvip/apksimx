@@ -5,6 +5,8 @@ import android.content.ClipData;
 import android.content.ContentProvider;
 import android.content.ContentResolver;
 import android.content.ContentValues;
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
