@@ -30,7 +30,8 @@ public class ShadowSimPackageParser {
   @Implementation
   protected PackageParser.Package parsePackage(File packageFile, int flags) throws PackageParser.PackageParserException {
     PackageParser.Package pkg = reflector(Parser.class, real).parsePackage(packageFile, flags);
-    if (pkg != null) addInstalled(pkg, isLaunchApk(packageFile) ? System.getProperty("apksim.processName") : null);
+    boolean launchApk = isLaunchApk(packageFile);
+    if (pkg != null) addInstalled(pkg, launchApk ? System.getProperty("apksim.processName") : null, launchApk);
     if (pkg != null) addSplits(pkg, packageFile);
     if (pkg != null) addNativeLibraryDir(pkg, packageFile);
     return pkg;
@@ -43,7 +44,7 @@ public class ShadowSimPackageParser {
    * the package manager, which is the app's own object unless the framework had a reason to copy it: with
    * {@code <meta-data>} on the application, the app's getApplicationInfo() had neither (issue 896).
    */
-  private static void addInstalled(PackageParser.Package pkg, String runtimeProcessName) {
+  private static void addInstalled(PackageParser.Package pkg, String runtimeProcessName, boolean launchApk) {
     ApplicationInfo app = pkg.applicationInfo;
     if (app == null) return;
     app.flags |= ApplicationInfo.FLAG_INSTALLED;
@@ -55,6 +56,12 @@ public class ShadowSimPackageParser {
     for (PackageParser.Activity r : pkg.receivers) components.add(r.info);
     for (PackageParser.Service s : pkg.services) components.add(s.info);
     for (PackageParser.Provider p : pkg.providers) components.add(p.info);
+    if (launchApk) {
+      List<ProviderInfo> providers = new ArrayList<>();
+      for (PackageParser.Provider provider : pkg.providers) providers.add(provider.info);
+      AppInfo.publishProviderRouteRegistry(
+          ProviderRouteRegistry.fromProviderInfos(app.packageName, declaredAppProcess, providers));
+    }
     applyProcessIdentity(app, components, runtimeProcessName);
   }
 
