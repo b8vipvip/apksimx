@@ -80,9 +80,11 @@ final class RemoteBinders {
   private static final Map<IBinder, Integer> handles = new IdentityHashMap<>();
   private static final AtomicInteger nextHandle = new AtomicInteger(1);
   /** Connections by the endpoint port they reach (made here to call out). */
-  private static final Map<Integer, Conn> out = new ConcurrentHashMap<>();
+  private static final Map<Endpoint, Conn> out = new ConcurrentHashMap<>();
   /** Proxies by endpoint and handle: the same remote binder is the same proxy, as with BinderProxy. */
-  private static final Map<Long, Proxy> proxies = new HashMap<>();
+  private record Endpoint(int port, long key) {}
+  private record EndpointHandle(int port, long key, int handle) {}
+  private static final Map<EndpointHandle, Proxy> proxies = new HashMap<>();
   private static final ExecutorService pool = Executors.newCachedThreadPool(r -> {
     Thread t = new Thread(r, "apksim-binder");
     t.setDaemon(true);
@@ -168,19 +170,20 @@ final class RemoteBinders {
       if (b != null) return b;
     }
     synchronized (proxies) {
-      return proxies.computeIfAbsent(((long) port << 32) | (handle & 0xffffffffL), k -> new Proxy(port, key, handle));
+      return proxies.computeIfAbsent(new EndpointHandle(port, key, handle), k -> new Proxy(port, key, handle));
     }
   }
 
   private static Conn connect(int port, long key) throws IOException {
-    Conn c = out.get(port);
+    Endpoint endpoint = new Endpoint(port, key);
+    Conn c = out.get(endpoint);
     if (c != null && !c.closed) return c;
     synchronized (out) {
-      c = out.get(port);
+      c = out.get(endpoint);
       if (c != null && !c.closed) return c;
       Socket s = new Socket(InetAddress.getLoopbackAddress(), port);
       c = new Conn(s, port, key);
-      out.put(port, c);
+      out.put(endpoint, c);
       c.start();
       return c;
     }
@@ -192,6 +195,7 @@ final class RemoteBinders {
   private static final class Conn {
     final Socket socket;
     final int port;  // the endpoint it reaches, or -1 for one accepted here
+    final long key;
     final DataOutputStream os;
     final DataInputStream is;
     final Map<Integer, CompletableFuture<Object[]>> waiting = new ConcurrentHashMap<>();
@@ -210,6 +214,7 @@ final class RemoteBinders {
     Conn(Socket s, int port, long key) throws IOException {
       this.socket = s;
       this.port = port;
+      this.key = key;
       s.setTcpNoDelay(true);
       os = new DataOutputStream(new BufferedOutputStream(s.getOutputStream(), 1 << 16));
       is = new DataInputStream(new BufferedInputStream(s.getInputStream(), 1 << 16));
@@ -348,20 +353,23 @@ final class RemoteBinders {
       for (CompletableFuture<Object[]> f : waiting.values()) f.completeExceptionally(new EOFException());
       waiting.clear();
       if (port >= 0) {
-        out.remove(port, this);
-        died(port);
+        out.remove(new Endpoint(port, key), this);
+        died(port, key);
       }
     }
   }
 
   /** Every proxy to the endpoint at PORT is dead: their death recipients are told, on a binder thread. */
-  private static void died(int port) {
+  private static void died(int port, long key) {
     List<Proxy> dead = new ArrayList<>();
     synchronized (proxies) {
-      for (Proxy p : proxies.values()) if (p.port == port) dead.add(p);
-      proxies.values().removeAll(dead);
+      for (Map.Entry<EndpointHandle, Proxy> entry : proxies.entrySet()) {
+        EndpointHandle endpoint = entry.getKey();
+        if (endpoint.port() == port && endpoint.key() == key) dead.add(entry.getValue());
+      }
+      for (Proxy proxy : dead) proxies.values().remove(proxy);
     }
-    for (Proxy p : dead) p.die();
+    for (Proxy proxy : dead) proxy.die();
   }
 
   // ---------------------------------------------------------------- who is calling
