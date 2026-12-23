@@ -111,6 +111,9 @@ public final class ChildJvmLauncher implements AutoCloseable {
         System.getProperty("os.name", "").toLowerCase().contains("win") ? "java.exe" : "java");
     List<String> command = new ArrayList<>();
     command.add(java.toString());
+    // Match the production launcher: translated APK bytecode may intentionally omit remote
+    // stack-map frames, so the child must use the same verifier policy as the parent JVM.
+    command.add("-XX:-BytecodeVerificationRemote");
     // MappedClassPath replaces JDK URLClassPath JarLoaders with APKSIM's mapped ZIP readers.
     // Each child is a fresh JVM and must receive the same narrow module opening as the parent.
     // Match the module access required by the normal APKSIM launcher. Robolectric and the
