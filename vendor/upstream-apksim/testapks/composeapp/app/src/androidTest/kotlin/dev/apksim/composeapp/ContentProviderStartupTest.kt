@@ -184,6 +184,20 @@ class ContentProviderStartupTest {
       assertTrue(cursor!!.moveToFirst())
       assertEquals("bulk-second", cursor.getString(0))
     }
+
+    // applyBatch must preserve operation order and return each ContentProviderResult over Binder.
+    val batch = arrayListOf(
+      ContentProviderOperation.newInsert(uri).withValue("value", "batch-first").build(),
+      ContentProviderOperation.newInsert(uri).withValue("value", "batch-second").build(),
+    )
+    val batchResults = ctx.contentResolver.applyBatch(authority, batch)
+    assertEquals(2, batchResults.size)
+    assertEquals(uri.buildUpon().appendPath("1").build(), batchResults[0].uri)
+    assertEquals(uri.buildUpon().appendPath("1").build(), batchResults[1].uri)
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("batch-second", cursor.getString(0))
+    }
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid().toLong())
     assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
 
