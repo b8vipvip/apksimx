@@ -29,6 +29,12 @@ class ProviderRouteRegistryTest {
       exported = true
       multiprocess = false
     }
+    val multi = ProviderInfo().apply {
+      name = "com.example.app.MultiProvider"
+      authority = "com.example.app.multi"
+      processName = "com.example.app"
+      multiprocess = true
+    }
 
     val type = Class.forName("dev.apksim.ProviderRouteRegistry")
     val registry = type.getMethod(
@@ -36,7 +42,7 @@ class ProviderRouteRegistryTest {
       String::class.java,
       String::class.java,
       java.util.List::class.java,
-    ).invoke(null, "com.example.app", "com.example.app", listOf(main, remote))
+    ).invoke(null, "com.example.app", "com.example.app", listOf(main, remote, multi))
 
     val find = type.getMethod("find", String::class.java)
     val mainRoute = find.invoke(registry, "com.example.app.alias")
@@ -52,6 +58,17 @@ class ProviderRouteRegistryTest {
     assertTrue(mainRoute.javaClass.getMethod("grantUriPermissions").invoke(mainRoute) as Boolean)
     assertEquals("com.example.app.READ", mainRoute.javaClass.getMethod("readPermission").invoke(mainRoute))
     assertEquals("com.example.app.WRITE", mainRoute.javaClass.getMethod("writePermission").invoke(mainRoute))
+
+    val routesForProcess = type.getMethod("routesForProcess", String::class.java)
+    val remoteRoutes = routesForProcess.invoke(registry, "com.example.app:remote") as List<*>
+    assertTrue(
+      "android:multiprocess providers must be visible in every app process",
+      remoteRoutes.any { it!!.javaClass.getMethod("authority").invoke(it) == "com.example.app.multi" },
+    )
+    assertTrue(
+      "providers explicitly assigned to another process must not be routed into this process",
+      remoteRoutes.none { it!!.javaClass.getMethod("authority").invoke(it) == "com.example.app.alias" },
+    )
   }
 
   @Test
