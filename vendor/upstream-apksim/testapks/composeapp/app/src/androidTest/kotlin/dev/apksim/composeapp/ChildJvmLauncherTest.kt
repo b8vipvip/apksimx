@@ -88,4 +88,65 @@ class ChildJvmLauncherTest {
       Files.deleteIfExists(log)
     }
   }
+  @Test
+  fun secondaryJvmHoldsSharedDataSlotLeaseUntilItExits() {
+    val root = Files.createTempDirectory("apksim-shared-data-root-")
+    val pkg = "dev.apksim.testlease"
+    val slot = "test-slot"
+    val dataDir = root.resolve("data").resolve(pkg).resolve(slot)
+    Files.createDirectories(dataDir)
+    val ownerChannel = java.nio.channels.FileChannel.open(
+      dataDir.resolve(".lock"),
+      java.nio.file.StandardOpenOption.CREATE,
+      java.nio.file.StandardOpenOption.WRITE,
+    )
+    val ownerLock = ownerChannel.lock()
+    val storage = Class.forName("dev.apksim.Storage")
+    val hasLeases = storage.getDeclaredMethod("hasLiveProcessLeases", java.nio.file.Path::class.java).apply {
+      isAccessible = true
+    }
+    val launcherType = Class.forName("dev.apksim.ChildJvmLauncher")
+    val launcher = launcherType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val log = Files.createTempFile("apksim-shared-data-lease-", ".log")
+    var child: Any? = null
+    try {
+      val start = launcherType.getMethod(
+        "start",
+        String::class.java,
+        String::class.java,
+        java.util.List::class.java,
+        java.nio.file.Path::class.java,
+      )
+      val startedChild = start.invoke(
+        launcher,
+        "$pkg:remote",
+        "dev.apksim.ChildProcessLeaseProbe",
+        listOf(root.toString(), pkg, slot),
+        log,
+      )
+      child = startedChild
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+      while (!Files.readString(log).contains("LEASE_READY") && System.nanoTime() < deadline) {
+        Thread.sleep(25)
+      }
+      val output = Files.readString(log)
+      assertTrue("child did not acquire its shared data lease: $output", output.contains("LEASE_READY"))
+      assertTrue("active child lease must prevent slot reuse", hasLeases.invoke(null, dataDir) as Boolean)
+      startedChild.javaClass.getMethod("destroyForcibly").invoke(startedChild)
+      val wait = startedChild.javaClass.getMethod("waitFor", Long::class.javaPrimitiveType, TimeUnit::class.java)
+      assertTrue("child should terminate", wait.invoke(startedChild, 10L, TimeUnit.SECONDS) as Boolean)
+      assertFalse("dead child lease must be reclaimable", hasLeases.invoke(null, dataDir) as Boolean)
+    } finally {
+      if (child != null) {
+        child.javaClass.getMethod("destroyForcibly").invoke(child)
+      }
+      launcher.close()
+      Files.deleteIfExists(log)
+      ownerLock.release()
+      ownerChannel.close()
+      Files.walk(root).use { paths ->
+        paths.sorted(java.util.Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+      }
+    }
+  }
 }

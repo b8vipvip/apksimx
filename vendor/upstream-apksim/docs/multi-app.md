@@ -23,6 +23,16 @@ requested process name, and process exit/duplicate protection. This proves proce
 supervision only. It does not yet boot the Android app in the child, register components with the
 system broker, route Binder/ContentResolver calls, or reproduce Android UID/storage semantics.
 
+### Shared app data for same-APK processes
+
+A same-APK secondary process must attach to the owning app instance's data slot rather
+than taking another ordinary instance slot. The owner retains the exclusive `.lock`;
+each attached process holds a separate PID-scoped lease under `.process-locks/`.
+When an owner exits unexpectedly, a new ordinary launch will not reuse that slot while
+any secondary-process lease remains active. Stale lease files are reclaimed after their
+OS file locks are released. This is a storage-lifecycle primitive; the child bootstrap
+and Android component dispatch are separate steps.
+
 ### Manifest process execution plan (metadata)
 
 The APK manifest reader now exposes an immutable `ProcessExecutionPlan`: it inventories
