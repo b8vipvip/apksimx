@@ -129,6 +129,29 @@ final class RemoteProviders {
     }
   }
 
+  /**
+   * Install resolver-side proxies for providers declared in a secondary process of this same APK.
+   * The proxy is local to the parent process; its Binder target is acquired lazily from the child.
+   */
+  static void installLocalProcessProviders(Application app, ProviderRouteRegistry registry) {
+    String mainProcess = registry.mainProcess();
+    for (ProviderRouteRegistry.Route route : registry.routes().values()) {
+      if (route.multiprocess() || route.processName().equals(mainProcess)) continue;
+      Remote remote = new Remote(route);
+      ProviderInfo info = new ProviderInfo();
+      info.authority = route.authority();
+      info.packageName = route.packageName();
+      info.name = route.className();
+      // This is an in-process resolver proxy, not the provider's security boundary. The remote Stub
+      // enforces the real manifest exported/read/write/URI-grant policy in the provider process.
+      info.exported = true;
+      info.enabled = true;
+      info.applicationInfo = app.getApplicationInfo();
+      remote.attachInfo(app, info);
+      ShadowContentResolver.registerProviderInternal(route.authority(), remote);
+    }
+  }
+
   /** URIs other apps granted this one (kept here only to reach an app this one cannot otherwise see). */
   private static final List<Grant> received = new CopyOnWriteArrayList<>();
 
@@ -145,12 +168,22 @@ final class RemoteProviders {
     final String pkg;
     final SystemLink.PeerProvider decl;
     final boolean visible;
+    final ProviderRouteRegistry.Route localRoute;
     private IBinder binder;
 
     Remote(String pkg, SystemLink.PeerProvider decl, boolean visible) {
       this.pkg = pkg;
       this.decl = decl;
       this.visible = visible;
+      this.localRoute = null;
+    }
+
+    Remote(ProviderRouteRegistry.Route route) {
+      this.pkg = route.packageName();
+      this.decl = new SystemLink.PeerProvider(route.className(), List.of(route.authority()),
+          route.exported(), route.grantUriPermissions(), route.readPermission(), route.writePermission());
+      this.visible = true;
+      this.localRoute = route;
     }
 
     @Override
@@ -172,6 +205,12 @@ final class RemoteProviders {
 
     /** The provider's binder, asked for on first use and again after its app ended; null if the app does not answer. */
     private IBinder binder(Uri uri) {
+      if (localRoute != null) {
+        synchronized (this) {
+          if (binder != null && binder.isBinderAlive()) return binder;
+          return binder = LocalProviderProcesses.acquire(localRoute);
+        }
+      }
       // As acquireProvider: an app this one cannot see has no providers for it, unless it granted one of their URIs
       // (a grant makes the granter visible), and one that is not exported is reached only by a holder of a grant of it.
       // Which URIs a grant covers is for the provider's app to check, call by call.
