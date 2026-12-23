@@ -86,7 +86,9 @@ public final class ProviderRouteRegistry {
     String normalized = normalizeProcess(packageName, processName);
     List<Route> result = new ArrayList<>();
     for (Route route : byAuthority.values()) {
-      if (route.processName().equals(normalized)) result.add(route);
+      // android:multiprocess providers are instantiated in each application process,
+      // even though PackageParser's declared/default process remains the main process.
+      if (route.multiprocess() || route.processName().equals(normalized)) result.add(route);
     }
     return List.copyOf(result);
   }
