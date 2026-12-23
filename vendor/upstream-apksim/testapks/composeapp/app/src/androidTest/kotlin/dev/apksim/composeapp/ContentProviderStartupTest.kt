@@ -116,6 +116,30 @@ class ContentProviderStartupTest {
     }
     val firstEndpoint = endpointIdentity()
     assertEquals(2, identity.size)
+    assertEquals("vnd.android.cursor.item/vnd.apksim.process", ctx.contentResolver.getType(uri))
+    ctx.contentResolver.query(uri, arrayOf("value", "pid", "process"), null, null, null).use { cursor ->
+      assertNotNull(cursor)
+      assertTrue("secondary provider query must return its row", cursor!!.moveToFirst())
+      assertEquals("ready", cursor.getString(0))
+      assertEquals(identity[1].toInt(), cursor.getInt(1))
+      assertEquals("${ctx.packageName}:other", cursor.getString(2))
+    }
+    val inserted = ContentValues().apply { put("value", "inserted") }
+    assertEquals(uri.buildUpon().appendPath("1").build(), ctx.contentResolver.insert(uri, inserted))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("inserted", cursor.getString(0))
+    }
+    val updated = ContentValues().apply { put("value", "updated") }
+    assertEquals(1, ctx.contentResolver.update(uri, updated, null, null))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("updated", cursor.getString(0))
+    }
+    assertEquals(1, ctx.contentResolver.delete(uri, null, null))
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertFalse(cursor!!.moveToFirst())
+    }
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid())
     assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
 
