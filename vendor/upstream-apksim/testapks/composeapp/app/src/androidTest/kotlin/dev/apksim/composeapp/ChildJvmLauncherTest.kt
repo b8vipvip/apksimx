@@ -64,4 +64,27 @@ class ChildJvmLauncherTest {
       Files.deleteIfExists(log)
     }
   }
+  @Test
+  fun closingLauncherStopsOwnedChildrenAndRejectsNewLaunches() {
+    val type = Class.forName("dev.apksim.ChildJvmLauncher")
+    val launcher = type.getDeclaredConstructor().newInstance() as AutoCloseable
+    val start = type.getMethod("start", String::class.java, String::class.java,
+      java.util.List::class.java, java.nio.file.Path::class.java)
+    val log = Files.createTempFile("apksim-child-close-", ".log")
+    try {
+      val child = start.invoke(launcher, "com.example.app:remote", "dev.apksim.ChildJvmProbe", listOf("sleep"), log)
+      launcher.close()
+      val wait = child.javaClass.getMethod("waitFor", Long::class.javaPrimitiveType, TimeUnit::class.java)
+      assertTrue(wait.invoke(child, 10L, TimeUnit.SECONDS) as Boolean)
+      try {
+        start.invoke(launcher, "com.example.app:remote", "dev.apksim.ChildJvmProbe", emptyList<String>(), log)
+        throw AssertionError("closed launcher accepted a new child")
+      } catch (expected: java.lang.reflect.InvocationTargetException) {
+        assertTrue(expected.cause is IllegalStateException)
+      }
+    } finally {
+      launcher.close()
+      Files.deleteIfExists(log)
+    }
+  }
 }
