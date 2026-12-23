@@ -100,7 +100,7 @@ class ChildJvmLauncherTest {
       isAccessible = true
     }
     val launcherType = Class.forName("dev.apksim.ChildJvmLauncher")
-    val launcher = launcherType.getDeclaredConstructor().newInstance()
+    val launcher = launcherType.getDeclaredConstructor().newInstance() as AutoCloseable
     val log = Files.createTempFile("apksim-shared-data-lease-", ".log")
     try {
       val start = launcherType.getMethod("start", String::class.java, String::class.java,
