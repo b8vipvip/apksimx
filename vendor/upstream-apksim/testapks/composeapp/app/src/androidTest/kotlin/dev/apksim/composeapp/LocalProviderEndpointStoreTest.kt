@@ -80,6 +80,6 @@ class LocalProviderEndpointStoreTest {
     val type = Class.forName("dev.apksim.RemoteBinders")
     val method = type.getDeclaredMethod("packageOf", Int::class.javaPrimitiveType).apply { isAccessible = true }
     val actual = method.invoke(null, android.os.Process.myUid()) as String
-    assertEquals(org.robolectric.RuntimeEnvironment.getApplication().packageName, actual)
+    assertEquals(System.getProperty("apksim.package"), actual)
   }
 }
