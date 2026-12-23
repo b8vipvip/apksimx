@@ -99,7 +99,7 @@ jobs:
           test_apk="testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
           python3 scripts/instrument.py "$app" "$test_apk" \
             --apksim "docker run --rm --platform linux/arm64 -v $PWD:/work ghcr.io/aglose/apksim:0.102.0-arm64" \
-            -e class dev.apksim.composeapp.ContentProviderStartupTest,dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage,dev.apksim.composeapp.ServiceAnswersTest#appSpecificExternalDirectoriesAreStableAndWritable,dev.apksim.composeapp.ServiceAnswersTest#internalAppDirectoriesAreDistinctAndWritable \
+            -e class dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage,dev.apksim.composeapp.ServiceAnswersTest#appSpecificExternalDirectoriesAreStableAndWritable,dev.apksim.composeapp.ServiceAnswersTest#internalAppDirectoriesAreDistinctAndWritable \
             --test-timeout 300 -j 1 \
             --xml artifacts/ci/content-provider-startup-arm64.xml
 
@@ -119,7 +119,7 @@ jobs:
           mkdir -p artifacts/ci
           python3 scripts/instrument.py testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk \
             --apksim "docker run --rm --platform linux/arm64 -v $PWD:/work apksimx:ci-arm64" \
-            -e class dev.apksim.composeapp.ChildJvmLauncherTest,dev.apksim.composeapp.ProviderProcessAssignmentTest,dev.apksim.composeapp.ProviderRouteRegistryTest,dev.apksim.composeapp.LocalProviderEndpointStoreTest,dev.apksim.composeapp.ProviderProcessCoordinatorTest,dev.apksim.composeapp.RemoteBindersEndpointGenerationTest \
+            -e class dev.apksim.composeapp.ChildJvmLauncherTest,dev.apksim.composeapp.ProviderProcessAssignmentTest,dev.apksim.composeapp.ProviderRouteRegistryTest,dev.apksim.composeapp.LocalProviderEndpointStoreTest,dev.apksim.composeapp.ProviderProcessCoordinatorTest,dev.apksim.composeapp.RemoteBindersEndpointGenerationTest,dev.apksim.composeapp.ContentProviderStartupTest \
             --test-timeout 300 -j 1 --xml artifacts/ci/child-jvm-arm64.xml
 
       - name: Upload Android compatibility test reports
