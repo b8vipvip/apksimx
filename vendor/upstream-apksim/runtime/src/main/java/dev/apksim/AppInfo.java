@@ -26,9 +26,16 @@ final class AppInfo {
   }
 
   private record ParsedManifest(Path apk, Path manifestFile, String pkg, String applicationName, String process,
-      String appComponentFactory, int minSdk, int targetSdk, List<ReceiverSpec> receivers) {}
+      String appComponentFactory, int minSdk, int targetSdk, List<ReceiverSpec> receivers, List<ProcessExecutionPlan.Component> processComponents) {}
 
   private AppInfo() {}
+
+  /** The immutable per-component process assignment from the currently loaded APK. */
+  static ProcessExecutionPlan processExecutionPlan() {
+    ParsedManifest pm = parsed;
+    if (pm == null) throw new IllegalStateException("APK manifest has not been loaded");
+    return new ProcessExecutionPlan(pm.pkg, pm.process, pm.processComponents);
+  }
 
   /** Startup entry-point classes (internal names) read from AndroidManifest.xml, for speculative translation. */
   static List<String> startupClasses() {
@@ -162,6 +169,7 @@ final class AppInfo {
     Map<String, ActivityEntry> activities = new LinkedHashMap<>();
     List<ActivityEntry> activityOrder = new ArrayList<>();
     List<ReceiverSpec> receivers = new ArrayList<>();
+    List<ProcessExecutionPlan.Component> processComponents = new ArrayList<>();
     Set<String> seeds = new LinkedHashSet<>();
     KnownGaps.Declared ignored = new KnownGaps.Declared();
 
@@ -198,7 +206,19 @@ final class AppInfo {
           }
           case "provider" -> {
             inProvider = !"false".equals(attrs.get(NS + "enabled"));
-            if (inProvider) addSeed(seeds, pkgRef[0], attrs.get(NS + "name"));
+            if (inProvider) {
+              String name = attrs.getOrDefault(NS + "name", "");
+              addSeed(seeds, pkgRef[0], name);
+              if (!name.isEmpty()) processComponents.add(new ProcessExecutionPlan.Component(
+                  "provider", fullName(pkgRef[0], name), attrs.get(NS + "process")));
+            }
+          }
+          case "service" -> {
+            if (!"false".equals(attrs.get(NS + "enabled"))) {
+              String name = attrs.getOrDefault(NS + "name", "");
+              if (!name.isEmpty()) processComponents.add(new ProcessExecutionPlan.Component(
+                  "service", fullName(pkgRef[0], name), attrs.get(NS + "process")));
+            }
           }
           case "meta-data" -> {
             if (inProvider && "androidx.startup".equals(attrs.get(NS + "value"))) {
@@ -211,6 +231,8 @@ final class AppInfo {
               if (!n.isEmpty()) {
                 curRec = new ReceiverSpec(fullName(pkgRef[0], n), attrs.get(NS + "exported"), new ArrayList<>());
                 receivers.add(curRec);
+                processComponents.add(new ProcessExecutionPlan.Component("receiver", curRec.name,
+                    attrs.get(NS + "process")));
               }
             }
           }
@@ -221,6 +243,8 @@ final class AppInfo {
             activities.putIfAbsent(full, entry);
             activityOrder.add(entry);
             curAct = entry;
+            processComponents.add(new ProcessExecutionPlan.Component(tag, full,
+                attrs.get(NS + "process")));
           }
           case "intent-filter" -> {
             if (curAct != null) {
@@ -263,7 +287,7 @@ final class AppInfo {
     });
 
     parsed = new ParsedManifest(apk, manifest, pkgRef[0], appNameRef[0], processRef[0], appFactoryRef[0], minSdk[0],
-        targetSdk[0], List.copyOf(receivers));
+        targetSdk[0], List.copyOf(receivers), List.copyOf(processComponents));
 
     if (needWrite && xml != null) {
       // Written beside it and renamed: processes started together (instrument.py --isolate) read it while others write.
