@@ -115,7 +115,9 @@ class ContentProviderStartupTest {
     val reply = ctx.contentResolver.call(uri, "ping", null, null)
     val appMarker = ctx.filesDir.resolve("other-process-application-started")
     val callMarker = ctx.filesDir.resolve("other-process-provider-call")
-    val slot = ctx.filesDir.parentFile!!.name
+    // Host.dataDir() is the real target of Robolectric's data-dir symlink; filesDir.parentFile is only the link name.
+    val dataDir = host.getDeclaredMethod("dataDir").apply { isAccessible = true }.invoke(null) as Path
+    val slot = dataDir.fileName.toString()
     val endpointRoot = Path.of(System.getProperty("apksim.cacheRoot"))
       .resolve("work").resolve("provider-endpoints").resolve(slot)
     val endpointManifest = Class.forName("dev.apksim.LocalProviderEndpointStore")
@@ -135,7 +137,6 @@ class ContentProviderStartupTest {
       "${ctx.packageName}:other", reply!!.getString("process"))
     assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
     fun endpointIdentity(): String {
-      val slot = ctx.filesDir.parentFile!!.name
       val root = Path.of(System.getProperty("apksim.cacheRoot"))
         .resolve("work").resolve("provider-endpoints").resolve(slot)
       val store = Class.forName("dev.apksim.LocalProviderEndpointStore")
