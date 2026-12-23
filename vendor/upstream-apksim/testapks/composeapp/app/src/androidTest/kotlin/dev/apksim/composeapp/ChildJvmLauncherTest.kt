@@ -176,4 +176,38 @@ class ChildJvmLauncherTest {
     }
   }
 
+  @Test
+  fun apkChildLauncherRejectsMainAndUndeclaredProcesses() {
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
+    val component = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
+      .newInstance("service", "dev.example.app.RemoteService", ":remote")
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("dev.example.app", null, listOf(component))
+    val launcherType = Class.forName("dev.apksim.ChildApkProcessLauncher")
+    val launcher = launcherType.getDeclaredConstructor().newInstance() as AutoCloseable
+    val apk = Files.createTempFile("apksim-child-plan-", ".apk")
+    val cacheRoot = Files.createTempDirectory("apksim-child-cache-")
+    val log = Files.createTempFile("apksim-child-plan-", ".log")
+    try {
+      val start = launcherType.getMethod("start", planType, String::class.java, java.nio.file.Path::class.java,
+        java.nio.file.Path::class.java, String::class.java, java.nio.file.Path::class.java)
+      for (name in listOf("dev.example.app", "dev.example.app:missing")) {
+        try {
+          start.invoke(launcher, plan, name, apk, cacheRoot, "default", log)
+          throw AssertionError("launcher accepted process outside secondary declared component set: $name")
+        } catch (expected: java.lang.reflect.InvocationTargetException) {
+          assertTrue(expected.cause is IllegalArgumentException)
+        }
+      }
+    } finally {
+      launcher.close()
+      Files.deleteIfExists(log)
+      Files.deleteIfExists(apk)
+      Files.walk(cacheRoot).use { paths ->
+        paths.sorted(java.util.Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+      }
+    }
+  }
+
 }
