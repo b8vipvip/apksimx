@@ -24,7 +24,7 @@ class ChildJvmLauncherTest {
     assertTrue("child JVM must open the JDK URLClassPath package", args.contains("--add-opens=java.base/jdk.internal.loader=ALL-UNNAMED"))
     assertTrue("child process identity must be explicit", args.contains("-Dapksim.processName=com.example.app:remote"))
     assertTrue("child JVM must receive its class path", args.contains("-cp"))
-    assertFalse("do not open unrelated JDK packages", args.contains("--add-opens=java.base/java.lang=ALL-UNNAMED"))
+    assertTrue("Robolectric child bootstrap requires ClassLoader reflection", args.contains("--add-opens=java.base/java.lang=ALL-UNNAMED"))
   }
 
   @Test
