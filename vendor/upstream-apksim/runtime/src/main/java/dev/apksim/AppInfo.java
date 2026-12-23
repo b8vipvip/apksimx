@@ -18,6 +18,18 @@ final class AppInfo {
   private static volatile List<String> startup = List.of();
   private static volatile String startActivity;
   private static volatile ParsedManifest parsed;
+  private static volatile ProviderRouteRegistry providerRoutes;
+
+  /** Immutable Provider authority metadata for the currently loaded launch APK. */
+  static ProviderRouteRegistry providerRouteRegistry() {
+    ProviderRouteRegistry routes = providerRoutes;
+    if (routes == null) throw new IllegalStateException("APK ContentProvider routes have not been registered");
+    return routes;
+  }
+
+  static void publishProviderRouteRegistry(ProviderRouteRegistry routes) {
+    providerRoutes = routes;
+  }
 
   private record ReceiverSpec(String name, String exportedAttr, List<String> actions) {
     boolean isExported() {
@@ -150,6 +162,7 @@ final class AppInfo {
   }
 
   static void load(Path apk, Path cache) throws Exception {
+    providerRoutes = null;
     Files.createDirectories(cache);
     Path manifest = cache.resolve("AndroidManifest.xml");
     boolean needWrite = !Files.isRegularFile(manifest) || Files.size(manifest) == 0;
