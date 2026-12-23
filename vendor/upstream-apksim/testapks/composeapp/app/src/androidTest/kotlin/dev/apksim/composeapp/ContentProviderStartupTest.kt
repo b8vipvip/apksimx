@@ -97,7 +97,9 @@ class ContentProviderStartupTest {
     assertFalse("OtherProcessProvider.onCreate must not run at startup", OtherProcessProvider.created)
 
     val reply = ctx.contentResolver.call(uri, "ping", null, null)
-    assertNotNull("the remote provider call must return a Bundle", reply)
+    val callMarker = ctx.filesDir.resolve("other-process-provider-call")
+    assertTrue("remote call must reach the child provider; marker=${callMarker.takeIf { it.isFile }?.readText()}", callMarker.isFile)
+    assertNotNull("the remote provider call must return a Bundle; marker=${callMarker.readText()}", reply)
     assertTrue("first resolver use must start the secondary process and create its provider", marker.isFile)
     val identity = marker.readText().trim().split("|")
     assertEquals("Binder reply must come from the child process", identity[1].toInt(), reply!!.getInt("pid"))
