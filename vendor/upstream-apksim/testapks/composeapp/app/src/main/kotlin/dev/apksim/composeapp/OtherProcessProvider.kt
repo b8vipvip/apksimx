@@ -49,9 +49,14 @@ class OtherProcessProvider : ContentProvider() {
     value = values?.getAsString("value") ?: ""
     return 1
   }
-  override fun call(method: String, arg: String?, extras: Bundle?): Bundle? = Bundle().apply {
-    putInt("pid", android.os.Process.myPid())
-    putString("process", android.os.Process.myProcessName())
+  override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+    context?.filesDir?.resolve("other-process-provider-call")?.writeText(
+      "$method|${android.os.Process.myProcessName()}|${android.os.Process.myPid()}"
+    )
+    return Bundle().apply {
+      putInt("pid", android.os.Process.myPid())
+      putString("process", android.os.Process.myProcessName())
+    }
   }
 
   companion object {
