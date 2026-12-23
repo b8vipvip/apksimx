@@ -559,6 +559,7 @@ final class RemoteProviders {
      * holds a grant of it, as acquireProvider would have refused any other.
      */
     private void reachable(String caller, Uri uri) {
+      if (provider.getContext() != null && provider.getContext().getPackageName().equals(caller)) return;
       if (info.exported) return;
       if (caller != null && grantedAny(grants, caller, java.util.Arrays.asList(info.authority.split(";")))) return;
       throw new SecurityException("Permission Denial: opening provider " + info.name + " from " + (caller == null ? "uid " + Binder.getCallingUid() : caller)
@@ -567,6 +568,8 @@ final class RemoteProviders {
 
     /** ContentProvider.Transport's checks for a call from another app's package. */
     private void check(String caller, Uri uri, boolean write) {
+      // Sibling processes of the same APK share its UID and may access its own non-exported providers.
+      if (provider.getContext() != null && provider.getContext().getPackageName().equals(caller)) return;
       int mode = write ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : Intent.FLAG_GRANT_READ_URI_PERMISSION;
       String permission = write ? info.writePermission : info.readPermission;
       if (caller != null) {
