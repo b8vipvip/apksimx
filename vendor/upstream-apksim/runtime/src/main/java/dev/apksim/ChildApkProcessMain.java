@@ -28,7 +28,7 @@ public final class ChildApkProcessMain {
     if (!packageName.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) {
       throw new IllegalArgumentException("invalid package name: " + packageName);
     }
-    String qualifiedProcess = "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+(:[A-Za-z0-9_.-]+)?";
+    String qualifiedProcess = "[A-Za-z][A-Za-z0-9_.:-]{0,254}";
     if (!processName.matches(qualifiedProcess)) {
       throw new IllegalArgumentException("invalid process name: " + processName);
     }
