@@ -93,7 +93,7 @@ class ChildJvmLauncherTest {
     val root = System.getProperty("apksim.cacheRoot") ?: throw AssertionError("missing cache root")
     val pkg = System.getProperty("apksim.package") ?: throw AssertionError("missing package")
     val storage = Class.forName("dev.apksim.Storage")
-    val slot = storage.getDeclaredMethod("heldSlot").invoke(null) as? String
+    val slot = storage.getDeclaredMethod("heldSlot").apply { isAccessible = true }.invoke(null) as? String
       ?: throw AssertionError("the parent app has no held data slot")
     val dataDir = java.nio.file.Path.of(root, "data", pkg, slot)
     val hasLeases = storage.getDeclaredMethod("hasLiveProcessLeases", java.nio.file.Path::class.java).apply {
