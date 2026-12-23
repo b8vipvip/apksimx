@@ -38,6 +38,8 @@ public final class ChildApkProcessMain {
     // child separate prevents one process from sweeping or deleting another process's scratch.
     Path scratch = cacheRoot.resolve("work").resolve("tmp")
         .resolve(Long.toString(ProcessHandle.current().pid())).normalize();
+    // A recycled OS PID may leave a stale scratch directory from an earlier child process.
+    Storage.deleteTree(scratch);
     Files.createDirectories(scratch);
     System.setProperty("java.io.tmpdir", scratch.toString());
     System.setProperty("apksim.cacheRoot", cacheRoot.toString());
