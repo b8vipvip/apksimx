@@ -1158,8 +1158,10 @@ final class RemoteProviders {
           || protection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE_OR_SYSTEM) {
         // Package visibility must not decide permission enforcement: inspect the caller APK's signer
         // directly because a legitimate caller may not be visible to the provider app's PackageManager.
-        int flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
-            | android.content.pm.PackageManager.GET_SIGNATURES;
+        int flags = android.content.pm.PackageManager.GET_SIGNATURES;
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+          flags |= android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
+        }
         android.content.pm.PackageInfo owner = pm.getPackageInfo(declared.packageName, flags);
         android.content.pm.PackageInfo callerApk = pm.getPackageArchiveInfo(caller.apk(), flags);
         if (callerApk == null || !pkg.equals(callerApk.packageName)) return false;
@@ -1174,10 +1176,12 @@ final class RemoteProviders {
   /** Compare current APK signers as sets; an unknown or empty signer set is never a grant. */
   private static boolean sameSigningCertificates(
       android.content.pm.PackageInfo left, android.content.pm.PackageInfo right) {
-    android.content.pm.Signature[] a = left.signingInfo == null ? left.signatures
-        : left.signingInfo.getApkContentsSigners();
-    android.content.pm.Signature[] b = right.signingInfo == null ? right.signatures
-        : right.signingInfo.getApkContentsSigners();
+    android.content.pm.Signature[] a = left.signatures;
+    android.content.pm.Signature[] b = right.signatures;
+    if (android.os.Build.VERSION.SDK_INT >= 28) {
+      if (left.signingInfo != null) a = left.signingInfo.getApkContentsSigners();
+      if (right.signingInfo != null) b = right.signingInfo.getApkContentsSigners();
+    }
     if (a == null || b == null || a.length == 0 || b.length == 0) return false;
     return new java.util.HashSet<>(java.util.Arrays.asList(a))
         .equals(new java.util.HashSet<>(java.util.Arrays.asList(b)));
