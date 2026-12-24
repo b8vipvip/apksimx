@@ -808,7 +808,7 @@ final class RemoteProviders {
         if (item == null || item.isBlank()) continue;
         Uri root = Uri.parse("content://" + item);
         ContentObserver observer = new ContentObserver(null) {
-          public Object $$robo$$getData() {
+          public Object $robo$getData() {
             try { return ContentObserver.class.getDeclaredField("__robo_data__").get(this); }
             catch (ReflectiveOperationException e) { return null; }
           }
