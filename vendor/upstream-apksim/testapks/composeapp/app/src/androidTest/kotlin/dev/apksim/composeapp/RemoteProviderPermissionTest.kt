@@ -5,8 +5,8 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PathPermission
 import android.content.pm.Signature
-import org.robolectric.Shadows
 import android.content.pm.ProviderInfo
+import org.robolectric.Shadows
 import android.os.PatternMatcher
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
@@ -184,7 +184,6 @@ class RemoteProviderPermissionTest {
       )
     } finally {
       if (previous == null) peers.remove(caller) else peers[caller] = previous
-      Shadows.shadowOf(context.packageManager).removePackage(caller)
     }
   }
 
