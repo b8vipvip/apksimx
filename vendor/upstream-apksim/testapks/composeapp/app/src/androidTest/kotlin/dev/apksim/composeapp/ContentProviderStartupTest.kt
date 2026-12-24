@@ -455,6 +455,14 @@ class ContentProviderStartupTest {
     val staleCursor = ctx.contentResolver.query(pagedUri, null, null, null, null)
     assertNotNull("cursor must be created before the child exits", staleCursor)
 
+    // Keep a file descriptor opened by the child across process death. Binder transfers a
+    // separate descriptor to the caller, so the already-open file must remain readable after
+    // the provider process exits; closing it must not require a new provider acquisition.
+    val retainedFileUri = uri.buildUpon().appendPath("large").build()
+    val retainedFileDescriptor = ctx.contentResolver.openFileDescriptor(retainedFileUri, "r")
+    assertNotNull("remote file descriptor must be opened before child death", retainedFileDescriptor)
+
+
     // Keep a caller-side observer registered across child death. The old callback binder must
     // be cleaned up with the dead child and the replacement generation must install a fresh callback.
     val restartedNotification = uri.buildUpon().appendPath("after-restart").build()
@@ -471,6 +479,15 @@ class ContentProviderStartupTest {
       val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
       firstProcess.destroyForcibly()
       firstProcess.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS)
+      android.os.ParcelFileDescriptor.AutoCloseInputStream(retainedFileDescriptor).use { input ->
+        val bytes = input.readBytes()
+        assertEquals("open descriptor must remain readable after provider process death", 2 * 1024 * 1024, bytes.size)
+        assertEquals("retained descriptor must preserve its first byte", 0, bytes.first().toInt() and 0xff)
+        assertEquals("retained descriptor must preserve its last byte",
+          ((2 * 1024 * 1024 - 1) % 251), bytes.last().toInt() and 0xff)
+      }
+      assertFalse("reading an already-open descriptor must not restart the dead child",
+        ProcessHandle.of(firstPid).orElseThrow().isAlive)
       val recovered = ctx.contentResolver.call(uri, "ping", null, null)
       assertNotNull("provider request must recover after the child process exits", recovered)
       val restartNotifyExtras = Bundle().apply { putString("uri", restartedNotification.toString()) }
