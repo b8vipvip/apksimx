@@ -52,8 +52,7 @@ import org.robolectric.shadows.ShadowContentResolver;
  * <p>The provider's side: `system bind` for the made-up component RemoteServices.PROVIDER hands out a {@link Stub} for
  * the authority's provider, made (with its onCreate) on the main thread if it was not yet, and its calls run on binder
  * threads with the caller's identity (RemoteBinders), as on a device. Each call is checked as ContentProvider's
- * Transport checks it: an exported provider lets a caller through that holds its read or write permission (as the
- * caller's manifest asks for it), and any provider lets one through that holds a URI grant for the URI; anything else
+ * Transport checks it: an exported provider lets a caller through that holds its read or write permission; signature-level permissions additionally require a matching signer, while non-signature permission grant state is approximated from the caller manifest. Any provider lets a caller through that holds a URI grant for the URI; anything else
  * is a SecurityException in the caller. A provider that is neither exported nor grantUriPermissions is refused
  * outright, as acquireProvider refuses it.
  *
