@@ -363,7 +363,7 @@ def main():
                 ok("a content provider across apps: getType from the main thread, insert, update, query, delete")
             else:
                 fail("the peer's provider did not answer: " + ", ".join(re.findall(r"provider: [^|\n\"]*", app.ctl("nodes"))))
-            if app.shows("who: uid dev.apksim.composeapp, package dev.apksim.composeapp, other true"):
+            if app.shows("who: uid dev.apksim.composeapp, package dev.apksim.composeapp, other true, uid match true, pid match true"):
                 ok("the provider sees the caller: Binder.getCallingUid and getCallingPackage")
             else:
                 fail("the provider did not see the test app as its caller: " + ", ".join(re.findall(r"who: [^|\n\"]*", app.ctl("nodes"))))
