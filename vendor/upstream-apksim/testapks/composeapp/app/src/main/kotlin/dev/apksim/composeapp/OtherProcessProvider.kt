@@ -135,6 +135,26 @@ class OtherProcessProvider : ContentProvider() {
     return call(method, arg, extras)?.apply { putString("authority", authority) }
   }
 
+  override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+    val output = context?.filesDir?.resolve("other-process-open-file-${uri.lastPathSegment}.bin")
+      ?: throw FileNotFoundException("child provider has no files directory")
+    when (uri.lastPathSegment) {
+      "large" -> output.writeBytes(ByteArray(2 * 1024 * 1024) { (it % 251).toByte() })
+      "write" -> if (!output.exists()) output.writeText("old-content")
+    }
+    return ParcelFileDescriptor.open(output, ParcelFileDescriptor.parseMode(mode))
+  }
+
+  override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor {
+    if (uri.lastPathSegment != "slice") return super.openAssetFile(uri, mode)
+    val output = context?.filesDir?.resolve("other-process-open-asset-slice.txt")
+      ?: throw FileNotFoundException("child provider has no files directory")
+    output.writeText("0123456789ABCDEFGHIJ")
+    return AssetFileDescriptor(
+      ParcelFileDescriptor.open(output, ParcelFileDescriptor.parseMode(mode)), 5, 9
+    )
+  }
+
   override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor {
     if (mimeTypeFilter != "text/plain") throw FileNotFoundException("unsupported MIME: $mimeTypeFilter")
     val output = context?.filesDir?.resolve("other-process-typed-asset.txt")
