@@ -1156,14 +1156,31 @@ final class RemoteProviders {
       int protection = declared.protectionLevel & android.content.pm.PermissionInfo.PROTECTION_MASK_BASE;
       if (protection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE
           || protection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE_OR_SYSTEM) {
-        // The permission's defining package, not the provider's package by assumption, owns its signature.
-        return pm.checkSignatures(declared.packageName, pkg)
-            == android.content.pm.PackageManager.SIGNATURE_MATCH;
+        // Package visibility must not decide permission enforcement: inspect the caller APK's signer
+        // directly because a legitimate caller may not be visible to the provider app's PackageManager.
+        int flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            | android.content.pm.PackageManager.GET_SIGNATURES;
+        android.content.pm.PackageInfo owner = pm.getPackageInfo(declared.packageName, flags);
+        android.content.pm.PackageInfo callerApk = pm.getPackageArchiveInfo(caller.apk(), flags);
+        if (callerApk == null || !pkg.equals(callerApk.packageName)) return false;
+        return sameSigningCertificates(owner, callerApk);
       }
       return true;
     } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) {
       return false;
     }
+  }
+
+  /** Compare current APK signers as sets; an unknown or empty signer set is never a grant. */
+  private static boolean sameSigningCertificates(
+      android.content.pm.PackageInfo left, android.content.pm.PackageInfo right) {
+    android.content.pm.Signature[] a = left.signingInfo == null ? left.signatures
+        : left.signingInfo.getApkContentsSigners();
+    android.content.pm.Signature[] b = right.signingInfo == null ? right.signatures
+        : right.signingInfo.getApkContentsSigners();
+    if (a == null || b == null || a.length == 0 || b.length == 0) return false;
+    return new java.util.HashSet<>(java.util.Arrays.asList(a))
+        .equals(new java.util.HashSet<>(java.util.Arrays.asList(b)));
   }
 
   /** ContentProvider.getCallingPackage() for the call: the caller's package, by reflection (best effort). */
