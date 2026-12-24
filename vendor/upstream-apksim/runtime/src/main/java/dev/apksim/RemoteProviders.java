@@ -258,7 +258,12 @@ final class RemoteProviders {
       }
       Parcel reply = Parcel.obtain();
       try {
-        b.transact(code, data, reply, 0);
+        // Binder.transact returning false means the remote endpoint did not implement the
+        // transaction. A blank reply is not a successful query or write acknowledgement.
+        if (!b.transact(code, data, reply, 0)) {
+          throw new UnsupportedOperationException(
+              "provider bridge does not support transaction " + code + " for " + uri);
+        }
         reply.setDataPosition(0);
         reply.readException();  // the provider's SecurityException, IllegalArgumentException...
         return reply;
