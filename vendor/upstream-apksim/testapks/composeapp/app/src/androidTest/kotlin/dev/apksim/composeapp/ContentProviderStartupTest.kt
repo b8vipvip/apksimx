@@ -457,7 +457,10 @@ class ContentProviderStartupTest {
     // An already-open descriptor belongs to the caller after Binder transfer and must survive
     // provider child death without reacquiring or restarting that provider.
     val retainedFileUri = uri.buildUpon().appendPath("large").build()
-    val retainedFileDescriptor = ctx.contentResolver.openFileDescriptor(retainedFileUri, "r")
+    val retainedProviderClient = ctx.contentResolver.acquireContentProviderClient(uri)
+      ?: throw AssertionError("provider client must be available before child death")
+    val retainedFileDescriptor = retainedProviderClient.openFile(retainedFileUri, "r")
+    retainedProviderClient.close()
     assertNotNull("remote file descriptor must be opened before child death", retainedFileDescriptor)
 
     val restartedNotification = uri.buildUpon().appendPath("after-restart").build()
