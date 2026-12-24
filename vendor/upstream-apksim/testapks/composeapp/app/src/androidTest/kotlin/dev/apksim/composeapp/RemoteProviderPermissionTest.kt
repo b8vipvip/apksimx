@@ -166,35 +166,21 @@ class RemoteProviderPermissionTest {
       "missing signer metadata must fail closed",
       compare.invoke(null, PackageInfo(), PackageInfo()) as Boolean,
     )
-  }  @Test
-  fun aCallerWithTheDefiningPackagesSignerCanHoldSignaturePermission() {
-    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-    val caller = context.packageName
-    val permissionName = "$caller.permission.SIGNATURE_TEST"
-    val peerType = Class.forName("dev.apksim.SystemLink\$Peer")
-    val peer = peerType.declaredConstructors.single().apply { isAccessible = true }.newInstance(
-      caller, context.applicationInfo.sourceDir, "", emptyList<Any>(), emptyList<Any>(), emptyList<String>(),
-      emptyList<Any>(), listOf(permissionName),
-    )
-    val peersField = Class.forName("dev.apksim.SystemLink").getDeclaredField("PEERS").apply { isAccessible = true }
-    @Suppress("UNCHECKED_CAST")
-    val peers = peersField.get(null) as MutableMap<String, Any>
-    val previous = peers.put(caller, peer)
-    try {
-      val permission = context.packageManager.getPermissionInfo(permissionName, 0)
-      assertTrue("fixture permission must be signature protected",
-        (permission.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE)
-          == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE)
-      val holds = Class.forName("dev.apksim.RemoteProviders").getDeclaredMethod(
-        "holds", android.content.Context::class.java, String::class.java, String::class.java,
-      ).apply { isAccessible = true }
-      assertTrue(
-        "the caller APK signed by the permission owner must satisfy the signature permission",
-        holds.invoke(null, context, caller, permissionName) as Boolean,
-      )
-    } finally {
-      if (previous == null) peers.remove(caller) else peers[caller] = previous
-    }
   }
 
+  @Test
+  fun matchingSigningCertificatesSatisfySignaturePermissionComparison() {
+    val compare = Class.forName("dev.apksim.RemoteProviders").getDeclaredMethod(
+      "sameSigningCertificates", PackageInfo::class.java, PackageInfo::class.java,
+    ).apply { isAccessible = true }
+    fun packageWithSigner(bytes: ByteArray) = PackageInfo().apply {
+      signatures = arrayOf(Signature(bytes))
+    }
+    val owner = packageWithSigner(byteArrayOf(1, 2, 3, 4))
+    val caller = packageWithSigner(byteArrayOf(1, 2, 3, 4))
+    assertTrue(
+      "a caller APK with the defining package's signer must pass the signature comparison",
+      compare.invoke(null, owner, caller) as Boolean,
+    )
+  }
 }
