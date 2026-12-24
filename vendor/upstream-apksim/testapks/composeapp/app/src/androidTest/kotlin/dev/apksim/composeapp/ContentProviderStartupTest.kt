@@ -144,23 +144,55 @@ class ContentProviderStartupTest {
     // ContentObserver registrations live in the caller JVM; child-process notifyChange must
     // cross the reverse Binder callback and dispatch the original changed URI in this process.
     val observerUri = uri.buildUpon().appendPath("items").build()
+    val secondObserverUri = uri.buildUpon().appendPath("items-after-unregister").build()
     val observed = java.util.concurrent.CountDownLatch(1)
+    val secondObserverFirstNotification = java.util.concurrent.CountDownLatch(1)
+    val secondObserverAfterUnregister = java.util.concurrent.CountDownLatch(1)
     val observedUris = java.util.concurrent.CopyOnWriteArrayList<Uri>()
+    val secondObservedUris = java.util.concurrent.CopyOnWriteArrayList<Uri>()
+    val firstObserverReceivedAfterUnregister = java.util.concurrent.CountDownLatch(1)
     val observer = object : android.database.ContentObserver(null) {
       override fun onChange(selfChange: Boolean, changed: Uri?) {
-        if (changed != null) observedUris.add(changed)
+        if (changed != null) {
+          observedUris.add(changed)
+          if (changed == secondObserverUri) firstObserverReceivedAfterUnregister.countDown()
+        }
         observed.countDown()
       }
     }
+    val secondObserver = object : android.database.ContentObserver(null) {
+      override fun onChange(selfChange: Boolean, changed: Uri?) {
+        if (changed != null) {
+          secondObservedUris.add(changed)
+          if (changed == observerUri) secondObserverFirstNotification.countDown()
+          if (changed == secondObserverUri) secondObserverAfterUnregister.countDown()
+        }
+      }
+    }
     ctx.contentResolver.registerContentObserver(uri, true, observer)
+    ctx.contentResolver.registerContentObserver(uri, true, secondObserver)
     try {
       val notifyExtras = Bundle().apply { putString("uri", observerUri.toString()) }
       assertNotNull("child notify call must return", ctx.contentResolver.call(uri, "notify", null, notifyExtras))
-      assertTrue("notifyChange from the provider child must reach parent observers",
+      assertTrue("notifyChange from the provider child must reach the first parent observer",
         observed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      assertTrue("one provider callback must fan out to multiple caller observers",
+        secondObserverFirstNotification.await(5, java.util.concurrent.TimeUnit.SECONDS))
       assertEquals(listOf(observerUri), observedUris.toList())
+      assertEquals(listOf(observerUri), secondObservedUris.toList())
+
+      ctx.contentResolver.unregisterContentObserver(observer)
+      val secondNotify = Bundle().apply { putString("uri", secondObserverUri.toString()) }
+      assertNotNull("second child notify call must return", ctx.contentResolver.call(uri, "notify", null, secondNotify))
+      assertTrue("remaining observer must continue receiving notifications",
+        secondObserverAfterUnregister.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      assertFalse("unregistered observer must not receive later notifications",
+        firstObserverReceivedAfterUnregister.await(250, java.util.concurrent.TimeUnit.MILLISECONDS))
+      assertEquals(listOf(observerUri), observedUris.toList())
+      assertEquals(listOf(observerUri, secondObserverUri), secondObservedUris.toList())
     } finally {
       ctx.contentResolver.unregisterContentObserver(observer)
+      ctx.contentResolver.unregisterContentObserver(secondObserver)
     }
 
     // CancellationSignal must cross Binder and interrupt the actual provider query, not merely drop its reply.
@@ -423,13 +455,28 @@ class ContentProviderStartupTest {
     val staleCursor = ctx.contentResolver.query(pagedUri, null, null, null, null)
     assertNotNull("cursor must be created before the child exits", staleCursor)
 
-    // Kill the real child JVM. The next resolver acquisition must observe the dead generation,
-    // launch a replacement, and use its new endpoint key even if the OS reuses the old port.
-    val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
-    firstProcess.destroyForcibly()
-    firstProcess.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS)
-    val recovered = ctx.contentResolver.call(uri, "ping", null, null)
-    assertNotNull("provider request must recover after the child process exits", recovered)
+    // Keep a caller-side observer registered across child death. The old callback binder must
+    // be cleaned up with the dead child and the replacement generation must install a fresh callback.
+    val restartedNotification = uri.buildUpon().appendPath("after-restart").build()
+    val restartedNotificationLatch = java.util.concurrent.CountDownLatch(1)
+    val restartedObserver = object : android.database.ContentObserver(null) {
+      override fun onChange(selfChange: Boolean, changed: Uri?) {
+        if (changed == restartedNotification) restartedNotificationLatch.countDown()
+      }
+    }
+    ctx.contentResolver.registerContentObserver(uri, true, restartedObserver)
+    try {
+      // Kill the real child JVM. The next resolver acquisition must observe the dead generation,
+      // launch a replacement, and use its new endpoint key even if the OS reuses the old port.
+      val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
+      firstProcess.destroyForcibly()
+      firstProcess.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS)
+      val recovered = ctx.contentResolver.call(uri, "ping", null, null)
+      assertNotNull("provider request must recover after the child process exits", recovered)
+      val restartNotifyExtras = Bundle().apply { putString("uri", restartedNotification.toString()) }
+      ctx.contentResolver.call(uri, "notify", null, restartNotifyExtras)
+      assertTrue("caller observers must be reconnected to the replacement provider generation",
+        restartedNotificationLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
     val replacement = marker.readText().trim().split("|")
     assertEquals("replacement provider must keep the declared process name", "${ctx.packageName}:other", replacement[0])
     assertNotEquals("replacement child must publish a fresh Binder endpoint generation",
@@ -444,6 +491,9 @@ class ContentProviderStartupTest {
     )
     assertEquals("stale cursor close must not replace the recovered provider generation",
       replacementPid, marker.readText().trim().split("|")[1].toLong())
-    assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
+      assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
+    } finally {
+      ctx.contentResolver.unregisterContentObserver(restartedObserver)
+    }
   }
 }
