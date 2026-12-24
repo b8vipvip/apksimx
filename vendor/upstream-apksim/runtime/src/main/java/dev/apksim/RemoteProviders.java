@@ -42,7 +42,8 @@ import org.robolectric.shadows.ShadowContentResolver;
  * openAssetFileDescriptor) reach that app. The first use asks the system for the provider's binder
  * (RemoteServices.acquire), which starts the app in the background if it is not running, and waits for it, as
  * acquireProvider waits on a device; the binder is kept until that app ends, and the next use starts it again. A
- * Cursor comes back whole (its columns, rows and extras, as a MatrixCursor), not a window at a time; a file comes
+ * Cursor returns metadata first and fetches rows in bounded windows on demand; closing it releases the child-side
+ * cursor handle. A file comes
  * back as a ParcelFileDescriptor of the same file (RemoteFds).
  *
  * <p>The provider's side: `system bind` for the made-up component RemoteServices.PROVIDER hands out a {@link Stub} for
