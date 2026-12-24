@@ -94,7 +94,7 @@ class InstallPermissionsTest {
     val cls = Class.forName("dev.apksim.Permissions")
     val ctor = cls.getDeclaredConstructor(android.app.Application::class.java).apply { isAccessible = true }
     val instance = ctor.newInstance(context.applicationContext as android.app.Application)
-    val run = cls.getDeclaredMethod("run", String[].class.java).apply { isAccessible = true }
+    val run = cls.getDeclaredMethod("run", Array<String>::class.java).apply { isAccessible = true }
     try {
       val grant = run.invoke(instance, arrayOf("permission", "grant", "CAMERA", "WRITE_SECURE_SETTINGS")) as String
       assertTrue(grant.contains("not a runtime-grantable permission"))
