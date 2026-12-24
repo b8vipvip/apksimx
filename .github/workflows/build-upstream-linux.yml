@@ -68,6 +68,8 @@ jobs:
 
       - name: Verify cross-app Binder caller UID, PID and package attribution
         working-directory: vendor/upstream-apksim
+        env:
+          APKSIMX_IDENTITY_ONLY: "1"
         run: |
           set -euo pipefail
           cat > /tmp/apksimx-launcher <<'EOF'
