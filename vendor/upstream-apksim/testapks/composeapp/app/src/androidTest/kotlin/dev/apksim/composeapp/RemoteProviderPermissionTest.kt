@@ -1,6 +1,8 @@
 package dev.apksim.composeapp
 
+import android.content.pm.PackageInfo
 import android.content.pm.PathPermission
+import android.content.pm.Signature
 import android.content.pm.ProviderInfo
 import android.os.PatternMatcher
 import android.net.Uri
@@ -146,4 +148,39 @@ class RemoteProviderPermissionTest {
     assertTrue("provider-wide grant permission allows all paths", allowed("/private/item"))
   }
 
+  @Test
+  fun signaturePermissionRejectsDifferentOrMissingSignerCertificates() {
+    val compare = Class.forName("dev.apksim.RemoteProviders").getDeclaredMethod(
+      "sameSigningCertificates", PackageInfo::class.java, PackageInfo::class.java,
+    ).apply { isAccessible = true }
+    fun packageWithSigner(bytes: ByteArray) = PackageInfo().apply {
+      signatures = arrayOf(Signature(bytes))
+    }
+    val owner = packageWithSigner(byteArrayOf(1, 2, 3, 4))
+    val differentCaller = packageWithSigner(byteArrayOf(4, 3, 2, 1))
+    assertFalse(
+      "a different APK signing certificate must not satisfy a signature permission",
+      compare.invoke(null, owner, differentCaller) as Boolean,
+    )
+    assertFalse(
+      "missing signer metadata must fail closed",
+      compare.invoke(null, PackageInfo(), PackageInfo()) as Boolean,
+    )
+  }
+
+  @Test
+  fun matchingSigningCertificatesSatisfySignaturePermissionComparison() {
+    val compare = Class.forName("dev.apksim.RemoteProviders").getDeclaredMethod(
+      "sameSigningCertificates", PackageInfo::class.java, PackageInfo::class.java,
+    ).apply { isAccessible = true }
+    fun packageWithSigner(bytes: ByteArray) = PackageInfo().apply {
+      signatures = arrayOf(Signature(bytes))
+    }
+    val owner = packageWithSigner(byteArrayOf(1, 2, 3, 4))
+    val caller = packageWithSigner(byteArrayOf(1, 2, 3, 4))
+    assertTrue(
+      "a caller APK with the defining package's signer must pass the signature comparison",
+      compare.invoke(null, owner, caller) as Boolean,
+    )
+  }
 }

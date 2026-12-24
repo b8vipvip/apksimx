@@ -223,6 +223,20 @@ final class SystemLink {
     PackageInfo pi = new PackageInfo();
     pi.packageName = p.pkg();
     pi.applicationInfo = ai;
+    // Signature-level permission checks need the peer's real APK signer, not an empty synthetic PackageInfo.
+    try {
+      int flags = android.content.pm.PackageManager.GET_SIGNATURES;
+      if (android.os.Build.VERSION.SDK_INT >= 28) {
+        flags |= android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
+      }
+      PackageInfo archive = app.getPackageManager().getPackageArchiveInfo(p.apk(), flags);
+      if (archive != null) {
+        pi.signatures = archive.signatures;
+        if (android.os.Build.VERSION.SDK_INT >= 28) pi.signingInfo = archive.signingInfo;
+      }
+    } catch (RuntimeException unavailable) {
+      // Keep the package unsigned in the registry: signature permission checks then fail closed.
+    }
     pm.installPackage(pi);
     for (PeerActivity a : p.services()) {
       android.content.pm.ServiceInfo info = new android.content.pm.ServiceInfo();
