@@ -33,7 +33,7 @@ def scan_arm64_binfmt(root: Path) -> list[dict[str, object]]:
         for line in lines[1:]:
             key, sep, value = line.partition(" ")
             if sep:
-                settings[key.lower()] = value.strip()
+                settings[key.rstrip(":").lower()] = value.strip()
         interpreter = settings.get("interpreter", "")
         name = entry.name.lower()
         # qemu-aarch64_be targets a different (big-endian) ABI, not Android arm64-v8a.
