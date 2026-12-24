@@ -127,9 +127,14 @@ final class Permissions {
       }
       case "grant", "revoke" -> {
         if (a.length < 3) return "usage: permission " + op + " NAME...";
+        List<String> requested = new ArrayList<>();
         for (int i = 2; i < a.length; i++) {
           String p = fullName(a[i]);
           if (!isRuntimePermission(p)) return "not a runtime-grantable permission: " + p;
+          requested.add(p);
+        }
+        // Validate the entire command before mutating anything; a mixed request must not partially apply.
+        for (String p : requested) {
           if (op.equals("grant")) {
             shadowOf(app).grantPermissions(p);
             granted.add(p);
