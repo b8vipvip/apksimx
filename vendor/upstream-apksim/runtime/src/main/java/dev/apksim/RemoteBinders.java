@@ -71,6 +71,10 @@ final class RemoteBinders {
   private static final int OK = 0, FAILED = 1, NO_HANDLE = 2, EXCEPTION = 3;
   /** The largest frame read: past it the connection is closed (a stray client's bytes, not a transaction). */
   private static final int MAX_FRAME = 16 << 20;
+  private static final long DEFAULT_CALL_TIMEOUT_MS = 120_000;
+  private static final long MIN_CALL_TIMEOUT_MS = 1_000;
+  private static final long MAX_CALL_TIMEOUT_MS = 600_000;
+  private static final int MAX_REMOTE_ERROR_BYTES = 4_096;
   private static final long KEY = new java.security.SecureRandom().nextLong();
   private static final java.io.ObjectInputFilter VALUES = java.io.ObjectInputFilter.Config.createFilter(
       "maxdepth=20;maxrefs=100000;maxbytes=" + MAX_FRAME + ";java.lang.*;java.util.*;java.math.*;java.time.*;!*");
@@ -92,6 +96,42 @@ final class RemoteBinders {
   });
 
   private RemoteBinders() {}
+
+  /** Synchronous Binder calls must not wait forever; a timeout never retries an uncertain write. */
+  static long callTimeoutMs() {
+    String configured = System.getProperty("apksim.binder.callTimeoutMs");
+    if (configured == null || configured.isBlank()) return DEFAULT_CALL_TIMEOUT_MS;
+    try {
+      long value = Long.parseLong(configured.trim());
+      return Math.max(MIN_CALL_TIMEOUT_MS, Math.min(MAX_CALL_TIMEOUT_MS, value));
+    } catch (NumberFormatException e) {
+      return DEFAULT_CALL_TIMEOUT_MS;
+    }
+  }
+
+  /** Wait for one reply; the caller removes its transaction from the pending map on timeout. */
+  static Object[] awaitReply(CompletableFuture<Object[]> future, long timeoutMs) throws RemoteException {
+    try {
+      return future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.TimeoutException e) {
+      throw new RemoteException("Binder transaction timed out after " + timeoutMs
+          + " ms; remote completion is unknown and the request was not retried", e);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new RemoteException("interrupted waiting for a Binder reply", e);
+    } catch (ExecutionException e) {
+      throw new android.os.DeadObjectException("the remote Binder connection was closed");
+    }
+  }
+
+  /** Bounded, structured diagnostic for failures escaping the remote Binder transport. */
+  static String remoteFailure(Throwable error) {
+    String type = error == null ? "java.lang.Throwable" : error.getClass().getName();
+    String message = error == null ? "unknown remote failure" : error.getMessage();
+    String detail = type + (message == null || message.isBlank() ? "" : ": " + message);
+    detail = detail.replaceAll("[\\r\\n\\t]+", " ");
+    return detail.length() <= MAX_REMOTE_ERROR_BYTES ? detail : detail.substring(0, MAX_REMOTE_ERROR_BYTES);
+  }
 
   /** This instance's endpoint port, starting it if needed. */
   static synchronized int port() throws IOException {
@@ -291,10 +331,10 @@ final class RemoteBinders {
           }
           if (reply != null) answer = encode(reply);
         } catch (Throwable e) {
-          // ShadowBinder already writes an app's exception into the reply, as a device does. What escapes is a
-          // RemoteException of the service's own (a dead callback) or a Parcel this cannot carry: logged here, and the
-          // caller gets a RemoteException rather than an empty reply read as zeros.
+          // App exceptions written to the reply remain Android Parcel exceptions. This status is only for
+          // failures escaping transport/serialization; carry a bounded type/message rather than losing the cause.
           System.err.println("[apksim] binder call " + code + " to handle " + handle + " threw: " + e);
+          answer = remoteFailure(e).getBytes(java.nio.charset.StandardCharsets.UTF_8);
           status = EXCEPTION;
         } finally {
           data.recycle();
@@ -327,16 +367,18 @@ final class RemoteBinders {
       if (f == null) return true;
       Object[] r;
       try {
-        r = f.get();
-      } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-        throw new android.os.DeadObjectException("interrupted waiting for a binder reply");
-      } catch (ExecutionException e) {
-        throw new android.os.DeadObjectException("the app at binder port " + port + " is gone");
+        r = awaitReply(f, callTimeoutMs());
+      } catch (RemoteException e) {
+        // A late reply is intentionally discarded. Never replay a timed-out write: commit status is unknown.
+        waiting.remove(tx, f);
+        throw e;
       }
       int status = (Integer) r[0];
       if (status == NO_HANDLE) throw new android.os.DeadObjectException("binder handle " + handle + " is gone");
-      if (status == EXCEPTION) throw new RemoteException("the call " + code + " failed in the app at binder port " + port);
+      if (status == EXCEPTION) {
+        String detail = new String((byte[]) r[1], java.nio.charset.StandardCharsets.UTF_8);
+        throw new RemoteException("remote Binder transaction " + code + " failed: " + detail);
+      }
       if (reply != null && ((byte[]) r[1]).length > 0) decode((byte[]) r[1], reply);
       return status == OK;
     }
