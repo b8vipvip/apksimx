@@ -1,6 +1,11 @@
 package dev.apksim.composeapp
 
+import android.Manifest
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
 import android.content.pm.PathPermission
+import android.content.pm.Signature
+import org.robolectric.Shadows
 import android.content.pm.ProviderInfo
 import android.os.PatternMatcher
 import android.net.Uri
