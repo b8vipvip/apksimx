@@ -427,7 +427,7 @@ final class RemoteProviders {
       private int pageStart = -1;
       private int pageCount;
 
-      RemoteCursor(Remote owner, Uri uri, long token, IBinder remoteBinder, int count, String[] columns, Bundle extras) {
+      RemoteCursor(Remote owner, Uri uri, long token, IBinder remoteBinder, int count, String[] columns, Bundle extras, List<Uri> notificationUris) {
         this.owner = owner;
         this.uri = uri;
         this.token = token;
@@ -435,6 +435,9 @@ final class RemoteProviders {
         this.count = count;
         this.columns = columns == null ? new String[0] : columns.clone();
         this.extras = extras == null ? Bundle.EMPTY : extras;
+        if (notificationUris != null && !notificationUris.isEmpty()) {
+          setNotificationUris(owner.getContext().getContentResolver(), notificationUris);
+        }
       }
 
       // Robolectric's instrumented AbstractCursor exposes this synthetic accessor to subclasses.
@@ -538,9 +541,20 @@ final class RemoteProviders {
       int count = reply.readInt();
       String[] columns = reply.createStringArray();
       Bundle extras = reply.readBundle();
+      ArrayList<String> notificationUriStrings = reply.createStringArrayList();
+      List<Uri> notificationUris = new ArrayList<>();
+      if (notificationUriStrings != null) {
+        if (notificationUriStrings.size() > 64) {
+          throw new android.database.StaleDataException("remote cursor has too many notification URIs");
+        }
+        for (String notificationUri : notificationUriStrings) {
+          if (notificationUri == null) throw new android.database.StaleDataException("remote cursor has a null notification URI");
+          notificationUris.add(Uri.parse(notificationUri));
+        }
+      }
       if (token == 0 || count < 0) return null;
       if (columns == null) throw new android.database.StaleDataException("remote cursor omitted its columns");
-      return new RemoteCursor(this, uri, token, remoteBinder, count, columns, extras);
+      return new RemoteCursor(this, uri, token, remoteBinder, count, columns, extras, notificationUris);
     }
 
     @Override
@@ -1058,12 +1072,26 @@ final class RemoteProviders {
       reply.writeInt(-1);
       reply.writeStringArray(new String[0]);
       reply.writeBundle(Bundle.EMPTY);
+      reply.writeStringList(new ArrayList<>());
       return;
     }
     try {
       int count = cursor.getCount();
       String[] columns = cursor.getColumnNames();
       Bundle extras = cursor.getExtras();
+      List<Uri> notificationUris = cursor.getNotificationUris();
+      if (notificationUris == null || notificationUris.isEmpty()) {
+        Uri notificationUri = cursor.getNotificationUri();
+        notificationUris = notificationUri == null ? java.util.Collections.emptyList() : java.util.Collections.singletonList(notificationUri);
+      }
+      if (notificationUris.size() > 64) {
+        throw new IllegalStateException("cursor has too many notification URIs: " + notificationUris.size());
+      }
+      ArrayList<String> notificationUriStrings = new ArrayList<>(notificationUris.size());
+      for (Uri notificationUri : notificationUris) {
+        if (notificationUri == null) throw new IllegalStateException("cursor contains a null notification URI");
+        notificationUriStrings.add(notificationUri.toString());
+      }
       expireCursors(cursors);
       long id = nextCursorId.incrementAndGet();
       cursors.put(id, new CursorState(cursor));
@@ -1072,6 +1100,7 @@ final class RemoteProviders {
       reply.writeInt(count);
       reply.writeStringArray(columns);
       reply.writeBundle(extras == null ? Bundle.EMPTY : extras);
+      reply.writeStringList(notificationUriStrings);
     } catch (RuntimeException failure) {
       try { cursor.close(); } catch (RuntimeException ignored) { }
       throw failure;

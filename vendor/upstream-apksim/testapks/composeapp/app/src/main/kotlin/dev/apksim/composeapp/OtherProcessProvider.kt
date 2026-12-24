@@ -30,6 +30,12 @@ class OtherProcessProvider : ContentProvider() {
   private var value: String? = "ready"
 
   override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor {
+    if (uri.lastPathSegment == "notifycursor") {
+      return MatrixCursor(arrayOf("value")).apply {
+        addRow(arrayOf("notify-cursor"))
+        setNotificationUri(context!!.contentResolver, uri)
+      }
+    }
     if (uri.lastPathSegment == "paged") {
       return object : MatrixCursor(arrayOf("index", "label", "nullable", "payload", "ratio"), 257) {
         init {
@@ -114,7 +120,8 @@ class OtherProcessProvider : ContentProvider() {
     )
     if (method == "notify") {
       val changed = Uri.parse(extras?.getString("uri") ?: ("content://" + context?.packageName + ".otherprocess"))
-      context?.contentResolver?.notifyChange(changed, null, 0)
+      val notifyFlags = extras?.getInt("flags", 0) ?: 0
+      context?.contentResolver?.notifyChange(changed, null, notifyFlags)
     }
     return Bundle().apply {
       putInt("pid", android.os.Process.myPid())
