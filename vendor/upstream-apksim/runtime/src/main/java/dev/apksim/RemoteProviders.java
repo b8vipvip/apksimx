@@ -496,6 +496,11 @@ final class RemoteProviders {
         reply.writeString(DESCRIPTOR);
         return true;
       }
+      // Reject unknown bridge operations before consuming their payload. Otherwise an
+      // unsupported Binder code may be mistaken for an empty successful response.
+      if (code < QUERY || code > APPLY_BATCH) {
+        throw new UnsupportedOperationException("unsupported provider bridge transaction: " + code);
+      }
       data.enforceInterface(DESCRIPTOR);
       Uri uri = Uri.parse(data.readString());
       String caller = RemoteBinders.packageOf(Binder.getCallingUid());
