@@ -163,6 +163,33 @@ class ContentProviderStartupTest {
       ctx.contentResolver.unregisterContentObserver(observer)
     }
 
+    // Cursor notification URIs must cross with the paged Cursor metadata, and child notifyChange
+    // must reach the caller-side cursor observer through the reverse Binder callback.
+    val notifyCursorUri = uri.buildUpon().appendPath("notifycursor").build()
+    val notifyCursor = ctx.contentResolver.query(notifyCursorUri, null, null, null, null)
+    assertNotNull("remote cursor with notification URI must be returned", notifyCursor)
+    assertEquals("cursor notification URI must be preserved", notifyCursorUri, notifyCursor!!.notificationUri)
+    val cursorChanged = java.util.concurrent.CountDownLatch(1)
+    val cursorObserver = object : android.database.ContentObserver(null) {
+      override fun onChange(selfChange: Boolean, changed: Uri?) {
+        cursorChanged.countDown()
+      }
+    }
+    notifyCursor.registerContentObserver(cursorObserver)
+    val descendantUri = notifyCursorUri.buildUpon().appendPath("changed").build()
+    val notifyCursorExtras = Bundle().apply {
+      putString("uri", descendantUri.toString())
+      putInt("flags", android.content.ContentResolver.NOTIFY_INSERT)
+    }
+    try {
+      ctx.contentResolver.call(uri, "notify", null, notifyCursorExtras)
+      assertTrue("child notification must trigger the caller-side remote cursor observer",
+        cursorChanged.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    } finally {
+      notifyCursor.unregisterContentObserver(cursorObserver)
+      notifyCursor.close()
+    }
+
     // CancellationSignal must cross Binder and interrupt the actual provider query, not merely drop its reply.
     val slowUri = uri.buildUpon().appendPath("slow").build()
     val slowStarted = ctx.filesDir.resolve("other-process-slow-query-started")
