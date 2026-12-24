@@ -146,7 +146,8 @@ class ContentProviderStartupTest {
     val observerUri = uri.buildUpon().appendPath("items").build()
     val secondObserverUri = uri.buildUpon().appendPath("items-after-unregister").build()
     val observed = java.util.concurrent.CountDownLatch(1)
-    val secondObserved = java.util.concurrent.CountDownLatch(2)
+    val secondObserverFirstNotification = java.util.concurrent.CountDownLatch(1)
+    val secondObserverAfterUnregister = java.util.concurrent.CountDownLatch(1)
     val observedUris = java.util.concurrent.CopyOnWriteArrayList<Uri>()
     val secondObservedUris = java.util.concurrent.CopyOnWriteArrayList<Uri>()
     val firstObserverReceivedAfterUnregister = java.util.concurrent.CountDownLatch(1)
@@ -161,8 +162,11 @@ class ContentProviderStartupTest {
     }
     val secondObserver = object : android.database.ContentObserver(null) {
       override fun onChange(selfChange: Boolean, changed: Uri?) {
-        if (changed != null) secondObservedUris.add(changed)
-        secondObserved.countDown()
+        if (changed != null) {
+          secondObservedUris.add(changed)
+          if (changed == observerUri) secondObserverFirstNotification.countDown()
+          if (changed == secondObserverUri) secondObserverAfterUnregister.countDown()
+        }
       }
     }
     ctx.contentResolver.registerContentObserver(uri, true, observer)
@@ -173,7 +177,7 @@ class ContentProviderStartupTest {
       assertTrue("notifyChange from the provider child must reach the first parent observer",
         observed.await(5, java.util.concurrent.TimeUnit.SECONDS))
       assertTrue("one provider callback must fan out to multiple caller observers",
-        secondObserved.count == 1L && secondObserved.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        secondObserverFirstNotification.await(5, java.util.concurrent.TimeUnit.SECONDS))
       assertEquals(listOf(observerUri), observedUris.toList())
       assertEquals(listOf(observerUri), secondObservedUris.toList())
 
@@ -181,7 +185,7 @@ class ContentProviderStartupTest {
       val secondNotify = Bundle().apply { putString("uri", secondObserverUri.toString()) }
       assertNotNull("second child notify call must return", ctx.contentResolver.call(uri, "notify", null, secondNotify))
       assertTrue("remaining observer must continue receiving notifications",
-        secondObserved.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        secondObserverAfterUnregister.await(5, java.util.concurrent.TimeUnit.SECONDS))
       assertFalse("unregistered observer must not receive later notifications",
         firstObserverReceivedAfterUnregister.await(250, java.util.concurrent.TimeUnit.MILLISECONDS))
       assertEquals(listOf(observerUri), observedUris.toList())
