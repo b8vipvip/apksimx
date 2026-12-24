@@ -359,6 +359,8 @@ grant for the URI; anything else is a SecurityException in the caller. A provide
 grantUriPermissions is refused outright (SecurityException), and a provider of an app the caller cannot see (package
 visibility) is unknown to it (a query answers null) unless it was granted one of its URIs.
 
+Query, insert, update, delete, bulk and file operations enforce URI-scoped read/write access; `getType` enforces read permission and a matching read grant. `call` only checks the basic ability to acquire the provider (exported or any grant), because the framework cannot infer whether a provider-defined method reads or writes data; each provider must enforce its own method-specific permissions.
+
 URI grants: an intent with FLAG_GRANT_READ_URI_PERMISSION or FLAG_GRANT_WRITE_URI_PERMISSION leaving an app (an
 activity, an explicit broadcast) grants the app it goes to the intent's data and ClipData URIs that belong to the
 sender's own providers (EXTRA_STREAM is moved into the ClipData first, with a read grant for ACTION_SEND, as

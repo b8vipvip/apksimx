@@ -952,7 +952,9 @@ final class RemoteProviders {
             if (reply != null) reply.writeNoException();
           }
           case GET_TYPE -> {
-            reachable(caller, uri);
+            // Android's current ContentProvider.Transport applies read-permission checks to getType.
+            // Unlike call(), MIME lookup is URI-scoped and must honor the URI's read grant.
+            check(caller, uri, false);
             String type = provider.getType(uri);
             reply.writeNoException();
             reply.writeString(type);
