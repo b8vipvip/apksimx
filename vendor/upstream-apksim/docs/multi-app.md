@@ -363,11 +363,9 @@ How it works: a provider's binder is asked for as a bind of a made-up component 
 INTENT APK`, then `system bind TOKEN INTENT` to the provider's app, which answers `bound` with a binder for that
 provider), and the calls go straight between the apps over the binder connection (`dev.apksim.RemoteProviders`). The
 shell answers `provider` on a connection of its own: the waiting thread may be the main thread, and a command on the
-connection that carries input would wait for it first. Not done: ContentObservers across apps (notifyChange reaches only
-the provider app's own observers), grants handed on by an app that holds one (only the provider's own app grants),
+connection that carries input would wait for it first. ContentObservers across apps now use a reverse Binder callback: the child provider observes each declared authority and forwards changed URIs to the caller process. The callback is tied to the provider Binder generation and is removed when the caller dies. Notification flags and self-change identity are not yet preserved. Still not done: grants handed on by an app that holds one (only the provider's own app grants),
 persistable grants kept across a restart, a provider's `<grant-uri-permission>` paths (any URI of a provider with
-grantUriPermissions can be granted), signature permissions (an app holds what its manifest asks for), and a Cursor
-read a window at a time (the whole result crosses at once).
+grantUriPermissions can be granted), signature permissions (an app holds what its manifest asks for), and persistable URI grants.
 
 ## Phases
 

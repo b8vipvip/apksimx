@@ -77,6 +77,10 @@ class OtherProcessProvider : ContentProvider() {
     context?.filesDir?.resolve("other-process-provider-call")?.writeText(
       "$method|${android.os.Process.myProcessName()}|${android.os.Process.myPid()}"
     )
+    if (method == "notify") {
+      val changed = Uri.parse(extras?.getString("uri") ?: ("content://" + context?.packageName + ".otherprocess"))
+      context?.contentResolver?.notifyChange(changed, null, 0)
+    }
     return Bundle().apply {
       putInt("pid", android.os.Process.myPid())
       putString("process", android.os.Process.myProcessName())
