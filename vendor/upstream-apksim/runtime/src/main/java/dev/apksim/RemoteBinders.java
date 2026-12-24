@@ -115,10 +115,10 @@ final class RemoteBinders {
       return future.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
     } catch (java.util.concurrent.TimeoutException e) {
       throw new RemoteException("Binder transaction timed out after " + timeoutMs
-          + " ms; remote completion is unknown and the request was not retried", e);
+          + " ms; remote completion is unknown and the request was not retried");
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new RemoteException("interrupted waiting for a Binder reply", e);
+      throw new RemoteException("interrupted waiting for a Binder reply");
     } catch (ExecutionException e) {
       throw new android.os.DeadObjectException("the remote Binder connection was closed");
     }
