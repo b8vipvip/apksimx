@@ -199,6 +199,25 @@ class ContentProviderStartupTest {
       assertTrue(cursor!!.moveToFirst())
       assertEquals("batch-second", cursor.getString(0))
     }
+    // Invalid mixed-authority batches must be rejected before the first write reaches
+    // the child process. A partial execution here would corrupt the provider's state.
+    val foreign = Uri.parse("content://${ctx.packageName}.lifecycle/items")
+    val invalidBatch = arrayListOf(
+      ContentProviderOperation.newInsert(uri).withValue("value", "should-not-write").build(),
+      ContentProviderOperation.newInsert(foreign).withValue("value", "foreign").build(),
+    )
+    var rejectedMixedAuthority = false
+    try {
+      ctx.contentResolver.applyBatch(authority, invalidBatch)
+    } catch (e: IllegalArgumentException) {
+      rejectedMixedAuthority = true
+    }
+    assertTrue("a batch spanning two authorities must be rejected", rejectedMixedAuthority)
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("batch-second", cursor.getString(0))
+    }
+
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid().toLong())
     assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
 
