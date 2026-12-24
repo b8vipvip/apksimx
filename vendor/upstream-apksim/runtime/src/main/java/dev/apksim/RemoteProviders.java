@@ -802,6 +802,10 @@ final class RemoteProviders {
         throw new IllegalStateException("notification callback is already dead", dead);
       }
       notificationCallbacks.put(callback, death);
+      if (!callback.isBinderAlive()) {
+        removeNotificationCallback(callback);
+        return;
+      }
       // One provider-side observer per authority fans out to every live caller callback.
       if (!notificationObservers.isEmpty()) return;
       ContentResolver resolver = provider.getContext().getContentResolver();
@@ -811,7 +815,7 @@ final class RemoteProviders {
         if (item == null || item.isBlank()) continue;
         Uri root = Uri.parse("content://" + item);
         ContentObserver observer = new ContentObserver(null) {
-          public Object \\u0024\\u0024robo\\u0024getData() {
+          public Object \u0024\u0024robo\u0024getData() {
             try {
               return ContentObserver.class.getDeclaredField("__robo_data__").get(this);
             } catch (ReflectiveOperationException e) {

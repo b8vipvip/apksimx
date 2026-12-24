@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
-import android.os.RemoteException
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,6 +22,8 @@ class RemoteProviderObserverTest {
     val info = ProviderInfo().apply {
       name = OtherProcessProvider::class.java.name
       packageName = context.packageName
+      applicationInfo = context.applicationInfo
+      processName = context.packageName
       this.authority = authority
       exported = false
     }
