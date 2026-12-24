@@ -74,6 +74,8 @@ public class PeerProvider extends ContentProvider {
     if ("whoami".equals(method)) {
       PackageManager pm = getContext().getPackageManager();
       b.putString("uid", pm.getNameForUid(Binder.getCallingUid()));
+      b.putInt("uidNumber", Binder.getCallingUid());
+      b.putInt("pid", Binder.getCallingPid());
       b.putBoolean("other", Binder.getCallingUid() != android.os.Process.myUid());
       b.putString("package", getCallingPackage());
     }
