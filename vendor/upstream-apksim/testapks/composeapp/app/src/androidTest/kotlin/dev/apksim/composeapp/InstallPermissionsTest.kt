@@ -75,7 +75,6 @@ class InstallPermissionsTest {
     assertNotNull(context.getSystemService(SensorManager::class.java).getDefaultSensor(Sensor.TYPE_STEP_COUNTER))
   }
 
-  /** A permission request that needs no dialog is answered: what the app has is granted, what its manifest lacks denied. */
   /** Only dangerous permissions can be granted or revoked at runtime; normal is install-time and signature is protected. */
   @Test
   fun runtimePermissionClassificationFollowsProtectionLevel() {
@@ -107,6 +106,7 @@ class InstallPermissionsTest {
     }
   }
 
+  /** A permission request that needs no dialog is answered: what the app has is granted, what its manifest lacks denied. */
   @Test
   fun aRequestNobodyHasToAnswerIsAnswered() {
     ActivityScenario.launch(MainActivity::class.java).use { scenario ->
