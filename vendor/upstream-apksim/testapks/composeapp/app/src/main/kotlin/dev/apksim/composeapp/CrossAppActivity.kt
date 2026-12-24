@@ -104,7 +104,11 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         val deleted = r.delete(added, null, null)
         val left = r.query(notes, null, null, null, null)!!.use { it.count }
         val whoami = r.call(notes, "whoami", null, null)
-        runOnUiThread { who = "uid ${whoami?.getString("uid")}, package ${whoami?.getString("package")}, other ${whoami?.getBoolean("other")}" }
+        val uidMatchesCaller = whoami?.getInt("uidNumber", -1) == android.os.Process.myUid()
+        val pidMatchesCaller = whoami?.getInt("pid", -1) == android.os.Process.myPid()
+        runOnUiThread {
+          who = "uid ${whoami?.getString("uid")}, package ${whoami?.getString("package")}, other ${whoami?.getBoolean("other")}, uid match ${uidMatchesCaller}, pid match ${pidMatchesCaller}"
+        }
         val file = r.openInputStream(android.net.Uri.parse("content://$PEER.notes/file"))!!.use { String(it.readBytes()) }
         runOnUiThread { providerFile = file }
         "type $type, inserted ${added.lastPathSegment}, updated $updated, rows ${rows.joinToString(" ")}, deleted $deleted, left $left"
