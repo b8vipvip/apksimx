@@ -766,8 +766,8 @@ final class RemoteProviders {
     private final AtomicLong nextCursorId = new AtomicLong();
     private final Map<Long, QueryCancellation> activeQueries = new ConcurrentHashMap<>();
     private final List<ContentObserver> notificationObservers = new CopyOnWriteArrayList<>();
-    private IBinder notificationCallback;
-    private IBinder.DeathRecipient notificationDeathRecipient;
+    /** Each caller process owns its own reverse callback; one client must not replace another. */
+    private final Map<IBinder, IBinder.DeathRecipient> notificationCallbacks = new ConcurrentHashMap<>();
 
     Stub(ContentProvider provider, ProviderInfo info) {
       this.provider = provider;
@@ -792,18 +792,18 @@ final class RemoteProviders {
     }
 
     private synchronized void installNotificationCallback(IBinder callback) {
-      if (notificationCallback == callback && callback.isBinderAlive()) return;
-      clearNotificationCallback();
-      notificationCallback = callback;
-      notificationDeathRecipient = () -> {
-        synchronized (Stub.this) { clearNotificationCallback(); }
-      };
+      if (callback == null) throw new IllegalArgumentException("notification callback is required");
+      IBinder.DeathRecipient existing = notificationCallbacks.get(callback);
+      if (existing != null && callback.isBinderAlive()) return;
+      IBinder.DeathRecipient death = () -> removeNotificationCallback(callback);
       try {
-        callback.linkToDeath(notificationDeathRecipient, 0);
+        callback.linkToDeath(death, 0);
       } catch (RemoteException dead) {
-        clearNotificationCallback();
         throw new IllegalStateException("notification callback is already dead", dead);
       }
+      notificationCallbacks.put(callback, death);
+      // One provider-side observer per authority fans out to every live caller callback.
+      if (!notificationObservers.isEmpty()) return;
       ContentResolver resolver = provider.getContext().getContentResolver();
       String authority = info.authority;
       if (authority == null) return;
@@ -811,7 +811,7 @@ final class RemoteProviders {
         if (item == null || item.isBlank()) continue;
         Uri root = Uri.parse("content://" + item);
         ContentObserver observer = new ContentObserver(null) {
-          public Object \u0024\u0024robo\u0024getData() {
+          public Object \\u0024\\u0024robo\\u0024getData() {
             try {
               return ContentObserver.class.getDeclaredField("__robo_data__").get(this);
             } catch (ReflectiveOperationException e) {
@@ -832,14 +832,12 @@ final class RemoteProviders {
       }
     }
 
-    private synchronized void clearNotificationCallback() {
-      IBinder old = notificationCallback;
-      IBinder.DeathRecipient death = notificationDeathRecipient;
-      notificationCallback = null;
-      notificationDeathRecipient = null;
-      if (old != null && death != null) {
-        try { old.unlinkToDeath(death, 0); } catch (RuntimeException ignored) { }
+    private synchronized void removeNotificationCallback(IBinder callback) {
+      IBinder.DeathRecipient death = notificationCallbacks.remove(callback);
+      if (death != null) {
+        try { callback.unlinkToDeath(death, 0); } catch (RuntimeException ignored) { }
       }
+      if (!notificationCallbacks.isEmpty()) return;
       if (provider.getContext() != null) {
         ContentResolver resolver = provider.getContext().getContentResolver();
         for (ContentObserver observer : notificationObservers) {
@@ -850,19 +848,22 @@ final class RemoteProviders {
     }
 
     private void dispatchNotification(Uri uri, int notifyFlags) {
-      IBinder callback;
-      synchronized (this) { callback = notificationCallback; }
-      if (callback == null || !callback.isBinderAlive()) return;
-      Parcel data = Parcel.obtain();
-      try {
-        data.writeInterfaceToken(OBSERVER_DESCRIPTOR);
-        data.writeString(uri.toString());
-        data.writeInt(notifyFlags);
-        callback.transact(NOTIFY_CHANGED, data, null, IBinder.FLAG_ONEWAY);
-      } catch (RemoteException ignored) {
-        synchronized (this) { clearNotificationCallback(); }
-      } finally {
-        data.recycle();
+      for (IBinder callback : new ArrayList<>(notificationCallbacks.keySet())) {
+        if (!callback.isBinderAlive()) {
+          removeNotificationCallback(callback);
+          continue;
+        }
+        Parcel data = Parcel.obtain();
+        try {
+          data.writeInterfaceToken(OBSERVER_DESCRIPTOR);
+          data.writeString(uri.toString());
+          data.writeInt(notifyFlags);
+          callback.transact(NOTIFY_CHANGED, data, null, IBinder.FLAG_ONEWAY);
+        } catch (RemoteException ignored) {
+          removeNotificationCallback(callback);
+        } finally {
+          data.recycle();
+        }
       }
     }
 
