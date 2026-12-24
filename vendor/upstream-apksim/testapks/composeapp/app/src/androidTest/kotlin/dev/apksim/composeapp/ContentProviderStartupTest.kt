@@ -163,33 +163,6 @@ class ContentProviderStartupTest {
       ctx.contentResolver.unregisterContentObserver(observer)
     }
 
-    // Cursor notification URIs must cross with the paged Cursor metadata, and child notifyChange
-    // must reach the caller-side cursor observer through the reverse Binder callback.
-    val notifyCursorUri = uri.buildUpon().appendPath("notifycursor").build()
-    val notifyCursor = ctx.contentResolver.query(notifyCursorUri, null, null, null, null)
-    assertNotNull("remote cursor with notification URI must be returned", notifyCursor)
-    assertEquals("cursor notification URI must be preserved", notifyCursorUri, notifyCursor!!.notificationUri)
-    val cursorChanged = java.util.concurrent.CountDownLatch(1)
-    val cursorObserver = object : android.database.ContentObserver(null) {
-      override fun onChange(selfChange: Boolean, changed: Uri?) {
-        cursorChanged.countDown()
-      }
-    }
-    notifyCursor.registerContentObserver(cursorObserver)
-    val descendantUri = notifyCursorUri.buildUpon().appendPath("changed").build()
-    val notifyCursorExtras = Bundle().apply {
-      putString("uri", descendantUri.toString())
-      putInt("flags", android.content.ContentResolver.NOTIFY_INSERT)
-    }
-    try {
-      ctx.contentResolver.call(uri, "notify", null, notifyCursorExtras)
-      assertTrue("child notification must trigger the caller-side remote cursor observer",
-        cursorChanged.await(5, java.util.concurrent.TimeUnit.SECONDS))
-    } finally {
-      notifyCursor.unregisterContentObserver(cursorObserver)
-      notifyCursor.close()
-    }
-
     // CancellationSignal must cross Binder and interrupt the actual provider query, not merely drop its reply.
     val slowUri = uri.buildUpon().appendPath("slow").build()
     val slowStarted = ctx.filesDir.resolve("other-process-slow-query-started")
@@ -220,6 +193,33 @@ class ContentProviderStartupTest {
       queryExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
     }
 
+    // Cursor notification URIs must cross with the paged Cursor metadata, and child notifyChange
+    // must reach the caller-side cursor observer through the reverse Binder callback.
+    val notifyCursorUri = uri.buildUpon().appendPath("notifycursor").build()
+    val notifyCursor = ctx.contentResolver.query(notifyCursorUri, null, null, null, null)
+    assertNotNull("remote cursor with notification URI must be returned", notifyCursor)
+    assertEquals("cursor notification URI must be preserved", notifyCursorUri, notifyCursor!!.notificationUri)
+    val cursorChanged = java.util.concurrent.CountDownLatch(1)
+    val cursorObserver = object : android.database.ContentObserver(null) {
+      override fun onChange(selfChange: Boolean, changed: Uri?) {
+        cursorChanged.countDown()
+      }
+    }
+    notifyCursor.registerContentObserver(cursorObserver)
+    val descendantUri = notifyCursorUri.buildUpon().appendPath("changed").build()
+    val notifyCursorExtras = Bundle().apply {
+      putString("uri", descendantUri.toString())
+      putInt("flags", android.content.ContentResolver.NOTIFY_INSERT)
+    }
+    try {
+      ctx.contentResolver.call(uri, "notify", null, notifyCursorExtras)
+      assertTrue("child notification must trigger the caller-side remote cursor observer",
+        cursorChanged.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    } finally {
+      notifyCursor.unregisterContentObserver(cursorObserver)
+      notifyCursor.close()
+    }
+
     // Two authorities can resolve to the same child provider. Binder CALL must retain
     // the requested alias instead of substituting the first manifest authority.
     val alias = "${ctx.packageName}.otherprocess.alias"
@@ -243,6 +243,47 @@ class ContentProviderStartupTest {
       rejectedMime = true
     }
     assertTrue("unsupported typed-asset MIME must fail with FileNotFoundException", rejectedMime)
+
+    // openFile must transfer a file-backed descriptor, preserve the requested mode and avoid Binder-sized payloads.
+    val largeUri = uri.buildUpon().appendPath("large").build()
+    val largeDescriptor = ctx.contentResolver.openFileDescriptor(largeUri, "r")
+    assertNotNull("openFile must return a remote descriptor", largeDescriptor)
+    android.os.ParcelFileDescriptor.AutoCloseInputStream(largeDescriptor).use { input ->
+      val buffer = ByteArray(8192)
+      var total = 0
+      var firstByte = -1
+      var lastByte = -1
+      while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        if (total == 0 && count > 0) firstByte = buffer[0].toInt() and 0xff
+        if (count > 0) lastByte = buffer[count - 1].toInt() and 0xff
+        total += count
+      }
+      assertEquals("large remote file must stream completely", 2 * 1024 * 1024, total)
+      assertEquals("large file first byte must be preserved", 0, firstByte)
+      assertEquals("large file last byte must be preserved", ((2 * 1024 * 1024 - 1) % 251), lastByte)
+    }
+
+    // A read-write/truncate mode must be honored by the child provider and survive the descriptor hand-off.
+    val writeUri = uri.buildUpon().appendPath("write").build()
+    val writeDescriptor = ctx.contentResolver.openFileDescriptor(writeUri, "rwt")
+    assertNotNull("rwt openFile must return a writable remote descriptor", writeDescriptor)
+    android.os.ParcelFileDescriptor.AutoCloseOutputStream(writeDescriptor).use { output ->
+      output.write("rewritten".toByteArray(Charsets.UTF_8))
+    }
+    ctx.contentResolver.openInputStream(writeUri).use { input ->
+      assertEquals("rewritten", input!!.bufferedReader().use { it.readText() })
+    }
+
+    // openAssetFile must retain a non-zero start offset and declared length.
+    val sliceUri = uri.buildUpon().appendPath("slice").build()
+    ctx.contentResolver.openAssetFileDescriptor(sliceUri, "r").use { asset ->
+      assertNotNull("openAssetFile must return a remote AssetFileDescriptor", asset)
+      assertEquals(5L, asset!!.startOffset)
+      assertEquals(9L, asset.length)
+      assertEquals("56789ABCD", asset.createInputStream().bufferedReader().use { it.readText() })
+    }
     fun endpointIdentity(): String {
       val root = Path.of(System.getProperty("apksim.cacheRoot"))
         .resolve("work").resolve("provider-endpoints").resolve(slot)
