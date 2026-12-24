@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <permission android:name="${applicationId}.permission.SIGNATURE_TEST"
+        android:protectionLevel="signature" />
+
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- AudioRecordProbeTest: synthetic microphone capture probe with RECORD_AUDIO granted and denied. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
