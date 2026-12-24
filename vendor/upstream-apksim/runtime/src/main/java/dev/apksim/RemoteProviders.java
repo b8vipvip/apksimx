@@ -306,7 +306,7 @@ final class RemoteProviders {
       Parcel reply = call(uri, QUERY, data);
       if (reply == null) return null;
       try {
-        return readCursor(this, uri, reply);
+        return readCursor(uri, reply);
       } finally {
         reply.recycle();
       }
@@ -324,7 +324,7 @@ final class RemoteProviders {
     }
 
     /** A lazy client cursor. Only one bounded page is resident in this process at a time. */
-    private static final class RemoteCursor extends AbstractCursor {
+    private final class RemoteCursor extends AbstractCursor {
       private final Remote owner;
       private final Uri uri;
       private final long token;
@@ -427,6 +427,16 @@ final class RemoteProviders {
           super.close();
         }
       }
+    }
+
+    private RemoteCursor readCursor(Uri uri, Parcel reply) {
+      long token = reply.readLong();
+      int count = reply.readInt();
+      String[] columns = reply.createStringArray();
+      Bundle extras = reply.readBundle();
+      if (token == 0 || count < 0) return null;
+      if (columns == null) throw new android.database.StaleDataException("remote cursor omitted its columns");
+      return new RemoteCursor(this, uri, token, count, columns, extras);
     }
 
     @Override
@@ -804,6 +814,32 @@ final class RemoteProviders {
       return true;
     }
 
+  private void writeCursorHandle(Parcel reply, Cursor cursor) {
+    if (cursor == null) {
+      reply.writeLong(0);
+      reply.writeInt(-1);
+      reply.writeStringArray(new String[0]);
+      reply.writeBundle(Bundle.EMPTY);
+      return;
+    }
+    try {
+      int count = cursor.getCount();
+      String[] columns = cursor.getColumnNames();
+      Bundle extras = cursor.getExtras();
+      expireCursors(cursors);
+      long id = nextCursorId.incrementAndGet();
+      cursors.put(id, new CursorState(cursor));
+      // The token is scoped to this Binder Stub. A child-process death drops all handles.
+      reply.writeLong(id);
+      reply.writeInt(count);
+      reply.writeStringArray(columns);
+      reply.writeBundle(extras == null ? Bundle.EMPTY : extras);
+    } catch (RuntimeException failure) {
+      try { cursor.close(); } catch (RuntimeException ignored) { }
+      throw failure;
+    }
+  }
+
     /**
      * For the calls Transport does not check (getType, call): a provider that is not exported answers only an app that
      * holds a grant of it, as acquireProvider would have refused any other.
@@ -1001,32 +1037,6 @@ final class RemoteProviders {
     }
   }
 
-  private void writeCursorHandle(Parcel reply, Cursor cursor) {
-    if (cursor == null) {
-      reply.writeLong(0);
-      reply.writeInt(-1);
-      reply.writeStringArray(new String[0]);
-      reply.writeBundle(Bundle.EMPTY);
-      return;
-    }
-    try {
-      int count = cursor.getCount();
-      String[] columns = cursor.getColumnNames();
-      Bundle extras = cursor.getExtras();
-      expireCursors(cursors);
-      long id = nextCursorId.incrementAndGet();
-      cursors.put(id, new CursorState(cursor));
-      // The token is scoped to this Binder Stub. A child-process death drops all handles.
-      reply.writeLong(id);
-      reply.writeInt(count);
-      reply.writeStringArray(columns);
-      reply.writeBundle(extras == null ? Bundle.EMPTY : extras);
-    } catch (RuntimeException failure) {
-      try { cursor.close(); } catch (RuntimeException ignored) { }
-      throw failure;
-    }
-  }
-
   private void writeCursorPage(Parcel reply, Cursor cursor, int offset, int requested) {
     int count = cursor.getCount();
     if (offset < 0 || offset > count) throw new IllegalArgumentException("invalid cursor page offset: " + offset);
@@ -1072,16 +1082,6 @@ final class RemoteProviders {
         default -> throw new IllegalStateException("unsupported cursor field type: " + type);
       }
     }
-  }
-
-  private static RemoteCursor readCursor(Remote owner, Uri uri, Parcel reply) {
-    long token = reply.readLong();
-    int count = reply.readInt();
-    String[] columns = reply.createStringArray();
-    Bundle extras = reply.readBundle();
-    if (token == 0 || count < 0) return null;
-    if (columns == null) throw new android.database.StaleDataException("remote cursor omitted its columns");
-    return owner.new RemoteCursor(owner, uri, token, count, columns, extras);
   }
 
   // ---------------------------------------------------------------- what crosses
