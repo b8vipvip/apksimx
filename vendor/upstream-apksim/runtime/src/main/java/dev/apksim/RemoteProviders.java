@@ -261,25 +261,30 @@ final class RemoteProviders {
         }
         return null;
       }
+      return callBound(uri, code, data, b);
+    }
+
+    /** A Cursor stays bound to the provider process generation that created its handle. */
+    private Parcel callBound(Uri uri, int code, Parcel data, IBinder target) {
+      if (target == null) {
+        data.recycle();
+        return null;
+      }
       Parcel reply = Parcel.obtain();
       try {
-        // Binder.transact returning false means the remote endpoint did not implement the
-        // transaction. A blank reply is not a successful query or write acknowledgement.
-        if (!b.transact(code, data, reply, 0)) {
+        if (!target.transact(code, data, reply, 0)) {
           throw new UnsupportedOperationException(
               "provider bridge does not support transaction " + code + " for " + uri);
         }
         reply.setDataPosition(0);
-        reply.readException();  // the provider's SecurityException, IllegalArgumentException...
+        reply.readException();
         return reply;
       } catch (RemoteException e) {
         reply.recycle();
         synchronized (this) {
-          binder = null;
+          if (binder == target) binder = null;
         }
         if (localRoute != null) {
-          // A local provider write may have reached the child before its reply was lost. Surface
-          // the ambiguous outcome instead of translating it into a false null/zero success.
           throw new IllegalStateException("same-APK provider process failed during " + uri, e);
         }
         return null;
@@ -306,7 +311,7 @@ final class RemoteProviders {
       Parcel reply = call(uri, QUERY, data);
       if (reply == null) return null;
       try {
-        return readCursor(uri, reply);
+        return readCursor(uri, reply, binder);
       } finally {
         reply.recycle();
       }
@@ -328,6 +333,7 @@ final class RemoteProviders {
       private final Remote owner;
       private final Uri uri;
       private final long token;
+      private final IBinder remoteBinder;
       private final int count;
       private final String[] columns;
       private final Bundle extras;
@@ -335,10 +341,11 @@ final class RemoteProviders {
       private int pageStart = -1;
       private int pageCount;
 
-      RemoteCursor(Remote owner, Uri uri, long token, int count, String[] columns, Bundle extras) {
+      RemoteCursor(Remote owner, Uri uri, long token, IBinder remoteBinder, int count, String[] columns, Bundle extras) {
         this.owner = owner;
         this.uri = uri;
         this.token = token;
+        this.remoteBinder = remoteBinder;
         this.count = count;
         this.columns = columns == null ? new String[0] : columns.clone();
         this.extras = extras == null ? Bundle.EMPTY : extras;
@@ -361,7 +368,7 @@ final class RemoteProviders {
         data.writeLong(token);
         data.writeInt(position);
         data.writeInt(CURSOR_PAGE_ROWS);
-        Parcel reply = owner.call(uri, FETCH_CURSOR_PAGE, data);
+        Parcel reply = owner.callBound(uri, FETCH_CURSOR_PAGE, data, remoteBinder);
         if (reply == null) throw new android.database.StaleDataException("remote provider returned no cursor page");
         try {
           int rows = reply.readInt();
@@ -419,8 +426,10 @@ final class RemoteProviders {
         try {
           Parcel data = request(uri);
           data.writeLong(token);
-          Parcel reply = owner.call(uri, CLOSE_CURSOR, data);
+          Parcel reply = owner.callBound(uri, CLOSE_CURSOR, data, remoteBinder);
           if (reply != null) reply.recycle();
+        } catch (RuntimeException ignored) {
+          // Closing a cursor after its provider process died must not restart that process or mask close().
         } finally {
           if (page != null) page.close();
           page = null;
@@ -429,14 +438,14 @@ final class RemoteProviders {
       }
     }
 
-    private RemoteCursor readCursor(Uri uri, Parcel reply) {
+    private RemoteCursor readCursor(Uri uri, Parcel reply, IBinder remoteBinder) {
       long token = reply.readLong();
       int count = reply.readInt();
       String[] columns = reply.createStringArray();
       Bundle extras = reply.readBundle();
       if (token == 0 || count < 0) return null;
       if (columns == null) throw new android.database.StaleDataException("remote cursor omitted its columns");
-      return new RemoteCursor(this, uri, token, count, columns, extras);
+      return new RemoteCursor(this, uri, token, remoteBinder, count, columns, extras);
     }
 
     @Override
