@@ -4,6 +4,7 @@ import android.content.pm.ProviderInfo
 import android.net.Uri
 import android.os.PatternMatcher
 import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.InvocationTargetException
