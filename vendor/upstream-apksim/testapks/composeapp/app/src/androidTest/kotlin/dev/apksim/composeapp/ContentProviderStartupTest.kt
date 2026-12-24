@@ -147,6 +147,21 @@ class ContentProviderStartupTest {
     assertNotNull("alias call must be routed to the child", aliasReply)
     assertEquals("alias authority must survive the remote Binder round-trip", alias, aliasReply!!.getString("authority"))
     assertEquals("alias and primary authority must share child PID", identity[1].toInt(), aliasReply.getInt("pid"))
+
+    // Typed assets traverse a ParcelFileDescriptor, not a byte array in a Binder reply.
+    val typedOpts = android.os.Bundle().apply { putString("tag", "child") }
+    ctx.contentResolver.openTypedAssetFileDescriptor(uri, "text/plain", typedOpts).use { asset ->
+      assertNotNull("text/plain typed asset must reach child provider", asset)
+      assertEquals("typed-asset:text/plain:child",
+        asset!!.createInputStream().bufferedReader().use { it.readText() })
+    }
+    var rejectedMime = false
+    try {
+      ctx.contentResolver.openTypedAssetFileDescriptor(uri, "image/png", null)?.close()
+    } catch (e: java.io.FileNotFoundException) {
+      rejectedMime = true
+    }
+    assertTrue("unsupported typed-asset MIME must fail with FileNotFoundException", rejectedMime)
     fun endpointIdentity(): String {
       val root = Path.of(System.getProperty("apksim.cacheRoot"))
         .resolve("work").resolve("provider-endpoints").resolve(slot)
