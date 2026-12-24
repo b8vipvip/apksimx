@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.content.pm.ProviderInfo;
+import android.content.pm.PathPermission;
 import android.database.AbstractCursor;
 import android.database.ContentObserver;
 import android.database.Cursor;
@@ -1107,11 +1108,30 @@ final class RemoteProviders {
     }
 
     /** ContentProvider.Transport's checks for a call from another app's package. */
+    /** Resolve provider defaults and the first matching path-specific permission as Android does. */
+    private String requiredPermission(Uri uri, boolean write) {
+      String permission = write ? info.writePermission : info.readPermission;
+      PathPermission[] paths = info.pathPermissions;
+      String uriPath = uri == null ? null : uri.getPath();
+      if (uriPath != null && paths != null) {
+        for (PathPermission candidate : paths) {
+          if (candidate != null && candidate.match(uriPath)) {
+            String override = write ? candidate.getWritePermission() : candidate.getReadPermission();
+            if (override != null) permission = override;
+            // Android uses the first matching PathPermission, even when one side falls back
+            // to the provider-level permission.
+            break;
+          }
+        }
+      }
+      return permission;
+    }
+
     private void check(String caller, Uri uri, boolean write) {
       // Sibling processes of the same APK share its UID and may access its own non-exported providers.
       if (provider.getContext() != null && provider.getContext().getPackageName().equals(caller)) return;
       int mode = write ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : Intent.FLAG_GRANT_READ_URI_PERMISSION;
-      String permission = write ? info.writePermission : info.readPermission;
+      String permission = requiredPermission(uri, write);
       if (caller != null) {
         if (info.exported && (permission == null || holds(caller, permission))) return;
         if (granted(grants, caller, uri, mode)) return;
