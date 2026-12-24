@@ -61,10 +61,7 @@ import org.robolectric.shadows.ShadowContentResolver;
  * the ClipData as startActivity does) that belong to this app's providers; so does Context.grantUriPermission, and
  * revokeUriPermission takes them back. The app that owns the provider keeps the grants. FLAG_GRANT_PREFIX_URI_PERMISSION
  * grants the URIs under one. A granted URI also reaches an app the receiver cannot see (package visibility), as a
- * grant makes the granter visible on a device. Not done: grants handed on by an app that holds one (only the owner's
- * count), persistable grants kept across a restart, a provider's {@code <grant-uri-permission>} paths (a provider with
- * grantUriPermissions grants any of its URIs), signature permissions (an app holds what its manifest asks for), and
- * ContentObservers across apps (notifyChange reaches only the provider app's own observers).
+ * grant makes the granter visible on a device. Remaining limits: grants handed on by an app that only holds a grant (grant ownership is tracked for the provider owner), persistable grants across restart, runtime dangerous-permission grant state, privileged/system-only grants, and signing-certificate rotation lineage. Signature-level permissions require matching current signer sets. Cross-app ContentObservers are forwarded through a reverse Binder callback; self-change identity is not preserved (the caller sees selfChange=false).
  */
 final class RemoteProviders {
   private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9, OPEN_TYPED = 10, FETCH_CURSOR_PAGE = 11, CLOSE_CURSOR = 12;
