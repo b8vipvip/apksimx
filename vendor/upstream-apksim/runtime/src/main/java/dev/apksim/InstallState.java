@@ -288,7 +288,9 @@ final class InstallState {
 
   /** True only for a dangerous permission: install-time normal/signature and unknown permissions are excluded. */
   static boolean isRuntimePermission(Application app, String permission) {
-    return eligible(app.getPackageManager(), app.getPackageName(), permission, true)
+    // Android cannot grant a permission that the package did not request in its manifest.
+    return requested(app).contains(permission)
+        && eligible(app.getPackageManager(), app.getPackageName(), permission, true)
         && !eligible(app.getPackageManager(), app.getPackageName(), permission, false);
   }
 
