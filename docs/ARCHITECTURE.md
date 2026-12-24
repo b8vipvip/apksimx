@@ -77,7 +77,7 @@ Manifest 中声明的进程是运行语义的一部分。不同进程可能具�
 
 Provider 路由已实现：主进程首次访问次级进程 Provider 时按需启动/复用子进程，等待 Provider endpoint 发布后，通过 Binder bridge 转发 getType/call/query/insert/update/delete。子进程死亡后重新启动并获取新的 endpoint generation，避免端口复用导致旧 Binder proxy 污染新连接。PR #59 已通过 Python CI、x86_64 与 ARM64 QEMU 自动化验收。
 
-当前仍为 partial：bulkInsert/applyBatch、Cursor window/observer、文件描述符/流式传输、取消、完整 exported/permission/URI grant/calling identity 语义尚未实现或完成审计。Service、Receiver、Activity 的跨进程调度也尚未实现。
+当前 Provider 路由已覆盖 bulkInsert/applyBatch、Cursor 有界分页与 notification URI、ContentObserver、普通/typed 文件描述符流式传输、CancellationSignal，以及 exported/read-write/PathPermission/URI grant path-pattern 和 signature signer 检查。权限仍是 partial：dangerous runtime grant 状态、privileged/system-only grants 与签名轮换 lineage 尚未完整模拟；跨应用 Binder UID/PID/package attribution 的端到端回归由 PR #86 验收。Service、Receiver、Activity 的跨进程调度仍需独立验证，不能由 Provider 能力推导为完整组件支持。
 
 `android:isolatedProcess="true"` 需要独立 UID 与隔离环境；当前未实现，必须继续明确标记 unsupported。不得将次级 JVM + Provider 基础路由描述为完整 Android 多进程支持。
 

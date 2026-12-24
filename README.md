@@ -49,8 +49,12 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 | 次级进程 Provider 初始化与 endpoint 发布 | 已实现 | Provider 在声明进程初始化，原子发布 Binder endpoint |
 | ContentResolver 基础路由 | 部分实现 | getType/call/query/insert/update/delete；PR #59 |
 | 子进程 crash/restart | 已实现基础恢复 | 重新启动并获取新 endpoint generation |
-| batch、Cursor window/observer、文件描述符、取消 | 待开发 | 不在当前 Binder bridge 支持范围 |
-| 完整权限 / URI grant / calling identity 一致性 | 待审计 | 不宣称与 Android 完全等价 |
+| bulkInsert / applyBatch | 已实现 | 操作结果透传；事务原子性由 Provider 自身负责 |
+| Cursor 分页 / notification URI / observer | 已实现 | 32 行 / 256 KiB 有界分页；observer 生命周期和 child restart 重连有回归 |
+| 文件 / Asset 描述符 | 已实现 | 普通与 typed open；大文件通过 FD 流式传输，保留 offset / length |
+| CancellationSignal | 已实现 | query request ID + one-way cancel；遵循 Provider 合作式取消 |
+| Provider 权限 / URI grant | 部分实现 | exported、read/write、PathPermission、grant path-pattern 与 signature signer 已覆盖；dangerous runtime、privileged/system-only、签名轮换 lineage 尚未完整模拟 |
+| Binder calling identity | 部分实现 / 验收中 | UID/PID/package 端到端回归在 PR #86；不宣称所有 Android 身份语义完整 |
 | Service / Receiver / Activity 次级进程调度 | 待开发 | 不宣称完整组件多进程支持 |
 | isolatedProcess 独立 UID 隔离 | 不支持 | 未实现真实独立 UID 前保持 unsupported |
 
