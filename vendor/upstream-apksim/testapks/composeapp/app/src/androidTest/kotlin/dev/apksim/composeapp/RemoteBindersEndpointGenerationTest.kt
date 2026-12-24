@@ -8,6 +8,8 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CompletableFuture
+import android.os.RemoteException
 
 /** A restarted child may reuse an OS port; its fresh endpoint key must still get a new BinderProxy. */
 class RemoteBindersEndpointGenerationTest {
@@ -65,6 +67,54 @@ class RemoteBindersEndpointGenerationTest {
     } finally {
       data.recycle()
       reply.recycle()
+    }
+  }
+
+  @Test
+  fun synchronousBinderWaitHasBoundedTimeoutAndDoesNotRetry() {
+    val type = Class.forName("dev.apksim.RemoteBinders")
+    val await = type.getDeclaredMethod("awaitReply", CompletableFuture::class.java, Long::class.javaPrimitiveType)
+      .apply { isAccessible = true }
+    val pending = CompletableFuture<Any>()
+    try {
+      await.invoke(null, pending, 5L)
+      throw AssertionError("a pending synchronous Binder call must time out")
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+      val cause = e.cause
+      assertTrue(cause is RemoteException)
+      assertTrue(cause!!.message!!.contains("completion is unknown"))
+      assertTrue("a timed-out operation must remain uncompleted, not replayed", !pending.isDone)
+    }
+    pending.complete(arrayOf(0, byteArrayOf()))
+    assertTrue("a late reply may complete only its abandoned future", pending.isDone)
+  }
+
+  @Test
+  fun remoteTransportFailureIncludesBoundedTypeAndMessage() {
+    val type = Class.forName("dev.apksim.RemoteBinders")
+    val format = type.getDeclaredMethod("remoteFailure", Throwable::class.java).apply { isAccessible = true }
+    val message = format.invoke(null, IllegalStateException("provider endpoint unavailable")) as String
+    assertTrue(message.contains("java.lang.IllegalStateException"))
+    assertTrue(message.contains("provider endpoint unavailable"))
+    val oversized = format.invoke(null, IllegalStateException("x".repeat(10_000))) as String
+    assertTrue("remote diagnostics must be bounded", oversized.length <= 4096)
+  }
+
+  @Test
+  fun configuredBinderTimeoutIsClampedAndInvalidValuesFallBack() {
+    val type = Class.forName("dev.apksim.RemoteBinders")
+    val timeout = type.getDeclaredMethod("callTimeoutMs").apply { isAccessible = true }
+    val key = "apksim.binder.callTimeoutMs"
+    val previous = System.getProperty(key)
+    try {
+      System.setProperty(key, "1")
+      assertEquals(1000L, timeout.invoke(null))
+      System.setProperty(key, "9999999")
+      assertEquals(600000L, timeout.invoke(null))
+      System.setProperty(key, "invalid")
+      assertEquals(120000L, timeout.invoke(null))
+    } finally {
+      if (previous == null) System.clearProperty(key) else System.setProperty(key, previous)
     }
   }
 
