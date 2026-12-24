@@ -361,8 +361,21 @@ final class RemoteProviders {
     public ContentProviderResult[] applyBatch(ArrayList<ContentProviderOperation> operations)
         throws android.content.OperationApplicationException {
       if (operations == null || operations.isEmpty()) return new ContentProviderResult[0];
-      Uri first = operations.get(0).getUri();
-      if (first == null) throw new IllegalArgumentException("ContentProviderOperation URI is required");
+      // Validate the entire batch before sending a potentially mutating operation.
+      // A mixed-authority or malformed batch must not partially execute remotely.
+      Uri first = null;
+      for (ContentProviderOperation operation : operations) {
+        if (operation == null) throw new IllegalArgumentException("ContentProviderOperation must not be null");
+        Uri target = operation.getUri();
+        if (target == null || !ContentResolver.SCHEME_CONTENT.equals(target.getScheme())
+            || target.getAuthority() == null) {
+          throw new IllegalArgumentException("ContentProviderOperation must have a content URI");
+        }
+        if (first == null) first = target;
+        else if (!first.getAuthority().equals(target.getAuthority())) {
+          throw new IllegalArgumentException("applyBatch operations must target one provider authority");
+        }
+      }
       Parcel data = request(first);
       data.writeTypedList(operations);
       Parcel reply = call(first, APPLY_BATCH, data);
@@ -544,9 +557,11 @@ final class RemoteProviders {
               return true;
             }
             for (ContentProviderOperation operation : operations) {
-              Uri operationUri = operation.getUri();
-              if (operationUri == null || !uri.getAuthority().equals(operationUri.getAuthority())) {
-                throw new IllegalArgumentException("applyBatch operations must target the routed provider authority");
+              Uri operationUri = operation == null ? null : operation.getUri();
+              if (operationUri == null
+                  || !ContentResolver.SCHEME_CONTENT.equals(operationUri.getScheme())
+                  || !uri.getAuthority().equals(operationUri.getAuthority())) {
+                throw new IllegalArgumentException("applyBatch operations must target the routed content authority");
               }
               check(caller, operationUri, operation.isWriteOperation());
             }
