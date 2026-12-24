@@ -22,6 +22,7 @@ import android.os.CancellationSignal;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
+import android.os.PatternMatcher;
 import android.os.Parcelable;
 import android.os.RemoteException;
 import java.io.FileNotFoundException;
@@ -1211,7 +1212,21 @@ final class RemoteProviders {
   private static boolean grantable(Context context, Uri uri) {
     if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()) || uri.getAuthority() == null) return false;
     ProviderInfo info = context.getPackageManager().resolveContentProvider(uri.getAuthority(), 0);
-    return info != null && context.getPackageName().equals(info.packageName) && info.grantUriPermissions;
+    return info != null && context.getPackageName().equals(info.packageName) && grantable(info, uri);
+  }
+
+  /** Provider-wide grants allow every URI; otherwise only matching manifest grant-uri-permission paths do. */
+  private static boolean grantable(ProviderInfo info, Uri uri) {
+    if (info == null || uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+        || uri.getAuthority() == null) return false;
+    if (info.grantUriPermissions) return true;
+    String path = uri.getPath();
+    PatternMatcher[] patterns = info.uriPermissionPatterns;
+    if (path == null || patterns == null) return false;
+    for (PatternMatcher pattern : patterns) {
+      if (pattern != null && pattern.match(path)) return true;
+    }
+    return false;
   }
 
   /** Context.grantUriPermission: TO_PACKAGE may use URI, one of this app's, as MODE allows. */

@@ -2,6 +2,7 @@ package dev.apksim.composeapp
 
 import android.content.pm.ProviderInfo
 import android.net.Uri
+import android.os.PatternMatcher
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,4 +57,30 @@ class RemoteProviderPermissionTest {
       provider.shutdown()
     }
   }
+  @Test
+  fun uriGrantPatternsAllowOnlyMatchingPathsUnlessProviderAllowsAll() {
+    val info = ProviderInfo().apply {
+      packageName = "dev.apksim.composeapp"
+      authority = "dev.apksim.composeapp.grant-pattern-test"
+      grantUriPermissions = false
+      uriPermissionPatterns = arrayOf(
+        PatternMatcher("/shared", PatternMatcher.PATTERN_PREFIX),
+        PatternMatcher("/exact/item", PatternMatcher.PATTERN_LITERAL),
+      )
+    }
+    val grantable = Class.forName("dev.apksim.RemoteProviders")
+      .getDeclaredMethod("grantable", ProviderInfo::class.java, Uri::class.java)
+      .apply { isAccessible = true }
+    fun allowed(path: String): Boolean =
+      grantable.invoke(null, info, Uri.parse("content://${info.authority}$path")) as Boolean
+
+    assertTrue("matching prefix grant path must be grantable", allowed("/shared/item"))
+    assertTrue("matching literal grant path must be grantable", allowed("/exact/item"))
+    assertFalse("literal grant path must not cover descendants", allowed("/exact/item/child"))
+    assertFalse("unlisted provider path must not be grantable", allowed("/private/item"))
+
+    info.grantUriPermissions = true
+    assertTrue("provider-wide grant permission allows all paths", allowed("/private/item"))
+  }
+
 }
