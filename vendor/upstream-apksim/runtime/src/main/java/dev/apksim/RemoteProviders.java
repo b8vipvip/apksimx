@@ -1134,7 +1134,7 @@ final class RemoteProviders {
       int mode = write ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : Intent.FLAG_GRANT_READ_URI_PERMISSION;
       String permission = requiredPermission(uri, write);
       if (caller != null) {
-        if (info.exported && (permission == null || holds(caller, permission))) return;
+        if (info.exported && (permission == null || holds(provider.getContext(), caller, permission))) return;
         if (granted(grants, caller, uri, mode)) return;
       }
       throw new SecurityException("Permission Denial: " + (write ? "writing " : "reading ") + info.name + " uri " + uri
@@ -1143,9 +1143,28 @@ final class RemoteProviders {
     }
   }
 
-  private static boolean holds(String pkg, String permission) {
-    SystemLink.Peer p = SystemLink.peer(pkg);
-    return p != null && p.permissions().contains(permission);
+  /**
+   * A manifest request is not sufficient for a signature permission: the caller must also be signed
+   * with the certificate of the package that declared that permission. Unknown permission metadata
+   * fails closed rather than silently treating a request as a grant.
+   */
+  private static boolean holds(Context context, String pkg, String permission) {
+    SystemLink.Peer caller = SystemLink.peer(pkg);
+    if (context == null || caller == null || !caller.permissions().contains(permission)) return false;
+    try {
+      android.content.pm.PackageManager pm = context.getPackageManager();
+      android.content.pm.PermissionInfo declared = pm.getPermissionInfo(permission, 0);
+      int protection = declared.protectionLevel & android.content.pm.PermissionInfo.PROTECTION_MASK_BASE;
+      if (protection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE
+          || protection == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE_OR_SYSTEM) {
+        // The permission's defining package, not the provider's package by assumption, owns its signature.
+        return pm.checkSignatures(declared.packageName, pkg)
+            == android.content.pm.PackageManager.SIGNATURE_MATCH;
+      }
+      return true;
+    } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) {
+      return false;
+    }
   }
 
   /** ContentProvider.getCallingPackage() for the call: the caller's package, by reflection (best effort). */
