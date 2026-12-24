@@ -163,33 +163,6 @@ class ContentProviderStartupTest {
       ctx.contentResolver.unregisterContentObserver(observer)
     }
 
-    // Cursor notification URIs must cross with the paged Cursor metadata, and child notifyChange
-    // must reach the caller-side cursor observer through the reverse Binder callback.
-    val notifyCursorUri = uri.buildUpon().appendPath("notifycursor").build()
-    val notifyCursor = ctx.contentResolver.query(notifyCursorUri, null, null, null, null)
-    assertNotNull("remote cursor with notification URI must be returned", notifyCursor)
-    assertEquals("cursor notification URI must be preserved", notifyCursorUri, notifyCursor!!.notificationUri)
-    val cursorChanged = java.util.concurrent.CountDownLatch(1)
-    val cursorObserver = object : android.database.ContentObserver(null) {
-      override fun onChange(selfChange: Boolean, changed: Uri?) {
-        cursorChanged.countDown()
-      }
-    }
-    notifyCursor.registerContentObserver(cursorObserver)
-    val descendantUri = notifyCursorUri.buildUpon().appendPath("changed").build()
-    val notifyCursorExtras = Bundle().apply {
-      putString("uri", descendantUri.toString())
-      putInt("flags", android.content.ContentResolver.NOTIFY_INSERT)
-    }
-    try {
-      ctx.contentResolver.call(uri, "notify", null, notifyCursorExtras)
-      assertTrue("child notification must trigger the caller-side remote cursor observer",
-        cursorChanged.await(5, java.util.concurrent.TimeUnit.SECONDS))
-    } finally {
-      notifyCursor.unregisterContentObserver(cursorObserver)
-      notifyCursor.close()
-    }
-
     // CancellationSignal must cross Binder and interrupt the actual provider query, not merely drop its reply.
     val slowUri = uri.buildUpon().appendPath("slow").build()
     val slowStarted = ctx.filesDir.resolve("other-process-slow-query-started")
@@ -220,6 +193,33 @@ class ContentProviderStartupTest {
       queryExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
     }
 
+    // Cursor notification URIs must cross with the paged Cursor metadata, and child notifyChange
+    // must reach the caller-side cursor observer through the reverse Binder callback.
+    val notifyCursorUri = uri.buildUpon().appendPath("notifycursor").build()
+    val notifyCursor = ctx.contentResolver.query(notifyCursorUri, null, null, null, null)
+    assertNotNull("remote cursor with notification URI must be returned", notifyCursor)
+    assertEquals("cursor notification URI must be preserved", notifyCursorUri, notifyCursor!!.notificationUri)
+    val cursorChanged = java.util.concurrent.CountDownLatch(1)
+    val cursorObserver = object : android.database.ContentObserver(null) {
+      override fun onChange(selfChange: Boolean, changed: Uri?) {
+        cursorChanged.countDown()
+      }
+    }
+    notifyCursor.registerContentObserver(cursorObserver)
+    val descendantUri = notifyCursorUri.buildUpon().appendPath("changed").build()
+    val notifyCursorExtras = Bundle().apply {
+      putString("uri", descendantUri.toString())
+      putInt("flags", android.content.ContentResolver.NOTIFY_INSERT)
+    }
+    try {
+      ctx.contentResolver.call(uri, "notify", null, notifyCursorExtras)
+      assertTrue("child notification must trigger the caller-side remote cursor observer",
+        cursorChanged.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    } finally {
+      notifyCursor.unregisterContentObserver(cursorObserver)
+      notifyCursor.close()
+    }
+
     // Two authorities can resolve to the same child provider. Binder CALL must retain
     // the requested alias instead of substituting the first manifest authority.
     val alias = "${ctx.packageName}.otherprocess.alias"
@@ -243,6 +243,54 @@ class ContentProviderStartupTest {
       rejectedMime = true
     }
     assertTrue("unsupported typed-asset MIME must fail with FileNotFoundException", rejectedMime)
+
+    // openFile must transfer a file-backed descriptor in bounded chunks, preserve the requested mode, and avoid Binder-sized payloads.
+    val client = ctx.contentResolver.acquireContentProviderClient(uri)
+      ?: throw AssertionError("provider client must be available for direct openAssetFile calls")
+    client.use { providerClient ->
+      val largeUri = uri.buildUpon().appendPath("large").build()
+      val largeAsset = providerClient.openAssetFile(largeUri, "r")
+      assertNotNull("openAssetFile must return a remote descriptor", largeAsset)
+      android.os.ParcelFileDescriptor.AutoCloseInputStream(largeAsset!!.parcelFileDescriptor).use { input ->
+        val buffer = ByteArray(8192)
+        var total = 0
+        var firstByte = -1
+        var lastByte = -1
+        while (true) {
+          val count = input.read(buffer)
+          if (count < 0) break
+          if (total == 0 && count > 0) firstByte = buffer[0].toInt() and 0xff
+          if (count > 0) lastByte = buffer[count - 1].toInt() and 0xff
+          total += count
+        }
+        assertEquals("large remote file must stream completely", 2 * 1024 * 1024, total)
+        assertEquals("large file first byte must be preserved", 0, firstByte)
+        assertEquals("large file last byte must be preserved", ((2 * 1024 * 1024 - 1) % 251), lastByte)
+      }
+
+      // The ContentProviderClient path reaches the bridge's OPEN transaction and preserves write mode.
+      val writeUri = uri.buildUpon().appendPath("write").build()
+      val writeAsset = providerClient.openAssetFile(writeUri, "rwt")
+      assertNotNull("rwt openAssetFile must return a writable remote descriptor", writeAsset)
+      android.os.ParcelFileDescriptor.AutoCloseOutputStream(writeAsset!!.parcelFileDescriptor).use { output ->
+        output.write("rewritten".toByteArray(Charsets.UTF_8))
+      }
+      val readBack = providerClient.openAssetFile(writeUri, "r")
+      assertNotNull("written remote file must be readable", readBack)
+      readBack!!.createInputStream().bufferedReader().use { reader ->
+        assertEquals("rewritten", reader.readText())
+      }
+      readBack.close()
+
+      // openAssetFile must retain a non-zero start offset and declared length.
+      val sliceUri = uri.buildUpon().appendPath("slice").build()
+      val sliceAsset = providerClient.openAssetFile(sliceUri, "r")
+      assertNotNull("openAssetFile must return a remote AssetFileDescriptor", sliceAsset)
+      assertEquals(5L, sliceAsset!!.startOffset)
+      assertEquals(9L, sliceAsset.length)
+      assertEquals("56789ABCD", sliceAsset.createInputStream().bufferedReader().use { it.readText() })
+      sliceAsset.close()
+    }
     fun endpointIdentity(): String {
       val root = Path.of(System.getProperty("apksim.cacheRoot"))
         .resolve("work").resolve("provider-endpoints").resolve(slot)
