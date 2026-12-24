@@ -371,6 +371,9 @@ final class RemoteProviders {
             || target.getAuthority() == null) {
           throw new IllegalArgumentException("ContentProviderOperation must have a content URI");
         }
+        if (!decl.authorities().contains(target.getAuthority())) {
+          throw new IllegalArgumentException("applyBatch authority does not belong to the routed provider");
+        }
         if (first == null) first = target;
         else if (!first.getAuthority().equals(target.getAuthority())) {
           throw new IllegalArgumentException("applyBatch operations must target one provider authority");
@@ -555,6 +558,10 @@ final class RemoteProviders {
               reply.writeNoException();
               reply.writeTypedArray(new ContentProviderResult[0], Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
               return true;
+            }
+            if (info.authority == null
+                || !java.util.Arrays.asList(info.authority.split(";")).contains(uri.getAuthority())) {
+              throw new IllegalArgumentException("applyBatch authority is not declared by this provider");
             }
             for (ContentProviderOperation operation : operations) {
               Uri operationUri = operation == null ? null : operation.getUri();
