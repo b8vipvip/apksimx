@@ -14,6 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
@@ -75,6 +76,19 @@ class InstallPermissionsTest {
   }
 
   /** A permission request that needs no dialog is answered: what the app has is granted, what its manifest lacks denied. */
+  /** Only dangerous permissions can be granted or revoked at runtime; normal is install-time and signature is protected. */
+  @Test
+  fun runtimePermissionClassificationFollowsProtectionLevel() {
+    val cls = Class.forName("dev.apksim.Permissions")
+    val ctor = cls.getDeclaredConstructor(android.app.Application::class.java).apply { isAccessible = true }
+    val method = cls.getDeclaredMethod("isRuntimePermission", String::class.java).apply { isAccessible = true }
+    val permissions = ctor.newInstance(context.applicationContext as android.app.Application)
+    assertTrue("CAMERA is dangerous", method.invoke(permissions, Manifest.permission.CAMERA) as Boolean)
+    assertFalse("VIBRATE is normal", method.invoke(permissions, Manifest.permission.VIBRATE) as Boolean)
+    assertFalse("WRITE_SECURE_SETTINGS is signature protected", method.invoke(permissions, Manifest.permission.WRITE_SECURE_SETTINGS) as Boolean)
+    assertFalse("unknown permissions fail closed", method.invoke(permissions, "android.permission.APPSIMX_UNKNOWN") as Boolean)
+  }
+
   @Test
   fun aRequestNobodyHasToAnswerIsAnswered() {
     ActivityScenario.launch(MainActivity::class.java).use { scenario ->
