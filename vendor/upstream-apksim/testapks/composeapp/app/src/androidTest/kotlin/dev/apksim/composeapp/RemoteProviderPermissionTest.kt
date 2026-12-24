@@ -1,8 +1,11 @@
 package dev.apksim.composeapp
 
+import android.content.pm.PathPermission
 import android.content.pm.ProviderInfo
+import android.os.PatternMatcher
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.InvocationTargetException
@@ -56,4 +59,65 @@ class RemoteProviderPermissionTest {
       provider.shutdown()
     }
   }
+  @Test
+  fun pathPermissionsOverrideProviderPermissionsOnlyForMatchingPaths() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val provider = OtherProcessProvider()
+    val info = ProviderInfo().apply {
+      name = OtherProcessProvider::class.java.name
+      packageName = context.packageName
+      applicationInfo = context.applicationInfo
+      processName = context.packageName
+      authority = "${context.packageName}.path-permission-test"
+      exported = true
+      readPermission = "${context.packageName}.permission.BASE_READ"
+      writePermission = "${context.packageName}.permission.BASE_WRITE"
+      pathPermissions = arrayOf(
+        PathPermission("/private", PatternMatcher.PATTERN_PREFIX,
+          "${context.packageName}.permission.PATH_READ",
+          "${context.packageName}.permission.PATH_WRITE"),
+      )
+    }
+    provider.attachInfo(context, info)
+    val stubType = Class.forName("dev.apksim.RemoteProviders\$Stub")
+    val constructor = stubType.getDeclaredConstructor(android.content.ContentProvider::class.java, ProviderInfo::class.java)
+      .apply { isAccessible = true }
+    val stub = constructor.newInstance(provider, info)
+    val check = stubType.getDeclaredMethod("check", String::class.java, Uri::class.java, java.lang.Boolean.TYPE)
+      .apply { isAccessible = true }
+    val caller = "com.example.unprivileged.caller"
+
+    fun denied(uri: Uri, write: Boolean, expectedPermission: String) {
+      val failure = try {
+        check.invoke(stub, caller, uri, write)
+        throw AssertionError("operation unexpectedly bypassed $expectedPermission")
+      } catch (e: InvocationTargetException) {
+        e.targetException
+      }
+      assertTrue("missing $expectedPermission must be rejected", failure is SecurityException)
+      assertTrue("denial must identify effective permission $expectedPermission",
+        failure.message?.contains(expectedPermission) == true)
+    }
+
+    try {
+      val privateUri = Uri.parse("content://${info.authority}/private/item")
+      denied(privateUri, false, "${context.packageName}.permission.PATH_READ")
+      denied(privateUri, true, "${context.packageName}.permission.PATH_WRITE")
+      val publicUri = Uri.parse("content://${info.authority}/public/item")
+      denied(publicUri, false, "${context.packageName}.permission.BASE_READ")
+      denied(publicUri, true, "${context.packageName}.permission.BASE_WRITE")
+
+      // A path permission with only a read override must retain the provider write default.
+      info.pathPermissions = arrayOf(
+        PathPermission("/read-only", PatternMatcher.PATTERN_PREFIX,
+          "${context.packageName}.permission.READ_ONLY", null),
+      )
+      val readOnlyUri = Uri.parse("content://${info.authority}/read-only/item")
+      denied(readOnlyUri, false, "${context.packageName}.permission.READ_ONLY")
+      denied(readOnlyUri, true, "${context.packageName}.permission.BASE_WRITE")
+    } finally {
+      provider.shutdown()
+    }
+  }
+
 }

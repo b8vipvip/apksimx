@@ -354,7 +354,7 @@ ParcelFileDescriptor does, above). The provider's app is started in the backgrou
 thread waits for it, as acquireProvider waits on a device: the main thread too. The provider's methods run on binder
 threads with the caller's identity, so `getCallingPackage()` and `Binder.getCallingUid()` name the other app. Each call
 is checked as ContentProvider's Transport checks it: an exported provider admits a caller that holds its read or write
-permission (as the caller's manifest asks for it), and any provider with grantUriPermissions admits one that holds a
+effective read or write permission (provider-level defaults overridden by a matching `<path-permission>`), and any provider with grantUriPermissions admits one that holds a
 grant for the URI; anything else is a SecurityException in the caller. A provider that is neither exported nor
 grantUriPermissions is refused outright (SecurityException), and a provider of an app the caller cannot see (package
 visibility) is unknown to it (a query answers null) unless it was granted one of its URIs.
