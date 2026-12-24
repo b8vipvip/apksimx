@@ -151,4 +151,41 @@ class RemoteProviderPermissionTest {
     assertTrue("provider-wide grant permission allows all paths", allowed("/private/item"))
   }
 
+  @Test
+  fun aDeclaredSignaturePermissionRequiresTheDefiningPackagesSigner() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val caller = "dev.apksim.signature.permission.caller"
+    val peerType = Class.forName("dev.apksim.SystemLink\$Peer")
+    val peer = peerType.declaredConstructors.single().apply { isAccessible = true }.newInstance(
+      caller, "", "", emptyList<Any>(), emptyList<Any>(), emptyList<String>(), emptyList<Any>(),
+      listOf(Manifest.permission.WRITE_SECURE_SETTINGS),
+    )
+    val peersField = Class.forName("dev.apksim.SystemLink").getDeclaredField("PEERS").apply { isAccessible = true }
+    @Suppress("UNCHECKED_CAST")
+    val peers = peersField.get(null) as MutableMap<String, Any>
+    val previous = peers.put(caller, peer)
+    val callerPackage = PackageInfo().apply {
+      packageName = caller
+      applicationInfo = ApplicationInfo().apply { packageName = caller }
+      signatures = arrayOf(Signature(byteArrayOf(1, 2, 3, 4)))
+    }
+    Shadows.shadowOf(context.packageManager).installPackage(callerPackage)
+    try {
+      val permission = context.packageManager.getPermissionInfo(Manifest.permission.WRITE_SECURE_SETTINGS, 0)
+      assertTrue("fixture must exercise a platform signature permission",
+        (permission.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE)
+          == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE)
+      val holds = Class.forName("dev.apksim.RemoteProviders").getDeclaredMethod(
+        "holds", android.content.Context::class.java, String::class.java, String::class.java,
+      ).apply { isAccessible = true }
+      assertFalse(
+        "declaring a signature permission in uses-permission must not bypass signer verification",
+        holds.invoke(null, context, caller, Manifest.permission.WRITE_SECURE_SETTINGS) as Boolean,
+      )
+    } finally {
+      if (previous == null) peers.remove(caller) else peers[caller] = previous
+      Shadows.shadowOf(context.packageManager).removePackage(caller)
+    }
+  }
+
 }
