@@ -59,6 +59,12 @@ class OtherProcessProvider : ContentProvider() {
     }
   }
 
+  // Android's authority-aware call overload must receive the *requested* alias,
+  // not the first authority declared in the manifest.
+  override fun call(authority: String, method: String, arg: String?, extras: Bundle?): Bundle? {
+    return call(method, arg, extras)?.apply { putString("authority", authority) }
+  }
+
   companion object {
     @Volatile var created = false
   }
