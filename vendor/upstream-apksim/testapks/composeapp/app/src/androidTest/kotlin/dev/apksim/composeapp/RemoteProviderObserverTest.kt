@@ -1,5 +1,8 @@
 package dev.apksim.composeapp
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
 import android.content.pm.ProviderInfo
 import android.database.ContentObserver
 import android.net.Uri
@@ -17,10 +20,17 @@ class RemoteProviderObserverTest {
   @Test
   fun oneProviderNotificationFansOutToEveryLiveCallerCallback() {
     val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-    val provider = OtherProcessProvider()
+    val provider = object : ContentProvider() {
+      override fun onCreate(): Boolean = true
+      override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor? = null
+      override fun getType(uri: Uri): String? = null
+      override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+      override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = 0
+      override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<String>?): Int = 0
+    }
     val authority = "${context.packageName}.observer-fanout-test"
     val info = ProviderInfo().apply {
-      name = OtherProcessProvider::class.java.name
+      name = provider.javaClass.name
       packageName = context.packageName
       applicationInfo = context.applicationInfo
       processName = context.packageName
