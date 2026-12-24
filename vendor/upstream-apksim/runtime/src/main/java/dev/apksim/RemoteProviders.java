@@ -728,6 +728,15 @@ final class RemoteProviders {
         if (item == null || item.isBlank()) continue;
         Uri root = Uri.parse("content://" + item);
         ContentObserver observer = new ContentObserver(null) {
+          // Robolectric instruments ContentObserver with a synthetic ShadowedObject accessor.
+          public Object \u0024\u0024robo\u0024getData() {
+            try {
+              return ContentObserver.class.getDeclaredField("__robo_data__").get(this);
+            } catch (ReflectiveOperationException e) {
+              return null;
+            }
+          }
+
           @Override public void onChange(boolean selfChange, Uri changed) {
             dispatchNotification(changed == null ? root : changed);
           }

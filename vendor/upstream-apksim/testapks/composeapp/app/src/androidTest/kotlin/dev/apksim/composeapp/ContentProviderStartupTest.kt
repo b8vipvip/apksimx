@@ -1,5 +1,6 @@
 package dev.apksim.composeapp
 
+import android.os.Bundle
 import android.app.Application
 import android.content.ContentProviderOperation
 import android.content.ContentValues
