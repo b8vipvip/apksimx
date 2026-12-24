@@ -83,6 +83,7 @@ class InstallPermissionsTest {
     val method = cls.getDeclaredMethod("isRuntimePermission", String::class.java).apply { isAccessible = true }
     val permissions = ctor.newInstance(context.applicationContext as android.app.Application)
     assertTrue("CAMERA is dangerous", method.invoke(permissions, Manifest.permission.CAMERA) as Boolean)
+    assertFalse("an undeclared dangerous permission is not grantable", method.invoke(permissions, Manifest.permission.READ_CALENDAR) as Boolean)
     assertFalse("VIBRATE is normal", method.invoke(permissions, Manifest.permission.VIBRATE) as Boolean)
     assertFalse("WRITE_SECURE_SETTINGS is signature protected", method.invoke(permissions, Manifest.permission.WRITE_SECURE_SETTINGS) as Boolean)
     assertFalse("unknown permissions fail closed", method.invoke(permissions, "android.permission.APPSIMX_UNKNOWN") as Boolean)
