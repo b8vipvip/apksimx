@@ -139,6 +139,28 @@ class ContentProviderStartupTest {
     assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
     assertEquals("primary authority must reach the child's authority-aware call", authority, reply.getString("authority"))
 
+    // ContentObserver registrations live in the caller JVM; child-process notifyChange must
+    // cross the reverse Binder callback and dispatch the original changed URI in this process.
+    val observerUri = uri.buildUpon().appendPath("items").build()
+    val observed = java.util.concurrent.CountDownLatch(1)
+    val observedUris = java.util.concurrent.CopyOnWriteArrayList<Uri>()
+    val observer = object : android.database.ContentObserver(null) {
+      override fun onChange(selfChange: Boolean, changed: Uri?) {
+        if (changed != null) observedUris.add(changed)
+        observed.countDown()
+      }
+    }
+    ctx.contentResolver.registerContentObserver(uri, true, observer)
+    try {
+      val notifyExtras = Bundle().apply { putString("uri", observerUri.toString()) }
+      assertNotNull("child notify call must return", ctx.contentResolver.call(uri, "notify", null, notifyExtras))
+      assertTrue("notifyChange from the provider child must reach parent observers",
+        observed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      assertEquals(listOf(observerUri), observedUris.toList())
+    } finally {
+      ctx.contentResolver.unregisterContentObserver(observer)
+    }
+
     // Two authorities can resolve to the same child provider. Binder CALL must retain
     // the requested alias instead of substituting the first manifest authority.
     val alias = "${ctx.packageName}.otherprocess.alias"

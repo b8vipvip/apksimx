@@ -12,6 +12,7 @@ import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.content.pm.ProviderInfo;
 import android.database.AbstractCursor;
+import android.database.ContentObserver;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -66,6 +67,9 @@ import org.robolectric.shadows.ShadowContentResolver;
  */
 final class RemoteProviders {
   private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9, OPEN_TYPED = 10, FETCH_CURSOR_PAGE = 11, CLOSE_CURSOR = 12;
+  private static final int REGISTER_NOTIFY_CALLBACK = 13;
+  private static final int NOTIFY_CHANGED = 1;
+  private static final String OBSERVER_DESCRIPTOR = "dev.apksim.IRemoteProviderObserver";
   private static final int CURSOR_PAGE_ROWS = 32;
   private static final int CURSOR_PAGE_BYTES = 256 * 1024;
   private static final long CURSOR_IDLE_NANOS = java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
@@ -178,6 +182,19 @@ final class RemoteProviders {
     final boolean visible;
     final ProviderRouteRegistry.Route localRoute;
     private IBinder binder;
+    private IBinder observerBinder;
+    private final IBinder notifyCallback = new Binder() {
+      @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (code == INTERFACE_TRANSACTION) { reply.writeString(OBSERVER_DESCRIPTOR); return true; }
+        if (code != NOTIFY_CHANGED) return super.onTransact(code, data, reply, flags);
+        data.enforceInterface(OBSERVER_DESCRIPTOR);
+        Uri changed = Uri.parse(data.readString());
+        int notifyFlags = data.readInt();
+        getContext().getContentResolver().notifyChange(changed, null, notifyFlags);
+        if (reply != null) reply.writeNoException();
+        return true;
+      }
+    };
 
     Remote(String pkg, SystemLink.PeerProvider decl, boolean visible) {
       this.pkg = pkg;
@@ -211,13 +228,27 @@ final class RemoteProviders {
       }
     }
 
+    /** Install one reverse notification channel for each live provider-process generation. */
+    private void ensureObserverCallback(Uri uri, IBinder target) {
+      if (target == null || observerBinder == target) return;
+      Parcel data = request(uri);
+      data.writeStrongBinder(notifyCallback);
+      Parcel reply = callBound(uri, REGISTER_NOTIFY_CALLBACK, data, target);
+      if (reply != null) {
+        reply.recycle();
+        observerBinder = target;
+      }
+    }
+
     /** The provider's binder, asked for on first use and again after its app ended; null if the app does not answer. */
     private IBinder binder(Uri uri) {
       if (localRoute != null) {
         synchronized (this) {
           // Revalidate the child process on every resolver acquisition. BinderProxy.isBinderAlive()
           // alone cannot detect an endpoint that died before its first post-crash transaction.
-          return binder = LocalProviderProcesses.acquire(localRoute);
+          binder = LocalProviderProcesses.acquire(localRoute);
+          ensureObserverCallback(uri, binder);
+          return binder;
         }
       }
       // As acquireProvider: an app this one cannot see has no providers for it, unless it granted one of their URIs
@@ -230,7 +261,7 @@ final class RemoteProviders {
             + " that is not exported from " + pkg);
       }
       synchronized (this) {
-        if (binder != null && binder.isBinderAlive()) return binder;
+        if (binder != null && binder.isBinderAlive()) { ensureObserverCallback(uri, binder); return binder; }
         String authority = decl.authorities().get(0);
         IBinder[] got = new IBinder[1];
         IBinder b = RemoteServices.acquire(pkg, authority, ACQUIRE_MS, () -> {
@@ -240,7 +271,9 @@ final class RemoteProviders {
         });
         got[0] = b;
         if (b == null) System.err.println("[apksim] content provider " + authority + ": " + pkg + " did not hand it over");
-        return binder = b;
+        binder = b;
+        ensureObserverCallback(uri, binder);
+        return binder;
       }
     }
 
@@ -283,7 +316,7 @@ final class RemoteProviders {
       } catch (RemoteException e) {
         reply.recycle();
         synchronized (this) {
-          if (binder == target) binder = null;
+          if (binder == target) { binder = null; observerBinder = null; }
         }
         if (localRoute != null) {
           throw new IllegalStateException("same-APK provider process failed during " + uri, e);
@@ -665,11 +698,77 @@ final class RemoteProviders {
     final ProviderInfo info;
     private final Map<Long, CursorState> cursors = new ConcurrentHashMap<>();
     private final AtomicLong nextCursorId = new AtomicLong();
+    private final List<ContentObserver> notificationObservers = new CopyOnWriteArrayList<>();
+    private IBinder notificationCallback;
+    private IBinder.DeathRecipient notificationDeathRecipient;
 
     Stub(ContentProvider provider, ProviderInfo info) {
       this.provider = provider;
       this.info = info;
       attachInterface(null, DESCRIPTOR);
+    }
+
+    private synchronized void installNotificationCallback(IBinder callback) {
+      if (notificationCallback == callback && callback.isBinderAlive()) return;
+      clearNotificationCallback();
+      notificationCallback = callback;
+      notificationDeathRecipient = () -> {
+        synchronized (Stub.this) { clearNotificationCallback(); }
+      };
+      try {
+        callback.linkToDeath(notificationDeathRecipient, 0);
+      } catch (RemoteException dead) {
+        clearNotificationCallback();
+        throw new IllegalStateException("notification callback is already dead", dead);
+      }
+      ContentResolver resolver = provider.getContext().getContentResolver();
+      String authority = info.authority;
+      if (authority == null) return;
+      for (String item : authority.split(";")) {
+        if (item == null || item.isBlank()) continue;
+        Uri root = Uri.parse("content://" + item);
+        ContentObserver observer = new ContentObserver(null) {
+          @Override public void onChange(boolean selfChange, Uri changed) {
+            dispatchNotification(changed == null ? root : changed);
+          }
+        };
+        notificationObservers.add(observer);
+        resolver.registerContentObserver(root, true, observer);
+      }
+    }
+
+    private synchronized void clearNotificationCallback() {
+      IBinder old = notificationCallback;
+      IBinder.DeathRecipient death = notificationDeathRecipient;
+      notificationCallback = null;
+      notificationDeathRecipient = null;
+      if (old != null && death != null) {
+        try { old.unlinkToDeath(death, 0); } catch (RuntimeException ignored) { }
+      }
+      if (provider.getContext() != null) {
+        ContentResolver resolver = provider.getContext().getContentResolver();
+        for (ContentObserver observer : notificationObservers) {
+          try { resolver.unregisterContentObserver(observer); } catch (RuntimeException ignored) { }
+        }
+      }
+      notificationObservers.clear();
+    }
+
+    private void dispatchNotification(Uri uri) {
+      IBinder callback;
+      synchronized (this) { callback = notificationCallback; }
+      if (callback == null || !callback.isBinderAlive()) return;
+      Parcel data = Parcel.obtain();
+      try {
+        data.writeInterfaceToken(OBSERVER_DESCRIPTOR);
+        data.writeString(uri.toString());
+        data.writeInt(0);
+        callback.transact(NOTIFY_CHANGED, data, null, IBinder.FLAG_ONEWAY);
+      } catch (RemoteException ignored) {
+        synchronized (this) { clearNotificationCallback(); }
+      } finally {
+        data.recycle();
+      }
     }
 
     @Override
@@ -680,7 +779,7 @@ final class RemoteProviders {
       }
       // Reject unknown bridge operations before consuming their payload. Otherwise an
       // unsupported Binder code may be mistaken for an empty successful response.
-      if (code < QUERY || code > CLOSE_CURSOR) {
+      if (code < QUERY || code > REGISTER_NOTIFY_CALLBACK) {
         throw new UnsupportedOperationException("unsupported provider bridge transaction: " + code);
       }
       data.enforceInterface(DESCRIPTOR);
@@ -715,6 +814,13 @@ final class RemoteProviders {
             check(caller, uri, false);
             long id = data.readLong();
             closeCursor(cursors.remove(id));
+            reply.writeNoException();
+          }
+          case REGISTER_NOTIFY_CALLBACK -> {
+            check(caller, uri, false);
+            IBinder callback = data.readStrongBinder();
+            if (callback == null) throw new IllegalArgumentException("notification callback is required");
+            installNotificationCallback(callback);
             reply.writeNoException();
           }
           case GET_TYPE -> {
