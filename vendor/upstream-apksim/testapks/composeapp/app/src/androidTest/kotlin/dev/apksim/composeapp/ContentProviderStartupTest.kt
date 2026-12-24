@@ -137,6 +137,16 @@ class ContentProviderStartupTest {
     assertEquals("Binder reply must preserve the manifest process identity",
       "${ctx.packageName}:other", reply!!.getString("process"))
     assertEquals("provider must run in its manifest-declared process", "${ctx.packageName}:other", identity[0])
+    assertEquals("primary authority must reach the child's authority-aware call", authority, reply.getString("authority"))
+
+    // Two authorities can resolve to the same child provider. Binder CALL must retain
+    // the requested alias instead of substituting the first manifest authority.
+    val alias = "${ctx.packageName}.otherprocess.alias"
+    assertNotNull("secondary authority alias must be registered", ctx.packageManager.resolveContentProvider(alias, 0))
+    val aliasReply = ctx.contentResolver.call(Uri.parse("content://$alias"), "alias-ping", null, null)
+    assertNotNull("alias call must be routed to the child", aliasReply)
+    assertEquals("alias authority must survive the remote Binder round-trip", alias, aliasReply!!.getString("authority"))
+    assertEquals("alias and primary authority must share child PID", identity[1].toInt(), aliasReply.getInt("pid"))
     fun endpointIdentity(): String {
       val root = Path.of(System.getProperty("apksim.cacheRoot"))
         .resolve("work").resolve("provider-endpoints").resolve(slot)
