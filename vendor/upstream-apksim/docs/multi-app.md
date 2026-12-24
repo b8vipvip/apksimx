@@ -288,6 +288,13 @@ took 94 us each on CI's x86 Linux runner and 184 us on its arm64 one, both in Do
 prints the mean and fails over 1 ms; a device's binder takes tens of microseconds). The Mac's number is in the shell's
 check (`scripts/multiapp-check.sh`).
 
+Synchronous cross-process Binder calls have a bounded wait: 120 seconds by default, configurable with
+`-Dapksim.binder.callTimeoutMs=N` (clamped to 1,000–600,000 ms). A timeout removes the pending reply
+registration and late replies are discarded. The caller receives a diagnostic that the remote operation's
+completion is unknown; APKSIMX never retries a timed-out transaction because a write may already have committed.
+Transport failures that escape the remote Binder's Parcel exception path return a bounded remote exception type
+and message. Android exceptions already marshalled by the Binder implementation continue to travel in the reply Parcel.
+
 A ParcelFileDescriptor crosses too, as an argument or a return value (an AIDL method that opens a file for its
 caller): the other app gets a working descriptor for the same file, in the same mode, at the same offset, and a
 descriptor returned with PARCELABLE_WRITE_RETURN_VALUE is closed in the app that returned it, as on a device.
