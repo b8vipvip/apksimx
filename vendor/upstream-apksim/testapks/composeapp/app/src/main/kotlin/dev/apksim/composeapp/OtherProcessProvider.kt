@@ -28,6 +28,27 @@ class OtherProcessProvider : ContentProvider() {
   private var value: String? = "ready"
 
   override fun query(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?, sortOrder: String?): Cursor {
+    if (uri.lastPathSegment == "paged") {
+      return object : MatrixCursor(arrayOf("index", "label", "nullable", "payload", "ratio"), 257) {
+        init {
+          for (index in 0 until 257) {
+            addRow(arrayOf<Any?>(
+              index,
+              "row-$index",
+              if (index % 2 == 0) null else "value-$index",
+              byteArrayOf(index.toByte(), (index + 1).toByte(), (index + 2).toByte()),
+              index.toDouble() / 10.0,
+            ))
+          }
+          setExtras(Bundle().apply { putString("cursor-extra", "preserved") })
+        }
+
+        override fun close() {
+          super.close()
+          context?.filesDir?.resolve("other-process-cursor-closed")?.writeText("closed")
+        }
+      }
+    }
     return MatrixCursor(arrayOf("value", "pid", "process")).apply {
       val current = value
       if (current != null) addRow(arrayOf<Any?>(current, android.os.Process.myPid(), android.os.Process.myProcessName()))

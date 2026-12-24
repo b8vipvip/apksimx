@@ -269,6 +269,38 @@ class ContentProviderStartupTest {
     assertEquals("a healthy child must be reused", firstPid,
       marker.readText().trim().split("|")[1].toLong())
 
+    // Cursor results are fetched in bounded windows, not materialized into one Binder reply.
+    val pagedUri = uri.buildUpon().appendPath("paged").build()
+    val cursorClosed = ctx.filesDir.resolve("other-process-cursor-closed")
+    cursorClosed.delete()
+    val paged = ctx.contentResolver.query(pagedUri, null, null, null, null)
+    assertNotNull("paged remote query must return a cursor", paged)
+    assertEquals("cursor count must be available without downloading every row", 257, paged!!.count)
+    assertEquals(listOf("index", "label", "nullable", "payload", "ratio"), paged.columnNames.toList())
+    assertEquals("preserved", paged.extras.getString("cursor-extra"))
+    assertTrue("first page must load", paged.moveToPosition(0))
+    assertEquals("row-0", paged.getString(1))
+    assertTrue("last row of first page must load", paged.moveToPosition(31))
+    assertEquals(31, paged.getInt(0))
+    assertTrue("first row of second page must load", paged.moveToPosition(32))
+    assertEquals("row-32", paged.getString(1))
+    assertTrue("random access must load the appropriate page", paged.moveToPosition(200))
+    assertEquals(200, paged.getInt(0))
+    assertTrue("null cell must remain null across the page protocol", paged.isNull(2))
+    assertEquals(android.database.Cursor.FIELD_TYPE_NULL, paged.getType(2))
+    assertTrue("last page must be readable", paged.moveToPosition(256))
+    assertTrue("blob cell must retain its bytes", paged.getBlob(3).contentEquals(byteArrayOf(0, 1, 2)))
+    assertEquals(25.6, paged.getDouble(4), 0.0001)
+    assertFalse("move past the declared count must fail", paged.moveToPosition(257))
+    assertFalse("remote cursor must remain open until caller closes it", cursorClosed.isFile)
+    paged.close()
+    assertTrue("closing the client cursor must release the provider-side cursor", cursorClosed.isFile)
+
+    // Keep one remote Cursor open across child death. Its handle belongs to the old Binder
+    // generation; closing it later must not acquire/restart a provider just to release a stale token.
+    val staleCursor = ctx.contentResolver.query(pagedUri, null, null, null, null)
+    assertNotNull("cursor must be created before the child exits", staleCursor)
+
     // Kill the real child JVM. The next resolver acquisition must observe the dead generation,
     // launch a replacement, and use its new endpoint key even if the OS reuses the old port.
     val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
@@ -282,6 +314,14 @@ class ContentProviderStartupTest {
       firstEndpoint, endpointIdentity())
     assertEquals("recovered Binder reply must come from the replacement child",
       replacement[1].toInt(), recovered!!.getInt("pid"))
+    val replacementPid = replacement[1].toLong()
+    staleCursor!!.close()
+    assertTrue(
+      "closing a cursor tied to a dead Binder generation must not start another child",
+      ProcessHandle.of(replacementPid).orElseThrow().isAlive,
+    )
+    assertEquals("stale cursor close must not replace the recovered provider generation",
+      replacementPid, marker.readText().trim().split("|")[1].toLong())
     assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
   }
 }
