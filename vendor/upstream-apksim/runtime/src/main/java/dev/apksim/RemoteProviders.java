@@ -405,7 +405,15 @@ final class RemoteProviders {
 
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
-      Uri uri = Uri.parse("content://" + decl.authorities().get(0));
+      return call(decl.authorities().get(0), method, arg, extras);
+    }
+
+    @Override
+    public Bundle call(String authority, String method, String arg, Bundle extras) {
+      if (authority == null || !decl.authorities().contains(authority)) {
+        throw new IllegalArgumentException("ContentProvider.call authority is not routed to this provider");
+      }
+      Uri uri = Uri.parse("content://" + authority);
       Parcel data = request(uri);
       data.writeString(method);
       data.writeString(arg);
@@ -417,11 +425,6 @@ final class RemoteProviders {
       } finally {
         reply.recycle();
       }
-    }
-
-    @Override
-    public Bundle call(String authority, String method, String arg, Bundle extras) {
-      return call(method, arg, extras);
     }
 
     @Override
@@ -575,7 +578,7 @@ final class RemoteProviders {
             reachable(caller, uri);
             String method = data.readString(), arg = data.readString();
             Bundle extras = data.readBundle(provider.getContext().getClassLoader());
-            Bundle r = provider.call(method, arg, extras);
+            Bundle r = provider.call(uri.getAuthority(), method, arg, extras);
             reply.writeNoException();
             reply.writeBundle(r);
           }
