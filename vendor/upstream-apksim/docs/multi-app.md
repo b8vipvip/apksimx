@@ -336,7 +336,7 @@ at most 32 rows and 256 KiB, whichever limit is reached first. The caller retain
 position changes fetch the corresponding page. Each row preserves Android's null, integer, float, string and blob
 field types. A single row larger than the IPC row budget fails explicitly rather than overflowing Binder or silently
 truncating data. Closing the caller's Cursor sends a close transaction to release the provider-side Cursor; abandoned
-handles are reclaimed after five minutes of inactivity, and child-process death releases all remaining handles.
+handles are reclaimed after five minutes of inactivity, and child-process death releases all remaining handles. Idle handles older than five minutes are reclaimed opportunistically when a later query or page request reaches the provider (there is no background expiry thread).
 
 
 An app's ContentResolver reaches another app's provider by its authority: query (a Cursor of any column types, fetched
