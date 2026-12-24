@@ -1162,9 +1162,15 @@ final class RemoteProviders {
         if (android.os.Build.VERSION.SDK_INT >= 28) {
           flags |= android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
         }
-        android.content.pm.PackageInfo owner = pm.getPackageInfo(declared.packageName, flags);
+        android.content.pm.PackageInfo owner;
+        if (context.getPackageName().equals(declared.packageName)) {
+          owner = pm.getPackageArchiveInfo(context.getApplicationInfo().sourceDir, flags);
+          if (owner == null) owner = pm.getPackageInfo(declared.packageName, flags);
+        } else {
+          owner = pm.getPackageInfo(declared.packageName, flags);
+        }
         android.content.pm.PackageInfo callerApk = pm.getPackageArchiveInfo(caller.apk(), flags);
-        if (callerApk == null || !pkg.equals(callerApk.packageName)) return false;
+        if (owner == null || callerApk == null || !pkg.equals(callerApk.packageName)) return false;
         return sameSigningCertificates(owner, callerApk);
       }
       return true;
