@@ -359,6 +359,19 @@ def main():
             for _ in range(2):
                 app.ctl("drag 411 1500 411 300")
                 app.ctl("settle")
+            if identity_only:
+                threading.Thread(target=lambda: app.ctl("tap-text Check caller identity", 60), daemon=True).start()
+                identity_ok = app.shows("who: uid dev.apksim.composeapp, package dev.apksim.composeapp, other true, uid match true, pid match true", 60)
+                if identity_ok:
+                    ok("the provider sees the caller: Binder UID/PID and getCallingPackage match the originating app")
+                else:
+                    fail("caller identity mismatch: " + app.ctl("nodes"))
+                stop.set()
+                route.join(5)
+                if failures:
+                    return 1
+                print("crossapp-check: caller identity passed")
+                return 0
             threading.Thread(target=lambda: app.ctl("tap-text Use its provider", 60), daemon=True).start()
             want = ("provider: type vnd.android.cursor.dir/vnd.dev.apksim.note, inserted 2, updated 1, rows "
                     "1:first note:0.5 2:edited by the test app:1.0, deleted 1, left 1")
