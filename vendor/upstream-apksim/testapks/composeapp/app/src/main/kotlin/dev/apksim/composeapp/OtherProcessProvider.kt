@@ -9,6 +9,8 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
 
 /**
  * A provider declared with android:process=":other" in the manifest (issue 799). On a device its onCreate runs only
@@ -53,6 +55,39 @@ class OtherProcessProvider : ContentProvider() {
       val current = value
       if (current != null) addRow(arrayOf<Any?>(current, android.os.Process.myPid(), android.os.Process.myProcessName()))
     }
+  }
+
+  override fun query(
+    uri: Uri,
+    projection: Array<String>?,
+    queryArgs: Bundle?,
+    cancellationSignal: CancellationSignal?,
+  ): Cursor {
+    if (uri.lastPathSegment == "slow") {
+      val started = context?.filesDir?.resolve("other-process-slow-query-started")
+      val cancelled = context?.filesDir?.resolve("other-process-slow-query-cancelled")
+      started?.writeText("started")
+      try {
+        while (true) {
+          cancellationSignal?.throwIfCanceled()
+          Thread.sleep(10)
+        }
+      } catch (e: OperationCanceledException) {
+        cancelled?.writeText("cancelled")
+        throw e
+      } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw OperationCanceledException("query thread interrupted")
+      }
+    }
+    val sql = queryArgs ?: Bundle.EMPTY
+    return query(
+      uri,
+      projection,
+      sql.getString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION),
+      sql.getStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS),
+      sql.getString(android.content.ContentResolver.QUERY_ARG_SQL_SORT_ORDER),
+    )
   }
 
   override fun getType(uri: Uri): String = "vnd.android.cursor.item/vnd.apksim.process"

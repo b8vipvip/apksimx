@@ -68,6 +68,10 @@ import org.robolectric.shadows.ShadowContentResolver;
 final class RemoteProviders {
   private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9, OPEN_TYPED = 10, FETCH_CURSOR_PAGE = 11, CLOSE_CURSOR = 12;
   private static final int REGISTER_NOTIFY_CALLBACK = 13;
+  private static final int REGISTER_QUERY_CANCELLATION = 14;
+  private static final int CANCEL_QUERY = 15;
+  private static final AtomicLong NEXT_QUERY_REQUEST_ID = new AtomicLong();
+  private static final long QUERY_CANCELLATION_IDLE_NANOS = java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
   private static final int NOTIFY_CHANGED = 1;
   private static final String OBSERVER_DESCRIPTOR = "dev.apksim.IRemoteProviderObserver";
   private static final int CURSOR_PAGE_ROWS = 32;
@@ -345,15 +349,57 @@ final class RemoteProviders {
 
     @Override
     public Cursor query(Uri uri, String[] projection, Bundle queryArgs, CancellationSignal cancellationSignal) {
+      if (cancellationSignal != null) cancellationSignal.throwIfCanceled();
+      IBinder target = binder(uri);
+      if (target == null) return null;
+      long requestId = cancellationSignal == null ? 0 : NEXT_QUERY_REQUEST_ID.incrementAndGet();
+      boolean cancellationListenerInstalled = false;
+      if (requestId != 0) {
+        Parcel registration = request(uri);
+        registration.writeLong(requestId);
+        try {
+          Parcel registered = callBound(uri, REGISTER_QUERY_CANCELLATION, registration, target);
+          if (registered == null) throw new android.database.StaleDataException("provider disappeared while registering query cancellation");
+          registered.recycle();
+          final long registeredId = requestId;
+          cancellationSignal.setOnCancelListener(() -> cancelQuery(uri, target, registeredId));
+          cancellationListenerInstalled = true;
+        } catch (UnsupportedOperationException olderPeer) {
+          // A peer predating request-scoped cancellation can still serve an ordinary query.
+          requestId = 0;
+        }
+      }
       Parcel data = request(uri);
       data.writeStringArray(projection);
       data.writeBundle(queryArgs);
-      Parcel reply = call(uri, QUERY, data);
-      if (reply == null) return null;
+      if (requestId != 0) data.writeLong(requestId);
+      Parcel reply = null;
       try {
-        return readCursor(uri, reply, binder);
+        reply = callBound(uri, QUERY, data, target);
+        if (reply == null) return null;
+        if (requestId != 0) {
+          int result = reply.readInt();
+          if (result == 1) throw new android.os.OperationCanceledException(reply.readString());
+          if (result != 0) throw new android.database.StaleDataException("unknown remote query result: " + result);
+        }
+        return readCursor(uri, reply, target);
       } finally {
-        reply.recycle();
+        if (reply != null) reply.recycle();
+        if (cancellationListenerInstalled) cancellationSignal.setOnCancelListener(null);
+      }
+    }
+
+    private void cancelQuery(Uri uri, IBinder target, long requestId) {
+      Parcel data = request(uri);
+      data.writeLong(requestId);
+      try {
+        target.transact(CANCEL_QUERY, data, null, IBinder.FLAG_ONEWAY);
+      } catch (RemoteException ignored) {
+        synchronized (this) {
+          if (binder == target) { binder = null; observerBinder = null; }
+        }
+      } finally {
+        data.recycle();
       }
     }
 
@@ -704,6 +750,7 @@ final class RemoteProviders {
     final ProviderInfo info;
     private final Map<Long, CursorState> cursors = new ConcurrentHashMap<>();
     private final AtomicLong nextCursorId = new AtomicLong();
+    private final Map<Long, QueryCancellation> activeQueries = new ConcurrentHashMap<>();
     private final List<ContentObserver> notificationObservers = new CopyOnWriteArrayList<>();
     private IBinder notificationCallback;
     private IBinder.DeathRecipient notificationDeathRecipient;
@@ -712,6 +759,22 @@ final class RemoteProviders {
       this.provider = provider;
       this.info = info;
       attachInterface(null, DESCRIPTOR);
+    }
+
+    private static final class QueryCancellation {
+      final CancellationSignal signal = new CancellationSignal();
+      final long createdNanos = System.nanoTime();
+    }
+
+    private void expireQueries() {
+      long now = System.nanoTime();
+      for (Map.Entry<Long, QueryCancellation> entry : activeQueries.entrySet()) {
+        QueryCancellation state = entry.getValue();
+        if (now - state.createdNanos > QUERY_CANCELLATION_IDLE_NANOS
+            && activeQueries.remove(entry.getKey(), state)) {
+          state.signal.cancel();
+        }
+      }
     }
 
     private synchronized void installNotificationCallback(IBinder callback) {
@@ -734,7 +797,6 @@ final class RemoteProviders {
         if (item == null || item.isBlank()) continue;
         Uri root = Uri.parse("content://" + item);
         ContentObserver observer = new ContentObserver(null) {
-          // Robolectric instruments ContentObserver with a synthetic ShadowedObject accessor.
           public Object \u0024\u0024robo\u0024getData() {
             try {
               return ContentObserver.class.getDeclaredField("__robo_data__").get(this);
@@ -794,7 +856,7 @@ final class RemoteProviders {
       }
       // Reject unknown bridge operations before consuming their payload. Otherwise an
       // unsupported Binder code may be mistaken for an empty successful response.
-      if (code < QUERY || code > REGISTER_NOTIFY_CALLBACK) {
+      if (code < QUERY || code > CANCEL_QUERY) {
         throw new UnsupportedOperationException("unsupported provider bridge transaction: " + code);
       }
       data.enforceInterface(DESCRIPTOR);
@@ -807,9 +869,25 @@ final class RemoteProviders {
             check(caller, uri, false);
             String[] projection = data.createStringArray();
             Bundle args = data.readBundle(provider.getContext().getClassLoader());
-            Cursor c = provider.query(uri, projection, args, null);
-            reply.writeNoException();
-            writeCursorHandle(reply, c);
+            long requestId = data.dataAvail() >= 8 ? data.readLong() : 0;
+            QueryCancellation cancellation = requestId == 0 ? null : activeQueries.get(requestId);
+            if (requestId != 0 && cancellation == null) {
+              throw new android.database.StaleDataException("query cancellation registration expired: " + requestId);
+            }
+            try {
+              if (cancellation != null) cancellation.signal.throwIfCanceled();
+              Cursor c = provider.query(uri, projection, args, cancellation == null ? null : cancellation.signal);
+              reply.writeNoException();
+              if (requestId != 0) reply.writeInt(0);
+              writeCursorHandle(reply, c);
+            } catch (android.os.OperationCanceledException cancelled) {
+              if (requestId == 0) throw cancelled;
+              reply.writeNoException();
+              reply.writeInt(1);
+              reply.writeString(cancelled.getMessage());
+            } finally {
+              if (requestId != 0 && cancellation != null) activeQueries.remove(requestId, cancellation);
+            }
           }
           case FETCH_CURSOR_PAGE -> {
             check(caller, uri, false);
@@ -837,6 +915,23 @@ final class RemoteProviders {
             if (callback == null) throw new IllegalArgumentException("notification callback is required");
             installNotificationCallback(callback);
             reply.writeNoException();
+          }
+          case REGISTER_QUERY_CANCELLATION -> {
+            check(caller, uri, false);
+            long requestId = data.readLong();
+            if (requestId <= 0) throw new IllegalArgumentException("query request ID must be positive");
+            expireQueries();
+            if (activeQueries.putIfAbsent(requestId, new QueryCancellation()) != null) {
+              throw new IllegalArgumentException("duplicate query request ID: " + requestId);
+            }
+            reply.writeNoException();
+          }
+          case CANCEL_QUERY -> {
+            check(caller, uri, false);
+            long requestId = data.readLong();
+            QueryCancellation cancellation = activeQueries.get(requestId);
+            if (cancellation != null) cancellation.signal.cancel();
+            if (reply != null) reply.writeNoException();
           }
           case GET_TYPE -> {
             reachable(caller, uri);
@@ -945,9 +1040,12 @@ final class RemoteProviders {
           }
         }
       } catch (RuntimeException e) {
-        reply.setDataPosition(0);
-        reply.setDataSize(0);
-        reply.writeException(e);
+        // One-way cancellation transactions intentionally have no reply Parcel.
+        if (reply != null) {
+          reply.setDataPosition(0);
+          reply.setDataSize(0);
+          reply.writeException(e);
+        }
       } finally {
         restoreCalling(provider, before);
       }
