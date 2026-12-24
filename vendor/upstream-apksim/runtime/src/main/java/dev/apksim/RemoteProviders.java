@@ -1047,7 +1047,7 @@ final class RemoteProviders {
     }
   }
 
-  private void writeCursorPage(Parcel reply, Cursor cursor, int offset, int requested) {
+  private static void writeCursorPage(Parcel reply, Cursor cursor, int offset, int requested) {
     int count = cursor.getCount();
     if (offset < 0 || offset > count) throw new IllegalArgumentException("invalid cursor page offset: " + offset);
     int limit = Math.max(1, Math.min(requested, CURSOR_PAGE_ROWS));
