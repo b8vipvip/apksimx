@@ -296,6 +296,11 @@ class ContentProviderStartupTest {
     paged.close()
     assertTrue("closing the client cursor must release the provider-side cursor", cursorClosed.isFile)
 
+    // Keep one remote Cursor open across child death. Its handle belongs to the old Binder
+    // generation; closing it later must not acquire/restart a provider just to release a stale token.
+    val staleCursor = ctx.contentResolver.query(pagedUri, null, null, null, null)
+    assertNotNull("cursor must be created before the child exits", staleCursor)
+
     // Kill the real child JVM. The next resolver acquisition must observe the dead generation,
     // launch a replacement, and use its new endpoint key even if the OS reuses the old port.
     val firstProcess = ProcessHandle.of(firstPid).orElseThrow()
@@ -309,6 +314,14 @@ class ContentProviderStartupTest {
       firstEndpoint, endpointIdentity())
     assertEquals("recovered Binder reply must come from the replacement child",
       replacement[1].toInt(), recovered!!.getInt("pid"))
+    val replacementPid = replacement[1].toLong()
+    staleCursor!!.close()
+    assertTrue(
+      "closing a cursor tied to a dead Binder generation must not start another child",
+      ProcessHandle.of(replacementPid).orElseThrow().isAlive,
+    )
+    assertEquals("stale cursor close must not replace the recovered provider generation",
+      replacementPid, marker.readText().trim().split("|")[1].toLong())
     assertFalse("restarted provider must still stay out of the main JVM", OtherProcessProvider.created)
   }
 }
