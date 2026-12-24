@@ -62,7 +62,7 @@ import org.robolectric.shadows.ShadowContentResolver;
  * ContentObservers across apps (notifyChange reaches only the provider app's own observers).
  */
 final class RemoteProviders {
-  private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9;
+  private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9, OPEN_TYPED = 10;
   private static final String DESCRIPTOR = "dev.apksim.IRemoteProvider";
   /** How long a call waits for the provider's app to start and hand its provider over. */
   private static final long ACQUIRE_MS = 20_000;
@@ -460,6 +460,27 @@ final class RemoteProviders {
     }
 
     @Override
+    public AssetFileDescriptor openTypedAssetFile(Uri uri, String mimeTypeFilter, Bundle opts)
+        throws FileNotFoundException {
+      if (mimeTypeFilter == null || mimeTypeFilter.isBlank()) {
+        throw new IllegalArgumentException("MIME type filter is required for typed asset opens");
+      }
+      Parcel data = request(uri);
+      data.writeString(mimeTypeFilter);
+      data.writeBundle(opts);
+      Parcel reply = call(uri, OPEN_TYPED, data);
+      if (reply == null) throw new FileNotFoundException("No content provider: " + uri);
+      try {
+        if (reply.readInt() == 0) throw new FileNotFoundException(reply.readString());
+        ParcelFileDescriptor pfd = ParcelFileDescriptor.CREATOR.createFromParcel(reply);
+        long start = reply.readLong(), length = reply.readLong();
+        return new AssetFileDescriptor(pfd, start, length);
+      } finally {
+        reply.recycle();
+      }
+    }
+
+    @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
       return openAssetFile(uri, mode).getParcelFileDescriptor();
     }
@@ -517,7 +538,7 @@ final class RemoteProviders {
       }
       // Reject unknown bridge operations before consuming their payload. Otherwise an
       // unsupported Binder code may be mistaken for an empty successful response.
-      if (code < QUERY || code > APPLY_BATCH) {
+      if (code < QUERY || code > OPEN_TYPED) {
         throw new UnsupportedOperationException("unsupported provider bridge transaction: " + code);
       }
       data.enforceInterface(DESCRIPTOR);
@@ -604,12 +625,20 @@ final class RemoteProviders {
             reply.writeNoException();
             reply.writeBundle(r);
           }
-          case OPEN -> {
-            String mode = data.readString();
-            check(caller, uri, mode.contains("w") || mode.contains("a") || mode.contains("t"));
+          case OPEN, OPEN_TYPED -> {
+            String mode = code == OPEN ? data.readString() : null;
+            String mime = code == OPEN_TYPED ? data.readString() : null;
+            Bundle opts = code == OPEN_TYPED ? data.readBundle(provider.getContext().getClassLoader()) : null;
+            if (code == OPEN && (mode == null || mode.isBlank())) {
+              throw new IllegalArgumentException("file mode is required");
+            }
+            if (code == OPEN_TYPED && (mime == null || mime.isBlank())) {
+              throw new IllegalArgumentException("MIME type filter is required");
+            }
+            check(caller, uri, code == OPEN && (mode.contains("w") || mode.contains("a") || mode.contains("t")));
             AssetFileDescriptor afd;
             try {
-              afd = provider.openAssetFile(uri, mode);
+              afd = code == OPEN ? provider.openAssetFile(uri, mode) : provider.openTypedAssetFile(uri, mime, opts);
             } catch (FileNotFoundException e) {
               reply.writeNoException();
               reply.writeInt(0);
@@ -623,7 +652,7 @@ final class RemoteProviders {
               return true;
             }
             reply.writeInt(1);
-            // Closed here once sent, as a device closes a descriptor written with PARCELABLE_WRITE_RETURN_VALUE.
+            // Preserve the descriptor path, start offset and length without materializing file contents.
             afd.getParcelFileDescriptor().writeToParcel(reply, Parcelable.PARCELABLE_WRITE_RETURN_VALUE);
             reply.writeLong(afd.getStartOffset());
             reply.writeLong(afd.getDeclaredLength());

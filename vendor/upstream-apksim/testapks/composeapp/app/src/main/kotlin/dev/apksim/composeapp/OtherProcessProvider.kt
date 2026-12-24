@@ -2,6 +2,9 @@ package dev.apksim.composeapp
 
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.res.AssetFileDescriptor
+import android.os.ParcelFileDescriptor
+import java.io.FileNotFoundException
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -63,6 +66,17 @@ class OtherProcessProvider : ContentProvider() {
   // not the first authority declared in the manifest.
   override fun call(authority: String, method: String, arg: String?, extras: Bundle?): Bundle? {
     return call(method, arg, extras)?.apply { putString("authority", authority) }
+  }
+
+  override fun openTypedAssetFile(uri: Uri, mimeTypeFilter: String, opts: Bundle?): AssetFileDescriptor {
+    if (mimeTypeFilter != "text/plain") throw FileNotFoundException("unsupported MIME: $mimeTypeFilter")
+    val output = context?.filesDir?.resolve("other-process-typed-asset.txt")
+      ?: throw FileNotFoundException("child provider has no files directory")
+    // Deliberately use a file-backed descriptor: payload bytes must not go into the Binder Parcel.
+    output.writeText("typed-asset:$mimeTypeFilter:" + (opts?.getString("tag") ?: "none"))
+    return AssetFileDescriptor(
+      ParcelFileDescriptor.open(output, ParcelFileDescriptor.MODE_READ_ONLY), 0, output.length()
+    )
   }
 
   companion object {
