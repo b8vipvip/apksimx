@@ -330,6 +330,14 @@ travel as extras that the receiving side takes out.
 
 ### Content providers across apps
 ### Same-APK remote Cursor windows
+### Same-APK query cancellation
+
+CancellationSignal queries register a request-scoped cancellation state in the provider process before dispatch. The
+caller can cancel over a one-way Binder transaction while the query is running; the provider receives the real
+CancellationSignal and can stop its work. Completed requests remove their state, and abandoned registrations are
+cancelled and reclaimed opportunistically after five minutes. Providers that do not observe the supplied signal
+cannot be forcibly interrupted; cancellation is cooperative, as on Android.
+
 
 A remote query returns a cursor handle, its column metadata, count and extras. Rows are fetched on demand in pages of
 at most 32 rows and 256 KiB, whichever limit is reached first. The caller retains only the current page; random

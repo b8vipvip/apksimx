@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.ContentProviderOperation
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -160,6 +161,36 @@ class ContentProviderStartupTest {
       assertEquals(listOf(observerUri), observedUris.toList())
     } finally {
       ctx.contentResolver.unregisterContentObserver(observer)
+    }
+
+    // CancellationSignal must cross Binder and interrupt the actual provider query, not merely drop its reply.
+    val slowUri = uri.buildUpon().appendPath("slow").build()
+    val slowStarted = ctx.filesDir.resolve("other-process-slow-query-started")
+    val slowCancelled = ctx.filesDir.resolve("other-process-slow-query-cancelled")
+    slowStarted.delete()
+    slowCancelled.delete()
+    val cancellation = android.os.CancellationSignal()
+    val queryExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    try {
+      val pending = queryExecutor.submit<Cursor?> {
+        ctx.contentResolver.query(slowUri, null, Bundle.EMPTY, cancellation)
+      }
+      val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+      while (!slowStarted.isFile && System.nanoTime() < deadline) Thread.sleep(10)
+      assertTrue("slow query must enter the provider child before cancellation", slowStarted.isFile)
+      cancellation.cancel()
+      var cancelledAtCaller = false
+      try {
+        pending.get(5, java.util.concurrent.TimeUnit.SECONDS)?.close()
+      } catch (e: java.util.concurrent.ExecutionException) {
+        cancelledAtCaller = e.cause is android.os.OperationCanceledException
+      }
+      assertTrue("cancelled provider query must propagate OperationCanceledException", cancelledAtCaller)
+      assertTrue("CancellationSignal must reach the provider's actual work", slowCancelled.isFile)
+    } finally {
+      cancellation.cancel()
+      queryExecutor.shutdownNow()
+      queryExecutor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     // Two authorities can resolve to the same child provider. Binder CALL must retain
