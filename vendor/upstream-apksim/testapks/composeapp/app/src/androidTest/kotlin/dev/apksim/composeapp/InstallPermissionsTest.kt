@@ -90,6 +90,24 @@ class InstallPermissionsTest {
   }
 
   @Test
+  fun grantAndRevokeCommandsRejectProtectedPermissionsWithoutPartialMutation() {
+    val cls = Class.forName("dev.apksim.Permissions")
+    val ctor = cls.getDeclaredConstructor(android.app.Application::class.java).apply { isAccessible = true }
+    val instance = ctor.newInstance(context.applicationContext as android.app.Application)
+    val run = cls.getDeclaredMethod("run", String[].class.java).apply { isAccessible = true }
+    try {
+      val grant = run.invoke(instance, arrayOf("permission", "grant", "CAMERA", "WRITE_SECURE_SETTINGS")) as String
+      assertTrue(grant.contains("not a runtime-grantable permission"))
+      assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.CAMERA))
+      assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
+      val revoke = run.invoke(instance, arrayOf("permission", "revoke", "WRITE_SECURE_SETTINGS")) as String
+      assertTrue(revoke.contains("not a runtime-grantable permission"))
+    } finally {
+      run.invoke(instance, arrayOf("permission", "revoke", "CAMERA"))
+    }
+  }
+
+  @Test
   fun aRequestNobodyHasToAnswerIsAnswered() {
     ActivityScenario.launch(MainActivity::class.java).use { scenario ->
       repeat(2) { turn ->  // an answered request leaves the activity free to make the next one
