@@ -218,6 +218,23 @@ class ContentProviderStartupTest {
       assertEquals("batch-second", cursor.getString(0))
     }
 
+    // Even when every operation agrees on a *different* authority, the selected
+    // provider proxy must refuse to forward the batch to the wrong provider.
+    val allForeign = arrayListOf(
+      ContentProviderOperation.newInsert(foreign).withValue("value", "misrouted").build(),
+    )
+    var rejectedWrongRoute = false
+    try {
+      ctx.contentResolver.applyBatch(authority, allForeign)
+    } catch (e: IllegalArgumentException) {
+      rejectedWrongRoute = true
+    }
+    assertTrue("a batch must not target a different provider than the selected authority", rejectedWrongRoute)
+    ctx.contentResolver.query(uri, arrayOf("value"), null, null, null).use { cursor ->
+      assertTrue(cursor!!.moveToFirst())
+      assertEquals("batch-second", cursor.getString(0))
+    }
+
     assertTrue("provider must run in a distinct OS process", identity[1].toLong() != android.os.Process.myPid().toLong())
     assertFalse("OtherProcessProvider.onCreate must never run in the main JVM", OtherProcessProvider.created)
 
