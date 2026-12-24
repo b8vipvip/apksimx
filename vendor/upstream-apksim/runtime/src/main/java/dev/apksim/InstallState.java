@@ -286,6 +286,12 @@ final class InstallState {
     return results;
   }
 
+  /** True only for a dangerous permission: install-time normal/signature and unknown permissions are excluded. */
+  static boolean isRuntimePermission(Application app, String permission) {
+    return eligible(app.getPackageManager(), app.getPackageName(), permission, true)
+        && !eligible(app.getPackageManager(), app.getPackageName(), permission, false);
+  }
+
   /** Whether installing grants [permission] (with [runtime]: --permissions grant, runtime ones as well). */
   private static boolean eligible(android.content.pm.PackageManager pm, String pkg, String permission, boolean runtime) {
     android.content.pm.PermissionInfo info;
