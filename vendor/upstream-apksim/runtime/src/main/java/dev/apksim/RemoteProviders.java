@@ -353,7 +353,7 @@ final class RemoteProviders {
       }
 
       // Robolectric's instrumented AbstractCursor exposes this synthetic accessor to subclasses.
-      public Object $robo$getData() {
+      public Object \u0024\u0024robo\u0024getData() {
         try {
           return AbstractCursor.class.getDeclaredField("__robo_data__").get(this);
         } catch (ReflectiveOperationException e) {
