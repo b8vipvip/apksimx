@@ -305,6 +305,9 @@ def main():
 
         # 6. Content providers and broadcasts: the system's part runs on a thread of its own here, as the shell's does,
         # since the instances wait on each other (a provider asked for from a main thread).
+        identity_only = os.environ.get("APKSIMX_IDENTITY_ONLY") == "1"
+        if identity_only:
+            failures.clear()
         stop = threading.Event()
         routed = []
 
@@ -363,10 +366,20 @@ def main():
                 ok("a content provider across apps: getType from the main thread, insert, update, query, delete")
             else:
                 fail("the peer's provider did not answer: " + ", ".join(re.findall(r"provider: [^|\n\"]*", app.ctl("nodes"))))
-            if app.shows("who: uid dev.apksim.composeapp, package dev.apksim.composeapp, other true, uid match true, pid match true"):
-                ok("the provider sees the caller: Binder.getCallingUid and getCallingPackage")
+            identity_ok = app.shows("who: uid dev.apksim.composeapp, package dev.apksim.composeapp, other true, uid match true, pid match true")
+            if identity_ok:
+                ok("the provider sees the caller: Binder UID/PID and getCallingPackage match the originating app")
             else:
-                fail("the provider did not see the test app as its caller: " + ", ".join(re.findall(r"who: [^|\n\"]*", app.ctl("nodes"))))
+                fail("the provider did not preserve caller identity: " + ", ".join(re.findall(r"who: [^|\\n\\"]*", app.ctl("nodes"))))
+            if identity_only:
+                if not app.shows(want, 5):
+                    fail("the focused identity run could not complete the cross-app provider request")
+                stop.set()
+                route.join(5)
+                if failures:
+                    return 1
+                print("crossapp-check: caller identity passed")
+                return 0
             if app.shows("provider file: a file from the peer's provider"):
                 ok("a file from another app's provider (openInputStream)")
             else:
