@@ -370,7 +370,7 @@ def main():
             if identity_ok:
                 ok("the provider sees the caller: Binder UID/PID and getCallingPackage match the originating app")
             else:
-                fail("the provider did not preserve caller identity: " + ", ".join(re.findall(r"who: [^|\\n\\"]*", app.ctl("nodes"))))
+                fail("the provider did not preserve caller identity: " + ", ".join(re.findall(r'who: [^|\\n"]*', app.ctl("nodes"))))
             if identity_only:
                 if not app.shows(want, 5):
                     fail("the focused identity run could not complete the cross-app provider request")
