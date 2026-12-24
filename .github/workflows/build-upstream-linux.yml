@@ -73,7 +73,15 @@ jobs:
           cat > /tmp/apksimx-launcher <<'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
-          exec docker run --rm --network host -v "$PWD:/work" apksimx:ci "$@"
+          args=()
+          for arg in "$@"; do
+            if [[ "$arg" == "$PWD/"* ]]; then
+              args+=("/work/${arg#"$PWD/"}")
+            else
+              args+=("$arg")
+            fi
+          done
+          exec docker run --rm --network host -v "$PWD:/work" apksimx:ci "${args[@]}"
           EOF
           chmod +x /tmp/apksimx-launcher
           python3 scripts/crossapp-check.py /tmp/apksimx-launcher \
