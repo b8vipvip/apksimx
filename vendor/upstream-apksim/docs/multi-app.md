@@ -292,7 +292,7 @@ A ParcelFileDescriptor crosses too, as an argument or a return value (an AIDL me
 caller): the other app gets a working descriptor for the same file, in the same mode, at the same offset, and a
 descriptor returned with PARCELABLE_WRITE_RETURN_VALUE is closed in the app that returned it, as on a device.
 `RemoteFds` marks the Parcel item Robolectric's ParcelFileDescriptor writes (a number only its own app can turn back
-into a file) with the file's path, mode and offset, and the other app opens the file again by path. That works because
+into a file) with the file's path, mode and offset, and the other app opens the file again by path. Instrumentation covers a 2 MiB streamed read, an `rwt` truncating write/read-back, typed MIME filtering, and an AssetFileDescriptor with non-zero start offset and bounded declared length. That works because
 every app's sandbox may read the other apps' files, and Robolectric's pipes are files. Unlike a device, the two
 descriptors' offsets move apart after the hand-over, and a file deleted while open cannot cross (the call fails).
 
