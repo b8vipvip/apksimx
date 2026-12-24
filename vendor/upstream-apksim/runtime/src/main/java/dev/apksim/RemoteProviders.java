@@ -352,6 +352,15 @@ final class RemoteProviders {
         this.extras = extras == null ? Bundle.EMPTY : extras;
       }
 
+      // Robolectric's instrumented AbstractCursor exposes this synthetic accessor to subclasses.
+      public Object $robo$getData() {
+        try {
+          return AbstractCursor.class.getDeclaredField("__robo_data__").get(this);
+        } catch (ReflectiveOperationException e) {
+          return null;
+        }
+      }
+
       @Override public int getCount() { return count; }
       @Override public String[] getColumnNames() { return columns.clone(); }
       @Override public Bundle getExtras() { return extras; }
