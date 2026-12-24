@@ -1,7 +1,8 @@
 package dev.apksim.composeapp
 
-import android.Manifest
+import android.content.pm.PackageInfo
 import android.content.pm.PathPermission
+import android.content.pm.Signature
 import android.content.pm.ProviderInfo
 import android.os.PatternMatcher
 import android.net.Uri
@@ -148,35 +149,24 @@ class RemoteProviderPermissionTest {
   }
 
   @Test
-  fun aDeclaredSignaturePermissionRequiresTheDefiningPackagesSigner() {
-    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-    val caller = context.packageName
-    val peerType = Class.forName("dev.apksim.SystemLink\$Peer")
-    val peer = peerType.declaredConstructors.single().apply { isAccessible = true }.newInstance(
-      caller, context.applicationInfo.sourceDir, "", emptyList<Any>(), emptyList<Any>(), emptyList<String>(),
-      emptyList<Any>(), listOf(Manifest.permission.WRITE_SECURE_SETTINGS),
-    )
-    val peersField = Class.forName("dev.apksim.SystemLink").getDeclaredField("PEERS").apply { isAccessible = true }
-    @Suppress("UNCHECKED_CAST")
-    val peers = peersField.get(null) as MutableMap<String, Any>
-    val previous = peers.put(caller, peer)
-    try {
-      val permission = context.packageManager.getPermissionInfo(Manifest.permission.WRITE_SECURE_SETTINGS, 0)
-      assertTrue("fixture must exercise a platform signature permission",
-        (permission.protectionLevel and android.content.pm.PermissionInfo.PROTECTION_MASK_BASE)
-          == android.content.pm.PermissionInfo.PROTECTION_SIGNATURE)
-      val holds = Class.forName("dev.apksim.RemoteProviders").getDeclaredMethod(
-        "holds", android.content.Context::class.java, String::class.java, String::class.java,
-      ).apply { isAccessible = true }
-      assertFalse(
-        "the app's real APK signer must not satisfy Android's signature-only permission",
-        holds.invoke(null, context, caller, Manifest.permission.WRITE_SECURE_SETTINGS) as Boolean,
-      )
-    } finally {
-      if (previous == null) peers.remove(caller) else peers[caller] = previous
+  fun signaturePermissionRejectsDifferentOrMissingSignerCertificates() {
+    val compare = Class.forName("dev.apksim.RemoteProviders").getDeclaredMethod(
+      "sameSigningCertificates", PackageInfo::class.java, PackageInfo::class.java,
+    ).apply { isAccessible = true }
+    fun packageWithSigner(bytes: ByteArray) = PackageInfo().apply {
+      signatures = arrayOf(Signature(bytes))
     }
-  }
-  @Test
+    val owner = packageWithSigner(byteArrayOf(1, 2, 3, 4))
+    val differentCaller = packageWithSigner(byteArrayOf(4, 3, 2, 1))
+    assertFalse(
+      "a different APK signing certificate must not satisfy a signature permission",
+      compare.invoke(null, owner, differentCaller) as Boolean,
+    )
+    assertFalse(
+      "missing signer metadata must fail closed",
+      compare.invoke(null, PackageInfo(), PackageInfo()) as Boolean,
+    )
+  }  @Test
   fun aCallerWithTheDefiningPackagesSignerCanHoldSignaturePermission() {
     val context = ApplicationProvider.getApplicationContext<android.content.Context>()
     val caller = context.packageName
