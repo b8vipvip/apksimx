@@ -11,6 +11,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.AssetFileDescriptor;
 import android.content.pm.ProviderInfo;
+import android.database.AbstractCursor;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
@@ -28,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 import org.robolectric.Shadows;
 import org.robolectric.shadows.ShadowContentResolver;
 
@@ -62,7 +64,10 @@ import org.robolectric.shadows.ShadowContentResolver;
  * ContentObservers across apps (notifyChange reaches only the provider app's own observers).
  */
 final class RemoteProviders {
-  private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9, OPEN_TYPED = 10;
+  private static final int QUERY = 1, INSERT = 2, UPDATE = 3, DELETE = 4, GET_TYPE = 5, CALL = 6, OPEN = 7, BULK_INSERT = 8, APPLY_BATCH = 9, OPEN_TYPED = 10, FETCH_CURSOR_PAGE = 11, CLOSE_CURSOR = 12;
+  private static final int CURSOR_PAGE_ROWS = 32;
+  private static final int CURSOR_PAGE_BYTES = 256 * 1024;
+  private static final long CURSOR_IDLE_NANOS = java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
   private static final String DESCRIPTOR = "dev.apksim.IRemoteProvider";
   /** How long a call waits for the provider's app to start and hand its provider over. */
   private static final long ACQUIRE_MS = 20_000;
@@ -301,7 +306,7 @@ final class RemoteProviders {
       Parcel reply = call(uri, QUERY, data);
       if (reply == null) return null;
       try {
-        return readCursor(reply);
+        return readCursor(this, uri, reply);
       } finally {
         reply.recycle();
       }
@@ -316,6 +321,112 @@ final class RemoteProviders {
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
       return query(uri, projection, selection, selectionArgs, sortOrder, null);
+    }
+
+    /** A lazy client cursor. Only one bounded page is resident in this process at a time. */
+    private static final class RemoteCursor extends AbstractCursor {
+      private final Remote owner;
+      private final Uri uri;
+      private final long token;
+      private final int count;
+      private final String[] columns;
+      private final Bundle extras;
+      private MatrixCursor page;
+      private int pageStart = -1;
+      private int pageCount;
+
+      RemoteCursor(Remote owner, Uri uri, long token, int count, String[] columns, Bundle extras) {
+        this.owner = owner;
+        this.uri = uri;
+        this.token = token;
+        this.count = count;
+        this.columns = columns == null ? new String[0] : columns.clone();
+        this.extras = extras == null ? Bundle.EMPTY : extras;
+      }
+
+      @Override public int getCount() { return count; }
+      @Override public String[] getColumnNames() { return columns.clone(); }
+      @Override public Bundle getExtras() { return extras; }
+
+      @Override
+      public boolean onMove(int oldPosition, int newPosition) {
+        if (page == null || newPosition < pageStart || newPosition >= pageStart + pageCount) {
+          fetchPage(newPosition);
+        }
+        return page != null && page.moveToPosition(newPosition - pageStart);
+      }
+
+      private void fetchPage(int position) {
+        Parcel data = request(uri);
+        data.writeLong(token);
+        data.writeInt(position);
+        data.writeInt(CURSOR_PAGE_ROWS);
+        Parcel reply = owner.call(uri, FETCH_CURSOR_PAGE, data);
+        if (reply == null) throw new android.database.StaleDataException("remote provider returned no cursor page");
+        try {
+          int rows = reply.readInt();
+          if (rows < 0 || rows > CURSOR_PAGE_ROWS) {
+            throw new android.database.StaleDataException("invalid remote cursor page size: " + rows);
+          }
+          MatrixCursor next = new MatrixCursor(columns, rows);
+          for (int r = 0; r < rows; r++) {
+            Object[] values = new Object[columns.length];
+            for (int c = 0; c < columns.length; c++) {
+              values[c] = switch (reply.readInt()) {
+                case Cursor.FIELD_TYPE_NULL -> null;
+                case Cursor.FIELD_TYPE_INTEGER -> reply.readLong();
+                case Cursor.FIELD_TYPE_FLOAT -> reply.readDouble();
+                case Cursor.FIELD_TYPE_STRING -> reply.readString();
+                case Cursor.FIELD_TYPE_BLOB -> reply.createByteArray();
+                default -> throw new android.database.StaleDataException("invalid remote cursor field type");
+              };
+            }
+            next.addRow(values);
+          }
+          if (rows == 0 && position < count) {
+            next.close();
+            throw new android.database.StaleDataException("remote cursor ended before its declared count");
+          }
+          if (page != null) page.close();
+          page = next;
+          pageStart = position;
+          pageCount = rows;
+        } finally {
+          reply.recycle();
+        }
+      }
+
+      private MatrixCursor currentPage() {
+        if (page == null || page.getPosition() < 0 || page.getPosition() >= pageCount) {
+          throw new android.database.StaleDataException("remote cursor is not positioned on a row");
+        }
+        return page;
+      }
+
+      @Override public String getString(int column) { return currentPage().getString(column); }
+      @Override public short getShort(int column) { return currentPage().getShort(column); }
+      @Override public int getInt(int column) { return currentPage().getInt(column); }
+      @Override public long getLong(int column) { return currentPage().getLong(column); }
+      @Override public float getFloat(int column) { return currentPage().getFloat(column); }
+      @Override public double getDouble(int column) { return currentPage().getDouble(column); }
+      @Override public byte[] getBlob(int column) { return currentPage().getBlob(column); }
+      @Override public int getType(int column) { return currentPage().getType(column); }
+      @Override public boolean isNull(int column) { return currentPage().isNull(column); }
+
+      @Override
+      public void close() {
+        if (isClosed()) return;
+        try {
+          Parcel data = request(uri);
+          data.writeLong(token);
+          Parcel reply = owner.call(uri, CLOSE_CURSOR, data);
+          if (reply != null) reply.recycle();
+        } finally {
+          if (page != null) page.close();
+          page = null;
+          super.close();
+        }
+      }
     }
 
     @Override
@@ -523,6 +634,8 @@ final class RemoteProviders {
   static final class Stub extends Binder {
     final ContentProvider provider;
     final ProviderInfo info;
+    private final Map<Long, CursorState> cursors = new ConcurrentHashMap<>();
+    private final AtomicLong nextCursorId = new AtomicLong();
 
     Stub(ContentProvider provider, ProviderInfo info) {
       this.provider = provider;
@@ -538,7 +651,7 @@ final class RemoteProviders {
       }
       // Reject unknown bridge operations before consuming their payload. Otherwise an
       // unsupported Binder code may be mistaken for an empty successful response.
-      if (code < QUERY || code > OPEN_TYPED) {
+      if (code < QUERY || code > CLOSE_CURSOR) {
         throw new UnsupportedOperationException("unsupported provider bridge transaction: " + code);
       }
       data.enforceInterface(DESCRIPTOR);
@@ -553,7 +666,27 @@ final class RemoteProviders {
             Bundle args = data.readBundle(provider.getContext().getClassLoader());
             Cursor c = provider.query(uri, projection, args, null);
             reply.writeNoException();
-            writeCursor(reply, c);
+            writeCursorHandle(reply, c);
+          }
+          case FETCH_CURSOR_PAGE -> {
+            check(caller, uri, false);
+            long id = data.readLong();
+            int offset = data.readInt();
+            int requested = data.readInt();
+            expireCursors(cursors);
+            CursorState state = cursors.get(id);
+            if (state == null) throw new android.database.StaleDataException("remote cursor expired or closed: " + id);
+            synchronized (state) {
+              state.lastAccessNanos = System.nanoTime();
+              reply.writeNoException();
+              writeCursorPage(reply, state.cursor, offset, requested);
+            }
+          }
+          case CLOSE_CURSOR -> {
+            check(caller, uri, false);
+            long id = data.readLong();
+            closeCursor(cursors.remove(id));
+            reply.writeNoException();
           }
           case GET_TYPE -> {
             reachable(caller, uri);
@@ -843,6 +976,114 @@ final class RemoteProviders {
     return out;
   }
 
+  // ---------------------------------------------------------------- cursor handles and bounded pages
+
+  private static final class CursorState {
+    final Cursor cursor;
+    volatile long lastAccessNanos = System.nanoTime();
+    CursorState(Cursor cursor) { this.cursor = cursor; }
+  }
+
+  private static void closeCursor(CursorState state) {
+    if (state == null) return;
+    synchronized (state) {
+      try { state.cursor.close(); } catch (RuntimeException ignored) { }
+    }
+  }
+
+  private static void expireCursors(Map<Long, CursorState> cursors) {
+    long now = System.nanoTime();
+    for (Map.Entry<Long, CursorState> entry : cursors.entrySet()) {
+      CursorState state = entry.getValue();
+      if (now - state.lastAccessNanos > CURSOR_IDLE_NANOS && cursors.remove(entry.getKey(), state)) {
+        closeCursor(state);
+      }
+    }
+  }
+
+  private void writeCursorHandle(Parcel reply, Cursor cursor) {
+    if (cursor == null) {
+      reply.writeLong(0);
+      reply.writeInt(-1);
+      reply.writeStringArray(new String[0]);
+      reply.writeBundle(Bundle.EMPTY);
+      return;
+    }
+    try {
+      int count = cursor.getCount();
+      String[] columns = cursor.getColumnNames();
+      Bundle extras = cursor.getExtras();
+      expireCursors(cursors);
+      long id = nextCursorId.incrementAndGet();
+      cursors.put(id, new CursorState(cursor));
+      // The token is scoped to this Binder Stub. A child-process death drops all handles.
+      reply.writeLong(id);
+      reply.writeInt(count);
+      reply.writeStringArray(columns);
+      reply.writeBundle(extras == null ? Bundle.EMPTY : extras);
+    } catch (RuntimeException failure) {
+      try { cursor.close(); } catch (RuntimeException ignored) { }
+      throw failure;
+    }
+  }
+
+  private void writeCursorPage(Parcel reply, Cursor cursor, int offset, int requested) {
+    int count = cursor.getCount();
+    if (offset < 0 || offset > count) throw new IllegalArgumentException("invalid cursor page offset: " + offset);
+    int limit = Math.max(1, Math.min(requested, CURSOR_PAGE_ROWS));
+    Parcel page = Parcel.obtain();
+    try {
+      page.writeInt(0); // patched with the number of complete rows below
+      int rows = 0;
+      while (rows < limit && offset + rows < count) {
+        if (!cursor.moveToPosition(offset + rows)) break;
+        Parcel row = Parcel.obtain();
+        try {
+          writeCursorRow(row, cursor);
+          int bytes = row.dataSize();
+          if (bytes > CURSOR_PAGE_BYTES) {
+            throw new IllegalStateException("cursor row exceeds the " + CURSOR_PAGE_BYTES + " byte IPC row limit");
+          }
+          if (rows > 0 && page.dataSize() + bytes > CURSOR_PAGE_BYTES) break;
+          page.appendFrom(row, 0, bytes);
+          rows++;
+        } finally {
+          row.recycle();
+        }
+      }
+      page.setDataPosition(0);
+      page.writeInt(rows);
+      reply.appendFrom(page, 0, page.dataSize());
+    } finally {
+      page.recycle();
+    }
+  }
+
+  private static void writeCursorRow(Parcel p, Cursor cursor) {
+    for (int column = 0; column < cursor.getColumnCount(); column++) {
+      int type = cursor.getType(column);
+      p.writeInt(type);
+      switch (type) {
+        case Cursor.FIELD_TYPE_NULL -> { }
+        case Cursor.FIELD_TYPE_INTEGER -> p.writeLong(cursor.getLong(column));
+        case Cursor.FIELD_TYPE_FLOAT -> p.writeDouble(cursor.getDouble(column));
+        case Cursor.FIELD_TYPE_STRING -> p.writeString(cursor.getString(column));
+        case Cursor.FIELD_TYPE_BLOB -> p.writeByteArray(cursor.getBlob(column));
+        default -> throw new IllegalStateException("unsupported cursor field type: " + type);
+      }
+    }
+  }
+
+  private static RemoteCursor readCursor(Remote owner, Uri uri, Parcel reply) {
+    long token = reply.readLong();
+    int count = reply.readInt();
+    String[] columns = reply.createStringArray();
+    Bundle extras = reply.readBundle();
+    if (token == 0 || count < 0) return null;
+    if (columns == null) throw new android.database.StaleDataException("remote cursor omitted its columns");
+    return owner.new RemoteCursor(owner, uri, token, count, columns, extras);
+  }
+
   // ---------------------------------------------------------------- what crosses
 
   private static void writeValues(Parcel p, ContentValues v) {
@@ -856,59 +1097,5 @@ final class RemoteProviders {
 
   private static ContentValues readValues(Parcel p) {
     return p.readInt() == 0 ? null : ContentValues.CREATOR.createFromParcel(p);
-  }
-
-  /** A Cursor, whole: its columns, its rows value by value, and its extras. Closed once written. */
-  private static void writeCursor(Parcel p, Cursor c) {
-    if (c == null) {
-      p.writeInt(-1);
-      return;
-    }
-    try {
-      String[] columns = c.getColumnNames();
-      p.writeInt(c.getCount());
-      p.writeStringArray(columns);
-      if (c.moveToFirst()) {
-        do {
-          for (int i = 0; i < columns.length; i++) {
-            int type = c.getType(i);
-            p.writeInt(type);
-            switch (type) {
-              case Cursor.FIELD_TYPE_INTEGER -> p.writeLong(c.getLong(i));
-              case Cursor.FIELD_TYPE_FLOAT -> p.writeDouble(c.getDouble(i));
-              case Cursor.FIELD_TYPE_STRING -> p.writeString(c.getString(i));
-              case Cursor.FIELD_TYPE_BLOB -> p.writeByteArray(c.getBlob(i));
-              default -> {}
-            }
-          }
-        } while (c.moveToNext());
-      }
-      p.writeBundle(c.getExtras());
-    } finally {
-      c.close();
-    }
-  }
-
-  private static Cursor readCursor(Parcel p) {
-    int count = p.readInt();
-    if (count < 0) return null;
-    String[] columns = p.createStringArray();
-    MatrixCursor m = new MatrixCursor(columns, Math.max(count, 1));
-    for (int r = 0; r < count; r++) {
-      Object[] row = new Object[columns.length];
-      for (int i = 0; i < columns.length; i++) {
-        row[i] = switch (p.readInt()) {
-          case Cursor.FIELD_TYPE_INTEGER -> p.readLong();
-          case Cursor.FIELD_TYPE_FLOAT -> p.readDouble();
-          case Cursor.FIELD_TYPE_STRING -> p.readString();
-          case Cursor.FIELD_TYPE_BLOB -> p.createByteArray();
-          default -> null;
-        };
-      }
-      m.addRow(row);
-    }
-    Bundle extras = p.readBundle();
-    if (extras != null && !extras.isEmpty()) m.setExtras(extras);
-    return m;
   }
 }
