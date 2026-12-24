@@ -183,6 +183,7 @@ final class RemoteProviders {
     final ProviderRouteRegistry.Route localRoute;
     private IBinder binder;
     private IBinder observerBinder;
+    private IBinder observerUnsupportedBinder;
     private final IBinder notifyCallback = new Binder() {
       @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
         if (code == INTERFACE_TRANSACTION) { reply.writeString(OBSERVER_DESCRIPTOR); return true; }
@@ -230,13 +231,18 @@ final class RemoteProviders {
 
     /** Install one reverse notification channel for each live provider-process generation. */
     private void ensureObserverCallback(Uri uri, IBinder target) {
-      if (target == null || observerBinder == target) return;
+      if (target == null || observerBinder == target || observerUnsupportedBinder == target) return;
       Parcel data = request(uri);
       data.writeStrongBinder(notifyCallback);
-      Parcel reply = callBound(uri, REGISTER_NOTIFY_CALLBACK, data, target);
-      if (reply != null) {
-        reply.recycle();
-        observerBinder = target;
+      try {
+        Parcel reply = callBound(uri, REGISTER_NOTIFY_CALLBACK, data, target);
+        if (reply != null) {
+          reply.recycle();
+          observerBinder = target;
+        }
+      } catch (UnsupportedOperationException olderPeer) {
+        // CRUD remains compatible with peers predating the optional notification callback transaction.
+        observerUnsupportedBinder = target;
       }
     }
 
@@ -316,7 +322,7 @@ final class RemoteProviders {
       } catch (RemoteException e) {
         reply.recycle();
         synchronized (this) {
-          if (binder == target) { binder = null; observerBinder = null; }
+          if (binder == target) { binder = null; observerBinder = null; observerUnsupportedBinder = null; }
         }
         if (localRoute != null) {
           throw new IllegalStateException("same-APK provider process failed during " + uri, e);
