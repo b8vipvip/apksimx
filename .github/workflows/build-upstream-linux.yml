@@ -66,6 +66,20 @@ jobs:
           test "$machine" = "x86_64"
           docker run --rm --entrypoint /bin/sh apksimx:ci -c 'test -s /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar && python3 -c "import zipfile; z=zipfile.ZipFile(\"/opt/apksim/work/runtime/lib/httpcore-4.4.16.jar\"); assert \"org/apache/http/message/BasicNameValuePair.class\" in z.namelist()"'
 
+      - name: Verify cross-app Binder caller UID, PID and package attribution
+        working-directory: vendor/upstream-apksim
+        run: |
+          set -euo pipefail
+          cat > /tmp/apksimx-launcher <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          exec docker run --rm --network host -v "$PWD:/work" apksimx:ci "$@"
+          EOF
+          chmod +x /tmp/apksimx-launcher
+          python3 scripts/crossapp-check.py /tmp/apksimx-launcher \
+            testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk \
+            testapks/composeapp/peer/build/outputs/apk/debug/peer-debug.apk
+
       - name: Run child JVM instrumentation on x86_64
         working-directory: vendor/upstream-apksim
         run: |
