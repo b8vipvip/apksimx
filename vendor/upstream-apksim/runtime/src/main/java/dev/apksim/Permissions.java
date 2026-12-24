@@ -162,12 +162,7 @@ final class Permissions {
 
   /** Runtime prompts and pm grant/revoke apply only to dangerous permissions. */
   private boolean isRuntimePermission(String permission) {
-    try {
-      PermissionInfo info = app.getPackageManager().getPermissionInfo(permission, 0);
-      return (info.protectionLevel & PermissionInfo.PROTECTION_MASK_BASE) == PermissionInfo.PROTECTION_DANGEROUS;
-    } catch (PackageManager.NameNotFoundException | RuntimeException e) {
-      return false;
-    }
+    return InstallState.isRuntimePermission(app, permission);
   }
   private String label() {
     return String.valueOf(app.getApplicationInfo().loadLabel(app.getPackageManager()));
