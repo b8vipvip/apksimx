@@ -820,7 +820,11 @@ final class RemoteProviders {
           }
 
           @Override public void onChange(boolean selfChange, Uri changed) {
-            dispatchNotification(changed == null ? root : changed);
+            dispatchNotification(changed == null ? root : changed, 0);
+          }
+
+          @Override public void onChange(boolean selfChange, Uri changed, int flags) {
+            dispatchNotification(changed == null ? root : changed, flags);
           }
         };
         notificationObservers.add(observer);
@@ -845,7 +849,7 @@ final class RemoteProviders {
       notificationObservers.clear();
     }
 
-    private void dispatchNotification(Uri uri) {
+    private void dispatchNotification(Uri uri, int notifyFlags) {
       IBinder callback;
       synchronized (this) { callback = notificationCallback; }
       if (callback == null || !callback.isBinderAlive()) return;
@@ -853,7 +857,7 @@ final class RemoteProviders {
       try {
         data.writeInterfaceToken(OBSERVER_DESCRIPTOR);
         data.writeString(uri.toString());
-        data.writeInt(0);
+        data.writeInt(notifyFlags);
         callback.transact(NOTIFY_CHANGED, data, null, IBinder.FLAG_ONEWAY);
       } catch (RemoteException ignored) {
         synchronized (this) { clearNotificationCallback(); }
