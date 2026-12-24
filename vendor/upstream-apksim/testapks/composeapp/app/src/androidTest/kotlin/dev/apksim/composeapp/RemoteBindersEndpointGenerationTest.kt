@@ -37,6 +37,7 @@ class RemoteBindersEndpointGenerationTest {
     val provider = org.robolectric.shadows.ShadowContentResolver.getProvider(uri)
     assertTrue("test provider must exist", provider != null)
     val info = ctx.packageManager.resolveContentProvider(authority, 0)
+    assertTrue("provider info must be available", info != null)
     val cls = Class.forName("dev.apksim.RemoteProviders\$Stub")
     val ctor = cls.getDeclaredConstructor(android.content.ContentProvider::class.java,
       android.content.pm.ProviderInfo::class.java).apply { isAccessible = true }
