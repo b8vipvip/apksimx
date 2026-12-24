@@ -34,7 +34,8 @@ class RemoteBindersEndpointGenerationTest {
     val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
     val authority = "${ctx.packageName}.lifecycle"
     val uri = android.net.Uri.parse("content://$authority")
-    val provider = org.robolectric.shadows.ShadowContentResolver.getProvider(uri)
+    val shadows = Class.forName("org.robolectric.shadows.ShadowContentResolver")
+    val provider = shadows.getMethod("getProvider", android.net.Uri::class.java).invoke(null, uri)
     assertTrue("test provider must exist", provider != null)
     val info = ctx.packageManager.resolveContentProvider(authority, 0)
     assertTrue("provider info must be available", info != null)
