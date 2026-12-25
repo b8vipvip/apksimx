@@ -14,6 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
@@ -72,6 +73,38 @@ class InstallPermissionsTest {
     assertTrue(context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
     context.getSystemService(LocationManager::class.java).getLastKnownLocation(LocationManager.GPS_PROVIDER)  // does not throw
     assertNotNull(context.getSystemService(SensorManager::class.java).getDefaultSensor(Sensor.TYPE_STEP_COUNTER))
+  }
+
+  /** Only dangerous permissions can be granted or revoked at runtime; normal is install-time and signature is protected. */
+  @Test
+  fun runtimePermissionClassificationFollowsProtectionLevel() {
+    val cls = Class.forName("dev.apksim.Permissions")
+    val ctor = cls.getDeclaredConstructor(android.app.Application::class.java).apply { isAccessible = true }
+    val method = cls.getDeclaredMethod("isRuntimePermission", String::class.java).apply { isAccessible = true }
+    val permissions = ctor.newInstance(context.applicationContext as android.app.Application)
+    assertTrue("CAMERA is dangerous", method.invoke(permissions, Manifest.permission.CAMERA) as Boolean)
+    assertFalse("an undeclared dangerous permission is not grantable", method.invoke(permissions, Manifest.permission.READ_CALENDAR) as Boolean)
+    assertFalse("VIBRATE is normal", method.invoke(permissions, Manifest.permission.VIBRATE) as Boolean)
+    assertFalse("WRITE_SECURE_SETTINGS is signature protected", method.invoke(permissions, Manifest.permission.WRITE_SECURE_SETTINGS) as Boolean)
+    assertFalse("unknown permissions fail closed", method.invoke(permissions, "android.permission.APPSIMX_UNKNOWN") as Boolean)
+  }
+
+  @Test
+  fun grantAndRevokeCommandsRejectProtectedPermissionsWithoutPartialMutation() {
+    val cls = Class.forName("dev.apksim.Permissions")
+    val ctor = cls.getDeclaredConstructor(android.app.Application::class.java).apply { isAccessible = true }
+    val instance = ctor.newInstance(context.applicationContext as android.app.Application)
+    val run = cls.getDeclaredMethod("run", Array<String>::class.java).apply { isAccessible = true }
+    try {
+      val grant = run.invoke(instance, arrayOf("permission", "grant", "CAMERA", "WRITE_SECURE_SETTINGS")) as String
+      assertTrue(grant.contains("not a runtime-grantable permission"))
+      assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.CAMERA))
+      assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS))
+      val revoke = run.invoke(instance, arrayOf("permission", "revoke", "WRITE_SECURE_SETTINGS")) as String
+      assertTrue(revoke.contains("not a runtime-grantable permission"))
+    } finally {
+      run.invoke(instance, arrayOf("permission", "revoke", "CAMERA"))
+    }
   }
 
   /** A permission request that needs no dialog is answered: what the app has is granted, what its manifest lacks denied. */

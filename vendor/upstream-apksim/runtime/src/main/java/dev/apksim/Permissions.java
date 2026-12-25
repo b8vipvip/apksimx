@@ -67,7 +67,9 @@ final class Permissions {
   private void request(Activity activity, ShadowActivity.PermissionsRequest r) {
     List<String> needed = new ArrayList<>();
     for (String p : r.requestedPermissions) {
-      if (activity.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) needed.add(p);
+      // Android only prompts for dangerous permissions. Normal permissions were decided at install;
+      // signature, privileged, unknown and otherwise non-runtime permissions must never be granted here.
+      if (activity.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED && isRuntimePermission(p)) needed.add(p);
     }
     pendingActivity = activity;
     pending = r;
@@ -93,7 +95,7 @@ final class Permissions {
     int[] results = new int[perms.length];
     for (int i = 0; i < perms.length; i++) {
       boolean already = pendingActivity.checkSelfPermission(perms[i]) == PackageManager.PERMISSION_GRANTED;
-      boolean grant = already || allow;
+      boolean grant = already || (allow && isRuntimePermission(perms[i]));
       if (grant) {
         shadowOf(app).grantPermissions(perms[i]);
         granted.add(perms[i]);
@@ -125,8 +127,14 @@ final class Permissions {
       }
       case "grant", "revoke" -> {
         if (a.length < 3) return "usage: permission " + op + " NAME...";
+        List<String> requested = new ArrayList<>();
         for (int i = 2; i < a.length; i++) {
           String p = fullName(a[i]);
+          if (!isRuntimePermission(p)) return "not a runtime-grantable permission: " + p;
+          requested.add(p);
+        }
+        // Validate the entire command before mutating anything; a mixed request must not partially apply.
+        for (String p : requested) {
           if (op.equals("grant")) {
             shadowOf(app).grantPermissions(p);
             granted.add(p);
@@ -152,6 +160,10 @@ final class Permissions {
     }
   }
 
+  /** Runtime prompts and pm grant/revoke apply only to dangerous permissions. */
+  private boolean isRuntimePermission(String permission) {
+    return InstallState.isRuntimePermission(app, permission);
+  }
   private String label() {
     return String.valueOf(app.getApplicationInfo().loadLabel(app.getPackageManager()));
   }
