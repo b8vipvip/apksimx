@@ -104,7 +104,11 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
         val deleted = r.delete(added, null, null)
         val left = r.query(notes, null, null, null, null)!!.use { it.count }
         val whoami = r.call(notes, "whoami", null, null)
-        runOnUiThread { who = "uid ${whoami?.getString("uid")}, package ${whoami?.getString("package")}, other ${whoami?.getBoolean("other")}" }
+        val uidMatchesCaller = whoami?.getInt("uidNumber", -1) == android.os.Process.myUid()
+        val pidMatchesCaller = whoami?.getInt("pid", -1) == android.os.Process.myPid()
+        runOnUiThread {
+          who = "uid ${whoami?.getString("uid")}, package ${whoami?.getString("package")}, other ${whoami?.getBoolean("other")}, uid match ${uidMatchesCaller}, pid match ${pidMatchesCaller}"
+        }
         val file = r.openInputStream(android.net.Uri.parse("content://$PEER.notes/file"))!!.use { String(it.readBytes()) }
         runOnUiThread { providerFile = file }
         "type $type, inserted ${added.lastPathSegment}, updated $updated, rows ${rows.joinToString(" ")}, deleted $deleted, left $left"
@@ -120,6 +124,23 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
     }, "crossapp-provider").start()
   }
 
+  /** Focused identity probe: deliberately avoids CRUD and cross-app file-descriptor paths. */
+  private fun checkCallerIdentity() {
+    val notes = android.net.Uri.parse("content://$PEER.notes/notes")
+    Thread({
+      val result = try {
+        contentResolver.call(notes, "whoami", null, null)
+      } catch (e: Exception) {
+        runOnUiThread { who = "identity probe failed: $e" }
+        return@Thread
+      }
+      val uidMatchesCaller = result?.getInt("uidNumber", -1) == android.os.Process.myUid()
+      val pidMatchesCaller = result?.getInt("pid", -1) == android.os.Process.myPid()
+      runOnUiThread {
+        who = "uid ${result?.getString("uid")}, package ${result?.getString("package")}, other ${result?.getBoolean("other")}, uid match ${uidMatchesCaller}, pid match ${pidMatchesCaller}"
+      }
+    }, "crossapp-identity").start()
+  }
   private fun ping() {
     broadcast = "sent"
     val shared = android.net.Uri.parse("content://$packageName.shared/note.txt")
@@ -287,6 +308,9 @@ class CrossAppActivity : androidx.activity.ComponentActivity() {
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
               Button({ useProvider() }, Modifier.weight(1f)) {
                 Text("Use its provider")
+              }
+              OutlinedButton({ checkCallerIdentity() }, Modifier.weight(1f)) {
+                Text("Check caller identity")
               }
               OutlinedButton({ ping() }, Modifier.weight(1f)) {
                 Text("Ping the peer")

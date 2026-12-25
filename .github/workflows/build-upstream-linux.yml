@@ -66,6 +66,33 @@ jobs:
           test "$machine" = "x86_64"
           docker run --rm --entrypoint /bin/sh apksimx:ci -c 'test -s /opt/apksim/work/runtime/lib/httpcore-4.4.16.jar && python3 -c "import zipfile; z=zipfile.ZipFile(\"/opt/apksim/work/runtime/lib/httpcore-4.4.16.jar\"); assert \"org/apache/http/message/BasicNameValuePair.class\" in z.namelist()"'
 
+      - name: Verify cross-app Binder caller UID, PID and package attribution
+        working-directory: vendor/upstream-apksim
+        env:
+          APKSIMX_IDENTITY_ONLY: "1"
+        run: |
+          set -euo pipefail
+          cat > /tmp/apksimx-launcher <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          args=()
+          for arg in "$@"; do
+            if [[ "$arg" == "$PWD/"* ]]; then
+              args+=("/work/${arg#"$PWD/"}")
+            else
+              args+=("$arg")
+            fi
+          done
+          exec docker run --rm --network host -v "$PWD:/work" apksimx:ci "${args[@]}"
+          EOF
+          chmod +x /tmp/apksimx-launcher
+          # The check itself runs on the host, but the APK paths are consumed again by
+          # the app's "system peer" command inside the container. Pass container paths
+          # from the outset so both the launcher and the control protocol use /work paths.
+          python3 scripts/crossapp-check.py /tmp/apksimx-launcher \
+            /work/testapks/composeapp/app/build/outputs/apk/debug/app-debug.apk \
+            /work/testapks/composeapp/peer/build/outputs/apk/debug/peer-debug.apk
+
       - name: Run child JVM instrumentation on x86_64
         working-directory: vendor/upstream-apksim
         run: |
