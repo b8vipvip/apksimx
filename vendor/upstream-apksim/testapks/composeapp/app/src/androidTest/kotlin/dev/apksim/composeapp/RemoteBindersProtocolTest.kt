@@ -112,4 +112,31 @@ class RemoteBindersProtocolTest {
     }
   }
 
+
+  @Test
+  fun legacyPeerWithoutPreambleIsClosedBeforeItsCallerIdentityIsAccepted() {
+    val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+    val client = Socket(InetAddress.getLoopbackAddress(), server.localPort)
+    val accepted = server.accept()
+    try {
+      val key = remote.getDeclaredField("KEY").apply { isAccessible = true }.getLong(null)
+      val output = DataOutputStream(client.getOutputStream())
+      output.writeLong(key)
+      // A legacy peer sends caller identity immediately after the key, with no protocol preamble.
+      val callerType = Class.forName("dev.apksim.RemoteBinders\\$Caller")
+      val self = callerType.getDeclaredField("SELF").apply { isAccessible = true }.get(null)
+      callerType.getDeclaredMethod("write", DataOutputStream::class.java).apply { isAccessible = true }
+        .invoke(self, output)
+      output.flush()
+
+      remote.getDeclaredMethod("admit", Socket::class.java).apply { isAccessible = true }
+        .invoke(null, accepted)
+
+      assertEquals("legacy connection must be closed before identity is trusted", -1, client.getInputStream().read())
+    } finally {
+      client.close()
+      server.close()
+    }
+  }
+
 }
