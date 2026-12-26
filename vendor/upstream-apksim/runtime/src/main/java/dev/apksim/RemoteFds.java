@@ -207,13 +207,10 @@ final class RemoteFds {
 
   private static Path snapshotForReturn(String source) throws IOException {
     Path original = Path.of(source);
-    // APKSIM's sandboxed filesystem may expose a valid regular file through a
-    // virtualized path for which Files.isRegularFile() is false. Existence and
-    // non-directory checks preserve the actual copy as the authoritative test;
-    // Files.copy below still fails closed for unreadable or unsupported sources.
-    if (!Files.exists(original) || Files.isDirectory(original)) {
-      throw new IOException("cannot snapshot a missing or directory ParcelFileDescriptor: " + source);
-    }
+    // Do not preflight with Files.exists/isRegularFile: the simulator's sandbox
+    // may virtualize a valid descriptor path that those metadata probes cannot see.
+    // The copy operation is the authoritative check and fails closed if the source
+    // is missing, a directory, unreadable, or otherwise unsupported.
     Path directory = sharedSnapshotDirectory();
     Files.createDirectories(directory);
     Path snapshot = Files.createTempFile(directory, "apksim-remote-pfd-", ".bin");
