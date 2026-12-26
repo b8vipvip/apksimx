@@ -51,11 +51,14 @@ class RemoteFdsSnapshotTest {
       assertTrue(isSnapshot.invoke(null, snapshot.toString()) as Boolean)
       assertFalse(isSnapshot.invoke(null, source.toString()) as Boolean)
       transit.remove(id)
-      val opened = remoteFds.getDeclaredField("opened").apply { isAccessible = true }
-        .get(null) as MutableMap<java.io.RandomAccessFile, *>
-      opened.remove(received)
-      received.close()
-      Files.deleteIfExists(snapshot)
+      val pfdConstructor = android.os.ParcelFileDescriptor::class.java
+        .getDeclaredConstructor(java.io.FileDescriptor::class.java).apply { isAccessible = true }
+      val receiverPfd = pfdConstructor.newInstance(java.io.FileDescriptor())
+      val receiverShadow = org.robolectric.shadow.api.Shadow.extract(receiverPfd)
+      Class.forName("org.robolectric.shadows.ShadowParcelFileDescriptor")
+        .getDeclaredField("file").apply { isAccessible = true }.set(receiverShadow, received)
+      receiverPfd.close()
+      assertFalse("receiver close must release its owned shared snapshot", Files.exists(snapshot))
     } finally {
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
       else System.setProperty("apksim.cacheRoot", previousRoot)
