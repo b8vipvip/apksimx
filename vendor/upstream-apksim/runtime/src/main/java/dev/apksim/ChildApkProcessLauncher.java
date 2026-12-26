@@ -79,6 +79,8 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
       throws IOException {
     if (plan == null) throw new IllegalArgumentException("process plan must not be null");
     if (processName == null || processName.isBlank()) throw new IllegalArgumentException("process name must not be blank");
+    // Never silently emulate android:isolatedProcess with the app's ordinary UID.
+    plan.requireSupportedProcess(processName);
     if (processName.equals(plan.mainProcess())) throw new IllegalArgumentException("the main APK process is not a child process");
     if (!plan.processNames().contains(processName)) throw new IllegalArgumentException("process is not declared by the APK: " + processName);
     if (apk == null || !Files.isRegularFile(apk) || !Files.isReadable(apk)) {

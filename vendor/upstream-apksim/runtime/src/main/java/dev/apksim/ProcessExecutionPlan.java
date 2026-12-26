@@ -15,16 +15,24 @@ import java.util.LinkedHashSet;
  * been bootstrapped in their assigned process.
  */
 public final class ProcessExecutionPlan {
-  public record Component(String kind, String className, String declaredProcess) {
+  public record Component(String kind, String className, String declaredProcess, boolean isolatedProcess) {
+    public Component(String kind, String className, String declaredProcess) {
+      this(kind, className, declaredProcess, false);
+    }
+
     public Component {
       if (kind == null || kind.isBlank()) throw new IllegalArgumentException("kind must not be blank");
       if (className == null || className.isBlank()) throw new IllegalArgumentException("className must not be blank");
+      if (isolatedProcess && !"service".equals(kind)) {
+        throw new IllegalArgumentException("isolatedProcess is supported only for services");
+      }
     }
   }
 
   private final String packageName;
   private final String mainProcess;
   private final List<Component> components;
+  private final List<Component> isolatedComponents;
   private final Map<String, List<Component>> byProcess;
 
   public ProcessExecutionPlan(String packageName, String applicationProcess, List<Component> components) {
@@ -35,8 +43,14 @@ public final class ProcessExecutionPlan {
     this.mainProcess = normalize(packageName, applicationProcess);
     List<Component> copy = List.copyOf(components == null ? List.of() : components);
     Map<String, List<Component>> grouped = new LinkedHashMap<>();
+    List<Component> isolated = new ArrayList<>();
     grouped.put(mainProcess, new ArrayList<>());
     for (Component component : copy) {
+      if (component.isolatedProcess()) {
+        // Isolated services have a distinct UID and OS process. Never fold them into an ordinary app JVM.
+        isolated.add(component);
+        continue;
+      }
       String process = normalize(packageName,
           component.declaredProcess() == null || component.declaredProcess().isBlank()
               ? mainProcess : component.declaredProcess());
@@ -45,12 +59,28 @@ public final class ProcessExecutionPlan {
     Map<String, List<Component>> immutable = new LinkedHashMap<>();
     grouped.forEach((name, entries) -> immutable.put(name, List.copyOf(entries)));
     this.components = copy;
+    this.isolatedComponents = List.copyOf(isolated);
     this.byProcess = Collections.unmodifiableMap(immutable);
   }
 
   public String packageName() { return packageName; }
   public String mainProcess() { return mainProcess; }
   public List<Component> components() { return components; }
+  /** Components intentionally excluded from ordinary app-UID process groups. */
+  public List<Component> isolatedComponents() { return isolatedComponents; }
+  /** Fail closed when a caller attempts to launch an isolated service as a regular app process. */
+  public void requireSupportedProcess(String processName) {
+    String normalized = normalize(packageName, processName);
+    List<String> unsupported = isolatedComponents.stream()
+        .filter(component -> normalize(packageName,
+            component.declaredProcess() == null || component.declaredProcess().isBlank()
+                ? mainProcess : component.declaredProcess()).equals(normalized))
+        .map(Component::className).toList();
+    if (!unsupported.isEmpty()) {
+      throw new UnsupportedOperationException("isolatedProcess services require a separate Android UID and are not supported: "
+          + String.join(", ", unsupported));
+    }
+  }
   public Set<String> processNames() { return Collections.unmodifiableSet(new LinkedHashSet<>(byProcess.keySet())); }
   public List<Component> componentsFor(String processName) {
     return byProcess.getOrDefault(normalize(packageName, processName), List.of());
