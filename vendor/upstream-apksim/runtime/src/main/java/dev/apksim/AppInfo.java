@@ -253,7 +253,8 @@ final class AppInfo {
             if (!"false".equals(attrs.get(NS + "enabled"))) {
               String name = attrs.getOrDefault(NS + "name", "");
               if (!name.isEmpty()) processComponents.add(new ProcessExecutionPlan.Component(
-                  "service", fullName(pkgRef[0], name), attrs.get(NS + "process")));
+                  "service", fullName(pkgRef[0], name), attrs.get(NS + "process"),
+                  Boolean.parseBoolean(attrs.getOrDefault(NS + "isolatedProcess", "false"))));
             }
           }
           case "meta-data" -> {
