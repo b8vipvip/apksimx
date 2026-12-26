@@ -145,3 +145,43 @@ class RuntimePermissionStoreTest {
       Files.deleteIfExists(target)
     }
   }
+
+  @Test
+  fun permissionGrantRevokeAndResetCommandsUpdateTheSlotStore() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val dir = Files.createTempDirectory("apksim-permission-commands")
+    val slotDevice = Class.forName("dev.apksim.SlotDevice")
+    val slotDir = slotDevice.getDeclaredField("dir").apply { isAccessible = true }
+    val previousDir = slotDir.get(null)
+    val previousPolicy = System.getProperty("apksim.permissions")
+    try {
+      slotDir.set(null, dir)
+      System.setProperty("apksim.permissions", "ask")
+      val permissions = Class.forName("dev.apksim.Permissions")
+      val instance = permissions.getDeclaredConstructor(Application::class.java)
+        .apply { isAccessible = true }.newInstance(app)
+      val run = permissions.getDeclaredMethod("run", Array<String>::class.java).apply { isAccessible = true }
+
+      assertEquals("ok", run.invoke(instance, arrayOf("permission", "grant", "CAMERA")))
+      @Suppress("UNCHECKED_CAST")
+      val granted = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
+      assertEquals(setOf(Manifest.permission.CAMERA), granted)
+
+      assertEquals("ok", run.invoke(instance, arrayOf("permission", "revoke", "CAMERA")))
+      @Suppress("UNCHECKED_CAST")
+      val revoked = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
+      assertTrue(revoked.isEmpty())
+
+      assertEquals("ok", run.invoke(instance, arrayOf("permission", "grant", "CAMERA")))
+      assertEquals("ok", run.invoke(instance, arrayOf("permission", "reset")))
+      @Suppress("UNCHECKED_CAST")
+      val reset = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
+      assertTrue(reset.isEmpty())
+    } finally {
+      if (previousPolicy == null) System.clearProperty("apksim.permissions")
+      else System.setProperty("apksim.permissions", previousPolicy)
+      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+      slotDir.set(null, previousDir)
+      dir.toFile().deleteRecursively()
+    }
+  }
