@@ -4,7 +4,7 @@ import zipfile
 
 import pytest
 
-from apksimx.apk_inspector import ApkInspectionError, inspect_apk, inspect_elf_header, main
+from apksimx.apk_inspector import ApkInspectionError, build_native_dependency_graph, inspect_apk, inspect_elf_header, main
 
 
 def elf_header(machine: int, elf_class: int = 2) -> bytes:
@@ -126,3 +126,51 @@ def test_native_dependency_graph_resolves_packaged_libraries_by_abi(tmp_path, mo
     graph = next(item for item in report["native_dependency_graph"] if item["path"].endswith("libapp.so"))
     assert graph["resolved_packaged_dependencies"] == ["lib/arm64-v8a/libcodec.so"]
     assert graph["external_dependency_candidates"] == ["libc.so"]
+
+
+def test_native_dependency_graph_resolves_soname_and_reports_transitive_cycles():
+    libraries = [
+        {
+            "path": "lib/arm64-v8a/libapp.so", "abi": "arm64-v8a", "soname": "libapp.so",
+            "needed_libraries": ["libcodec.so"], "dynamic_dependencies_inspected": True,
+        },
+        {
+            "path": "lib/arm64-v8a/libcodec-v2.so", "abi": "arm64-v8a", "soname": "libcodec.so",
+            "needed_libraries": ["libsupport.so"], "dynamic_dependencies_inspected": True,
+        },
+        {
+            "path": "lib/arm64-v8a/libsupport.so", "abi": "arm64-v8a", "soname": "libsupport.so",
+            "needed_libraries": ["libcodec.so"], "dynamic_dependencies_inspected": True,
+        },
+    ]
+    graph = build_native_dependency_graph(libraries)
+    app = graph[0]
+    assert app["resolved_packaged_dependencies"] == ["lib/arm64-v8a/libcodec-v2.so"]
+    assert app["transitive_packaged_dependencies"] == [
+        "lib/arm64-v8a/libcodec-v2.so", "lib/arm64-v8a/libsupport.so",
+    ]
+    assert app["dependency_cycles"] == [[
+        "lib/arm64-v8a/libcodec-v2.so",
+        "lib/arm64-v8a/libsupport.so",
+        "lib/arm64-v8a/libcodec-v2.so",
+    ]]
+    assert app["dependency_resolution"][0]["status"] == "resolved"
+
+
+def test_native_dependency_graph_does_not_guess_between_duplicate_sonames():
+    libraries = [
+        {
+            "path": "lib/arm64-v8a/libconsumer.so", "abi": "arm64-v8a",
+            "needed_libraries": ["libduplicate.so", "libnot-packaged.so"],
+            "dynamic_dependencies_inspected": True,
+        },
+        {"path": "lib/arm64-v8a/libone.so", "abi": "arm64-v8a", "soname": "libduplicate.so", "needed_libraries": []},
+        {"path": "lib/arm64-v8a/libtwo.so", "abi": "arm64-v8a", "soname": "libduplicate.so", "needed_libraries": []},
+    ]
+    consumer = build_native_dependency_graph(libraries)[0]
+    assert consumer["resolved_packaged_dependencies"] == []
+    assert consumer["ambiguous_packaged_dependencies"] == [{
+        "library": "libduplicate.so",
+        "matches": ["lib/arm64-v8a/libone.so", "lib/arm64-v8a/libtwo.so"],
+    }]
+    assert consumer["external_dependency_candidates"] == ["libnot-packaged.so"]
