@@ -23,7 +23,7 @@ class RemoteFdsSnapshotTest {
     val previousScratch = storageScratch.get(null)
     try {
       storageScratch.set(null, senderScratch)
-      System.setProperty("apksim.cacheRoot", root.toString())
+      System.setProperty("apksim.cacheRoot", root.resolve("work/cache").toString())
       System.setProperty("java.io.tmpdir", senderScratch.toString())
 
       val remoteFds = Class.forName("dev.apksim.RemoteFds")
