@@ -45,7 +45,7 @@ class RemoteFdsSnapshotTest {
         .apply { isAccessible = true }.invoke(null, source.toString()) as Path
       assertEquals(sharedDirectory, fallbackSnapshot.parent)
       assertEquals("payload-from-sender", Files.readString(fallbackSnapshot))
-      System.setProperty("apksim.cacheRoot", root.toString())
+      System.setProperty("apksim.cacheRoot", root.resolve("work/cache").toString())
 
       // Simulate the sender process exiting and sweeping its own scratch after handing off the descriptor.
       senderScratch.toFile().deleteRecursively()
