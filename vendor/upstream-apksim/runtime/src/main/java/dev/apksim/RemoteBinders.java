@@ -78,7 +78,7 @@ final class RemoteBinders {
   private static final int PROTOCOL_MINOR = 0;
   /** Oldest minor version whose additive wire changes this implementation understands. */
   private static final int MIN_COMPATIBLE_MINOR = 0;
-  record ProtocolVersion(int major, int minor, int minCompatibleMinor) {}
+  record ProtocolVersion(int major, int peerMinor, int peerMinCompatibleMinor, int negotiatedMinor) {}
   /** The largest frame read: past it the connection is closed (a stray client's bytes, not a transaction). */
   private static final int MAX_FRAME = 16 << 20;
   private static final long DEFAULT_CALL_TIMEOUT_MS = 120_000;
@@ -177,10 +177,12 @@ final class RemoteBinders {
       long key = in.readLong();
       if (!java.security.MessageDigest.isEqual(longBytes(key), longBytes(KEY))) throw new IOException("wrong key");
       readProtocolHandshake(in);
+      ProtocolVersion protocol = readProtocolHandshake(in);
       Caller who = Caller.read(in);
       c.setSoTimeout(0);
       Conn conn = new Conn(c, -1, 0);
       conn.peer = who;
+      conn.negotiatedMinor = protocol.negotiatedMinor();
       conn.start();
     } catch (IOException e) {
       try {
@@ -223,7 +225,7 @@ final class RemoteBinders {
           + " (minimum compatible minor " + minCompatibleMinor + "), local "
           + PROTOCOL_MAJOR + "." + PROTOCOL_MINOR + " (minimum compatible minor " + MIN_COMPATIBLE_MINOR + ")");
     }
-    return new ProtocolVersion(major, minor, minCompatibleMinor);
+    return new ProtocolVersion(major, minor, minCompatibleMinor, Math.min(PROTOCOL_MINOR, minor));
   }
 
   private static byte[] longBytes(long v) {
@@ -295,6 +297,8 @@ final class RemoteBinders {
     volatile boolean closed;
     /** Who is at the other end: their calls run with this identity. */
     volatile Caller peer;
+    /** Highest minor wire version both peers explicitly declared compatible with. */
+    volatile int negotiatedMinor = PROTOCOL_MINOR;
 
     /** KEY: the endpoint's key, sent first on a connection made here (0 for one accepted here, already admitted). */
     Conn(Socket s, int port, long key) throws IOException {
@@ -334,7 +338,8 @@ final class RemoteBinders {
     private void read() {
       try {
         if (peer == null) {
-        readProtocolHandshake(is);
+        ProtocolVersion protocol = readProtocolHandshake(is);
+        negotiatedMinor = protocol.negotiatedMinor();
         peer = Caller.read(is);
       }
         while (true) {
