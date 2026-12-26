@@ -240,7 +240,7 @@ final class InstallState {
     var eligibleRuntime = new java.util.LinkedHashSet<>(granted(app, true));
     eligibleRuntime.removeAll(granted(app, false));
     try {
-      permissions.addAll(RuntimePermissionStore.load(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime));
+      if (!"deny".equals(System.getProperty("apksim.permissions"))) permissions.addAll(RuntimePermissionStore.load(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime));
       if (grantAllRuntime) RuntimePermissionStore.save(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime);
     } catch (java.io.IOException e) {
       System.err.println("[apksim] runtime permission state: " + e.getMessage());
