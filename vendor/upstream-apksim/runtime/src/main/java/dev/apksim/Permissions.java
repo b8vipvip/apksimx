@@ -23,7 +23,10 @@ import org.robolectric.shadows.ShadowActivity;
 final class Permissions {
   private final Application app;
   private final String policy = System.getProperty("apksim.permissions", "ask");
+  /** Runtime grants active in this process (empty under the explicit deny launch policy). */
   private final Set<String> granted = new LinkedHashSet<>();
+  /** Persisted grants survive a deny-policy process and change only on an explicit user decision/command. */
+  private final Set<String> saved = new LinkedHashSet<>();
   private ShadowActivity.PermissionsRequest seen;
   private Activity pendingActivity;
   private ShadowActivity.PermissionsRequest pending;
@@ -31,11 +34,18 @@ final class Permissions {
 
   Permissions(Application app) {
     this.app = app;
+    Set<String> eligibleRuntime = new LinkedHashSet<>(InstallState.granted(app, true));
+    eligibleRuntime.removeAll(InstallState.granted(app, false));
+    try {
+      saved.addAll(RuntimePermissionStore.load(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime));
+      if (!policy.equals("deny")) granted.addAll(saved);
+    } catch (java.io.IOException e) {
+      System.err.println("[apksim] runtime permission state: " + e.getMessage());
+    }
     if (policy.equals("grant")) {
-      // Like `adb install -g`: InstallState granted what installing grants before Application.onCreate; these are the ones
-      // `permission` lists and `permission reset` takes back.
-      granted.addAll(InstallState.granted(app, true));
-      granted.removeAll(InstallState.granted(app, false));
+      // Like `adb install -g`: InstallState granted these before Application.onCreate.
+      granted.addAll(eligibleRuntime);
+      saved.addAll(eligibleRuntime);
     }
   }
 
@@ -95,12 +105,23 @@ final class Permissions {
     int[] results = new int[perms.length];
     for (int i = 0; i < perms.length; i++) {
       boolean already = pendingActivity.checkSelfPermission(perms[i]) == PackageManager.PERMISSION_GRANTED;
-      boolean grant = already || (allow && isRuntimePermission(perms[i]));
+      boolean runtime = isRuntimePermission(perms[i]);
+      boolean grant = already || (allow && runtime);
       if (grant) {
         shadowOf(app).grantPermissions(perms[i]);
-        granted.add(perms[i]);
+        // This set and its on-disk form contain runtime grants only. Normal and signature
+        // permissions remain install-time decisions and must not be revoked by permission reset.
+        if (runtime) {
+          granted.add(perms[i]);
+          saved.add(perms[i]);
+        }
       } else {
         shadowOf(app).denyPermissions(perms[i]);
+        if (runtime) {
+          granted.remove(perms[i]);
+          // A deny launch policy is temporary and must not erase grants saved by an earlier run.
+          if (!policy.equals("deny")) saved.remove(perms[i]);
+        }
       }
       results[i] = grant ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED;
     }
@@ -109,6 +130,7 @@ final class Permissions {
     int code = pending.requestCode;
     pending = null;
     pendingActivity = null;
+    persist();
     TestActivities.permissionsResult(a, code, perms, results, 0);  // Context.DEVICE_ID_DEFAULT
   }
 
@@ -138,25 +160,39 @@ final class Permissions {
           if (op.equals("grant")) {
             shadowOf(app).grantPermissions(p);
             granted.add(p);
+            saved.add(p);
           } else {
             shadowOf(app).denyPermissions(p);
             granted.remove(p);
+            saved.remove(p);
           }
         }
+        persist();
         return "ok";
       }
       case "reset" -> {
         shadowOf(app).denyPermissions(granted.toArray(new String[0]));
         granted.clear();
+        saved.clear();
         pending = null;
         pendingActivity = null;
         seen = null;
+        persist();
         return "ok";
       }
       default -> {
         String waiting = pending == null ? "none" : String.join(", ", shortNames(Arrays.asList(pending.requestedPermissions)));
         return "waiting: " + waiting + "; granted: " + (granted.isEmpty() ? "none" : String.join(", ", shortNames(granted)));
       }
+    }
+  }
+
+  /** Save the current runtime grants with the app's device slot. */
+  private void persist() {
+    try {
+      RuntimePermissionStore.save(SlotDevice.currentDir(), app.getPackageName(), saved);
+    } catch (java.io.IOException e) {
+      System.err.println("[apksim] could not persist runtime permissions: " + e.getMessage());
     }
   }
 

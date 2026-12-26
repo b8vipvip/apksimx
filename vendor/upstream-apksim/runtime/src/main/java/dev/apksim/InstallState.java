@@ -233,7 +233,23 @@ final class InstallState {
    * framework's permissions, so their levels come from the framework's own manifest (frameworkProtection).
    */
   private static void grantInstallPermissions(Application app) {
-    var permissions = granted(app, "grant".equals(System.getProperty("apksim.permissions")));
+    boolean grantAllRuntime = "grant".equals(System.getProperty("apksim.permissions"));
+    var permissions = granted(app, grantAllRuntime);
+    // Runtime grants belong to the installed app/device slot, not one JVM. Restore them before
+    // Application.onCreate so startup checks see the same state after a process restart.
+    var eligibleRuntime = new java.util.LinkedHashSet<>(granted(app, true));
+    eligibleRuntime.removeAll(granted(app, false));
+    try {
+      if (!"deny".equals(System.getProperty("apksim.permissions"))) {
+        var restoredRuntime = RuntimePermissionStore.load(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime);
+        permissions.addAll(restoredRuntime);
+        // Drop grants for permissions the updated APK no longer declares as dangerous.
+        RuntimePermissionStore.save(SlotDevice.currentDir(), app.getPackageName(), restoredRuntime);
+      }
+      if (grantAllRuntime) RuntimePermissionStore.save(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime);
+    } catch (java.io.IOException e) {
+      System.err.println("[apksim] runtime permission state: " + e.getMessage());
+    }
     // The Maestro device survives its worker. Apply pm grant/revoke to requested runtime
     // permissions before Application.onCreate, keeping normal and signature permissions intact.
     String changes = System.getProperty("apksim.maestroPermissions", "");
