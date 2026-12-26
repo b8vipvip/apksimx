@@ -139,6 +139,14 @@ class RuntimePermissionStoreTest {
       @Suppress("UNCHECKED_CAST")
       val oversized = load.invoke(null, dir, "com.example.app", setOf("android.permission.CAMERA")) as Set<String>
       assertTrue(oversized.isEmpty())
+
+      Files.writeString(
+        file,
+        "version=999\\npackage=com.example.app\\ngranted=android.permission.CAMERA\\n",
+      )
+      @Suppress("UNCHECKED_CAST")
+      val unsupported = load.invoke(null, dir, "com.example.app", setOf("android.permission.CAMERA")) as Set<String>
+      assertTrue(unsupported.isEmpty())
     } finally {
       dir.toFile().deleteRecursively()
     }
