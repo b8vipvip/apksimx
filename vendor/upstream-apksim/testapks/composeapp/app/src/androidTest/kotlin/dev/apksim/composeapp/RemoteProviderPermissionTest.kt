@@ -183,4 +183,75 @@ class RemoteProviderPermissionTest {
       compare.invoke(null, owner, caller) as Boolean,
     )
   }
+
+
+  @Test
+  fun prefixUriGrantsRespectSchemeAuthorityAndEncodedPathBoundaries() {
+    val remoteType = Class.forName("dev.apksim.RemoteProviders")
+    val grantType = remoteType.declaredClasses.single { it.simpleName == "Grant" }
+    val constructor = grantType.getDeclaredConstructor(
+      String::class.java, Uri::class.java, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+    ).apply { isAccessible = true }
+    val base = Uri.parse("content://dev.apksim.composeapp.grants/shared")
+    val grant = constructor.newInstance(
+      "com.example.receiver", base, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION, true,
+    )
+    val covers = grantType.getDeclaredMethod("covers", Uri::class.java).apply { isAccessible = true }
+
+    fun covered(value: String): Boolean = covers.invoke(grant, Uri.parse(value)) as Boolean
+
+    assertTrue(covered("content://dev.apksim.composeapp.grants/shared"))
+    assertTrue(covered("content://dev.apksim.composeapp.grants/shared/child/item"))
+    assertFalse(covered("content://dev.apksim.composeapp.grants/sharedish/item"))
+    assertFalse(covered("content://other.package.grants/shared/child"))
+    assertFalse(covered("https://dev.apksim.composeapp.grants/shared/child"))
+    assertFalse(covered("content://dev.apksim.composeapp.grants/shared%2Fchild"))
+
+    val exact = constructor.newInstance(
+      "com.example.receiver", base, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION, false,
+    )
+    assertFalse(covers.invoke(exact, Uri.parse("content://dev.apksim.composeapp.grants/shared/child")) as Boolean)
+  }
+
+  @Test
+  fun revokingOneUriGrantModePreservesTheOtherModeAndOtherPackages() {
+    val remoteType = Class.forName("dev.apksim.RemoteProviders")
+    val grantType = remoteType.declaredClasses.single { it.simpleName == "Grant" }
+    val constructor = grantType.getDeclaredConstructor(
+      String::class.java, Uri::class.java, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+    ).apply { isAccessible = true }
+    val grantsField = remoteType.getDeclaredField("grants").apply { isAccessible = true }
+    @Suppress("UNCHECKED_CAST")
+    val grants = grantsField.get(null) as MutableList<Any>
+    val previous = grants.toList()
+    val uri = Uri.parse("content://dev.apksim.composeapp.grant-revoke/item")
+    val receiver = "com.example.receiver"
+    val read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+    val write = android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    val both = constructor.newInstance(receiver, uri, read or write, true)
+    val granted = remoteType.getDeclaredMethod(
+      "granted", List::class.java, String::class.java, Uri::class.java, Int::class.javaPrimitiveType,
+    ).apply { isAccessible = true }
+    val revoke = remoteType.getDeclaredMethod(
+      "revoke", android.content.Context::class.java, String::class.java, Uri::class.java, Int::class.javaPrimitiveType,
+    ).apply { isAccessible = true }
+
+    try {
+      grants.clear()
+      grants.add(both)
+      revoke.invoke(null, null, "com.example.other", uri, read)
+      assertTrue(granted.invoke(null, grants, receiver, uri, read) as Boolean)
+      assertTrue(granted.invoke(null, grants, receiver, uri, write) as Boolean)
+
+      revoke.invoke(null, null, receiver, uri, read)
+      assertFalse(granted.invoke(null, grants, receiver, uri, read) as Boolean)
+      assertTrue("write grant must survive a read-only revoke", granted.invoke(null, grants, receiver, uri, write) as Boolean)
+      assertFalse("a revoked read grant must not be recreated by the remaining write grant",
+        granted.invoke(null, grants, receiver, uri, read or write) as Boolean)
+    } finally {
+      grants.clear()
+      grants.addAll(previous)
+    }
+  }
+
 }
