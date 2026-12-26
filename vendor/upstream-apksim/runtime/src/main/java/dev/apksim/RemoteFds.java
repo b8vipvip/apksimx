@@ -111,14 +111,25 @@ final class RemoteFds {
     @Implementation
     @Override
     protected void close() throws IOException {
+      RandomAccessFile current = null;
+      Ref remote = null;
+      boolean handedToAnotherApp = false;
       try {
         reflect();
+        current = (RandomAccessFile) file.get(this);
+        if (current != null) remote = opened.remove(current);
         int id = pledged.getInt(this);
-        if (id != 0 && sentAway.remove(id)) pledged.setInt(this, 0);  // closes the file itself (see sentAway)
+        // A descriptor transferred in a Parcel is closed by its sender after the
+        // receiver has (or will) open its own descriptor. The receiver owns cleanup.
+        if (id != 0 && sentAway.remove(id)) {
+          handedToAnotherApp = true;
+          pledged.setInt(this, 0);
+        }
       } catch (ReflectiveOperationException ignored) {
         // Kept in transit, as Robolectric does.
       }
       super.close();
+      if (!handedToAnotherApp) cleanupSnapshot(remote);
     }
   }
 
@@ -132,7 +143,11 @@ final class RemoteFds {
     if (f == null) return null;  // made from a bare FileDescriptor (fromFd, adoptFd): stays a plain number, as before
     File orig = (File) origFile.get(s);
     Ref from = opened.get(f);
-    if (orig == null && from != null) return new Ref(from.path(), from.mode(), f.getFilePointer(), returned);
+    if (orig == null && from != null) {
+      String path = from.path();
+      if (returned && "r".equals(from.mode())) path = snapshotForReturn(path).toString();
+      return new Ref(path, from.mode(), f.getFilePointer(), returned);
+    }
     String path = orig != null ? orig.getAbsolutePath() : pathOf(f.getFD());
     String mode;
     if (orig != null) {
@@ -142,7 +157,69 @@ final class RemoteFds {
     } else {
       mode = Files.isWritable(Path.of(path)) ? "rw" : "r";
     }
+    // A read-only return can use an immutable snapshot. Writable returns must keep
+    // the original path: a copy would silently discard writes made by the receiver.
+    if (returned && "r".equals(mode)) path = snapshotForReturn(path).toString();
     return new Ref(path, mode, f.getFilePointer(), returned);
+  }
+
+  /**
+   * A return-value PFD is closed by its writer after parceling. Keep its snapshot outside either app's
+   * per-process scratch directory: a short-lived provider/service JVM may exit and sweep scratch before
+   * the receiving app has opened the descriptor.
+   */
+  private static Path sharedSnapshotDirectory() {
+    String cacheRoot = System.getProperty("apksim.cacheRoot");
+    Path workRoot;
+    if (cacheRoot != null && !cacheRoot.isBlank()) {
+      // cacheRoot is work/cache, not work itself. Keep shared PFDs beside cache/,
+      // outside APK-entry eviction and outside any app/process scratch subtree.
+      Path cache = Path.of(cacheRoot).toAbsolutePath().normalize();
+      workRoot = cache.getParent();
+      if (workRoot == null || cache.getFileName() == null || !"cache".equals(cache.getFileName().toString())) {
+        throw new IllegalStateException("cannot locate shared work directory from APKSIM cache root");
+      }
+    } else {
+      // java.io.tmpdir is work/tmp/PID. Do not put a shared return snapshot under that
+      // process-scoped directory: the next launch sweeps it when the sender exits.
+      Path scratch = Storage.scratch().toAbsolutePath().normalize();
+      Path tmpRoot = scratch.getParent();
+      workRoot = tmpRoot == null ? null : tmpRoot.getParent();
+      if (workRoot == null || tmpRoot.getFileName() == null
+          || !"tmp".equals(tmpRoot.getFileName().toString())) {
+        throw new IllegalStateException("cannot locate shared work directory for returned ParcelFileDescriptor");
+      }
+    }
+    return workRoot.resolve("remote-pfd").normalize();
+  }
+
+  private static Path snapshotForReturn(String source) throws IOException {
+    Path original = Path.of(source);
+    if (!Files.isRegularFile(original)) {
+      throw new IOException("cannot snapshot a non-regular ParcelFileDescriptor: " + source);
+    }
+    Path directory = sharedSnapshotDirectory();
+    Files.createDirectories(directory);
+    Path snapshot = Files.createTempFile(directory, "apksim-remote-pfd-", ".bin");
+    try {
+      Files.copy(original, snapshot, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      return snapshot;
+    } catch (IOException e) {
+      Files.deleteIfExists(snapshot);
+      throw e;
+    }
+  }
+
+  /** Release a returned snapshot after the receiving descriptor has closed. */
+  static void cleanupSnapshot(Ref remote) throws IOException {
+    if (remote != null && isReturnSnapshot(remote.path())) Files.deleteIfExists(Path.of(remote.path()));
+  }
+
+  private static boolean isReturnSnapshot(String path) {
+    if (path == null) return false;
+    Path file = Path.of(path).toAbsolutePath().normalize();
+    return file.getParent() != null && file.getParent().equals(sharedSnapshotDirectory())
+        && file.getFileName().toString().startsWith("apksim-remote-pfd-");
   }
 
   // ---------------------------------------------------------------- Robolectric's private state, for LocalSockets' shadow
@@ -178,7 +255,14 @@ final class RemoteFds {
       origFile.set(o, origFile.get(s));
       origMode.setInt(o, origMode.getInt(s));
       Ref from = opened.get(f);
-      if (from != null) opened.put(copy, from);
+      if (from != null) {
+        // A duplicated descriptor has an independent lifetime. If the source is a return-value
+        // snapshot, give the duplicate its own path so closing either descriptor cannot unlink
+        // the file while the other one is still being transferred.
+        String path = isReturnSnapshot(from.path())
+            ? snapshotForReturn(from.path()).toString() : from.path();
+        opened.put(copy, new Ref(path, from.mode(), copy.getFilePointer(), false));
+      }
       return out;
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(e);
@@ -240,6 +324,10 @@ final class RemoteFds {
     }
     try {
       RandomAccessFile f = transit().remove(id);
+      Ref local = f == null ? null : opened.get(f);
+      // A writable return may refer to a snapshot already owned by this process.
+      // If the wire path is that same file, keep it until the receiving descriptor closes.
+      if (local != null && java.util.Objects.equals(local.path(), ref.path())) sentAway.add(id);
       if (f != null) f.close();
     } catch (ReflectiveOperationException | IOException ignored) {
       // Left open: it goes with the app.
