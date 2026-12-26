@@ -31,11 +31,16 @@ final class Permissions {
 
   Permissions(Application app) {
     this.app = app;
+    Set<String> eligibleRuntime = new LinkedHashSet<>(InstallState.granted(app, true));
+    eligibleRuntime.removeAll(InstallState.granted(app, false));
+    try {
+      granted.addAll(RuntimePermissionStore.load(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime));
+    } catch (java.io.IOException e) {
+      System.err.println("[apksim] runtime permission state: " + e.getMessage());
+    }
     if (policy.equals("grant")) {
-      // Like `adb install -g`: InstallState granted what installing grants before Application.onCreate; these are the ones
-      // `permission` lists and `permission reset` takes back.
-      granted.addAll(InstallState.granted(app, true));
-      granted.removeAll(InstallState.granted(app, false));
+      // Like `adb install -g`: InstallState granted these before Application.onCreate.
+      granted.addAll(eligibleRuntime);
     }
   }
 
@@ -109,6 +114,7 @@ final class Permissions {
     int code = pending.requestCode;
     pending = null;
     pendingActivity = null;
+    persist();
     TestActivities.permissionsResult(a, code, perms, results, 0);  // Context.DEVICE_ID_DEFAULT
   }
 
@@ -143,6 +149,7 @@ final class Permissions {
             granted.remove(p);
           }
         }
+        persist();
         return "ok";
       }
       case "reset" -> {
@@ -151,12 +158,22 @@ final class Permissions {
         pending = null;
         pendingActivity = null;
         seen = null;
+        persist();
         return "ok";
       }
       default -> {
         String waiting = pending == null ? "none" : String.join(", ", shortNames(Arrays.asList(pending.requestedPermissions)));
         return "waiting: " + waiting + "; granted: " + (granted.isEmpty() ? "none" : String.join(", ", shortNames(granted)));
       }
+    }
+  }
+
+  /** Save the current runtime grants with the app's device slot. */
+  private void persist() {
+    try {
+      RuntimePermissionStore.save(SlotDevice.currentDir(), app.getPackageName(), granted);
+    } catch (java.io.IOException e) {
+      System.err.println("[apksim] could not persist runtime permissions: " + e.getMessage());
     }
   }
 
