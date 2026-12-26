@@ -53,6 +53,10 @@ import java.util.concurrent.atomic.AtomicInteger;
  * closed before anything is read from it. Frames are capped (binder's own limit is 1 MB a transaction), and a
  * Serializable value is read with a filter that admits only JDK value classes.
  *
+ * <p>Each connection begins with a bounded protocol preamble (magic, major/minor and minimum compatible minor)
+ * before caller identity. Major versions must match; additive minor versions interoperate only when both declared
+ * compatibility ranges overlap. A bad or legacy preamble is rejected before any Binder frame is read.
+ *
  * <p>Each side of a connection says who it is first (its uid, pid and package), so a call served here runs with the
  * caller's identity, as a device's binder driver gives it: {@code Binder.getCallingUid()} and {@code getCallingPid()}
  * on the binder thread answer the other app's, and this app's PackageManager names the package behind that uid
@@ -69,6 +73,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class RemoteBinders {
   private static final int TX = 1, REPLY = 2;
   private static final int OK = 0, FAILED = 1, NO_HANDLE = 2, EXCEPTION = 3;
+  private static final int PROTOCOL_MAGIC = 0x41504252; // "APBR"
+  private static final int PROTOCOL_MAJOR = 1;
+  private static final int PROTOCOL_MINOR = 0;
+  /** Oldest minor version whose additive wire changes this implementation understands. */
+  private static final int MIN_COMPATIBLE_MINOR = 0;
+  record ProtocolVersion(int major, int minor, int minCompatibleMinor) {}
   /** The largest frame read: past it the connection is closed (a stray client's bytes, not a transaction). */
   private static final int MAX_FRAME = 16 << 20;
   private static final long DEFAULT_CALL_TIMEOUT_MS = 120_000;
@@ -166,6 +176,7 @@ final class RemoteBinders {
       DataInputStream in = new DataInputStream(c.getInputStream());
       long key = in.readLong();
       if (!java.security.MessageDigest.isEqual(longBytes(key), longBytes(KEY))) throw new IOException("wrong key");
+      readProtocolHandshake(in);
       Caller who = Caller.read(in);
       c.setSoTimeout(0);
       Conn conn = new Conn(c, -1, 0);
@@ -178,6 +189,41 @@ final class RemoteBinders {
         // Closed.
       }
     }
+  }
+
+  /** The negotiated wire format: major must match; minor versions interoperate when their ranges overlap. */
+  static void writeProtocolHandshake(DataOutputStream out) throws IOException {
+    writeProtocolHandshake(out, PROTOCOL_MAJOR, PROTOCOL_MINOR, MIN_COMPATIBLE_MINOR);
+  }
+
+  /** Testable encoder for a peer version; production always writes this implementation's constants. */
+  static void writeProtocolHandshake(DataOutputStream out, int major, int minor, int minCompatibleMinor)
+      throws IOException {
+    if (major < 0 || major > 0xffff || minor < 0 || minor > 0xffff
+        || minCompatibleMinor < 0 || minCompatibleMinor > minor) {
+      throw new IllegalArgumentException("invalid Binder protocol version range");
+    }
+    out.writeInt(PROTOCOL_MAGIC);
+    out.writeShort(major);
+    out.writeShort(minor);
+    out.writeShort(minCompatibleMinor);
+  }
+
+  /** Read and validate a peer's protocol before accepting its caller identity or any frames. */
+  static ProtocolVersion readProtocolHandshake(DataInputStream in) throws IOException {
+    int magic = in.readInt();
+    if (magic != PROTOCOL_MAGIC) throw new IOException("invalid Binder protocol preamble");
+    int major = in.readUnsignedShort();
+    int minor = in.readUnsignedShort();
+    int minCompatibleMinor = in.readUnsignedShort();
+    if (minCompatibleMinor > minor) throw new IOException("invalid Binder protocol compatibility range");
+    if (major != PROTOCOL_MAJOR || minCompatibleMinor > PROTOCOL_MINOR
+        || MIN_COMPATIBLE_MINOR > minor) {
+      throw new IOException("incompatible Binder protocol: peer " + major + "." + minor
+          + " (minimum compatible minor " + minCompatibleMinor + "), local "
+          + PROTOCOL_MAJOR + "." + PROTOCOL_MINOR + " (minimum compatible minor " + MIN_COMPATIBLE_MINOR + ")");
+    }
+    return new ProtocolVersion(major, minor, minCompatibleMinor);
   }
 
   private static byte[] longBytes(long v) {
@@ -261,6 +307,7 @@ final class RemoteBinders {
       // A connection made here opens with the key and who this is; one accepted here answers with who this is (the
       // other side reads it before anything else, in read).
       if (port >= 0) os.writeLong(key);
+      writeProtocolHandshake(os);
       Caller.SELF.write(os);
       os.flush();
     }
@@ -286,7 +333,10 @@ final class RemoteBinders {
 
     private void read() {
       try {
-        if (peer == null) peer = Caller.read(is);
+        if (peer == null) {
+        readProtocolHandshake(is);
+        peer = Caller.read(is);
+      }
         while (true) {
           int type = is.readByte();
           int tx = is.readInt(), a = is.readInt(), b = is.readInt(), c = is.readInt();
