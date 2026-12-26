@@ -33,7 +33,9 @@ class RemoteFdsSnapshotTest {
       val remoteFds = Class.forName("dev.apksim.RemoteFds")
       val snapshotFromHandle = remoteFds.getDeclaredMethod("snapshotForReturn", RandomAccessFile::class.java)
         .apply { isAccessible = true }
+      sourceHandle.seek(7)
       val snapshot = snapshotFromHandle.invoke(null, sourceHandle) as Path
+      assertEquals("snapshotting must preserve the sender descriptor offset", 7L, sourceHandle.filePointer)
 
       assertEquals(root.resolve("work/remote-pfd").toAbsolutePath().normalize(), snapshot.parent)
       assertFalse("snapshot must not be inside the sender's process scratch", snapshot.startsWith(senderScratch))
