@@ -1218,11 +1218,17 @@ final class RemoteProviders {
 
   /** A URI granted to a package (null: to this app, by another), read and/or write, or every URI under it. */
   record Grant(String pkg, Uri uri, int mode, boolean prefix) {
-    boolean covers(Uri u) {
-      if (uri.equals(u)) return true;
-      if (!prefix) return false;
-      String base = uri.toString(), s = u.toString();
-      return s.startsWith(base.endsWith("/") ? base : base + "/");
+    boolean covers(Uri candidate) {
+      if (uri.equals(candidate)) return true;
+      if (!prefix || candidate == null
+          || !java.util.Objects.equals(uri.getScheme(), candidate.getScheme())
+          || !java.util.Objects.equals(uri.getAuthority(), candidate.getAuthority())) return false;
+      String base = uri.getEncodedPath();
+      String path = candidate.getEncodedPath();
+      if (base == null || path == null) return false;
+      if (base.isEmpty()) base = "/";
+      if (path.equals(base)) return true;
+      return path.startsWith(base.endsWith("/") ? base : base + "/");
     }
   }
 
@@ -1288,12 +1294,14 @@ final class RemoteProviders {
   static void revoke(Context context, String pkg, Uri uri, int mode) {
     mode &= Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     if (uri == null) return;
-    String base = uri.toString();
+    // Revocation covers the exact URI and descendants on the same content authority.
+    // Reuse Grant's scheme/authority/encoded-path boundary logic; raw URI string prefixes
+    // can cross encoded path and authority boundaries.
+    Grant revoked = new Grant(null, uri, mode, true);
     List<Grant> gone = new ArrayList<>();
     for (Grant g : grants) {
       if (pkg != null && !pkg.equals(g.pkg())) continue;
-      String s = g.uri().toString();
-      if (!s.equals(base) && !s.startsWith(base.endsWith("/") ? base : base + "/")) continue;
+      if (!revoked.covers(g.uri())) continue;
       gone.add(g);
       int left = g.mode() & ~mode;
       if (left != 0) grants.add(new Grant(g.pkg(), g.uri(), left, g.prefix()));
