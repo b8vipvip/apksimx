@@ -2,6 +2,7 @@ package dev.apksim.composeapp
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.io.RandomAccessFile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,7 +16,10 @@ class RemoteFdsSnapshotTest {
     val senderScratch = root.resolve("work/tmp/12345")
     Files.createDirectories(senderScratch)
     val source = senderScratch.resolve("source.bin")
-    Files.writeString(source, "payload-from-sender")
+    val sourceHandle = RandomAccessFile(source.toFile(), "rw").apply {
+      write("payload-from-sender".toByteArray())
+      seek(0)
+    }
     val previousRoot = System.getProperty("apksim.cacheRoot")
     val previousTmp = System.getProperty("java.io.tmpdir")
     val storageScratch = Class.forName("dev.apksim.Storage").getDeclaredField("scratch")
@@ -27,8 +31,9 @@ class RemoteFdsSnapshotTest {
       System.setProperty("java.io.tmpdir", senderScratch.toString())
 
       val remoteFds = Class.forName("dev.apksim.RemoteFds")
-      val snapshot = remoteFds.getDeclaredMethod("snapshotForReturn", String::class.java)
-        .apply { isAccessible = true }.invoke(null, source.toString()) as Path
+      val snapshotFromHandle = remoteFds.getDeclaredMethod("snapshotForReturn", RandomAccessFile::class.java)
+        .apply { isAccessible = true }
+      val snapshot = snapshotFromHandle.invoke(null, sourceHandle) as Path
 
       assertEquals(root.resolve("work/remote-pfd").toAbsolutePath().normalize(), snapshot.parent)
       assertFalse("snapshot must not be inside the sender's process scratch", snapshot.startsWith(senderScratch))
@@ -41,8 +46,7 @@ class RemoteFdsSnapshotTest {
       val sharedDirectory = remoteFds.getDeclaredMethod("sharedSnapshotDirectory")
         .apply { isAccessible = true }.invoke(null) as Path
       assertEquals(root.resolve("work/remote-pfd").toAbsolutePath().normalize(), sharedDirectory)
-      val fallbackSnapshot = remoteFds.getDeclaredMethod("snapshotForReturn", String::class.java)
-        .apply { isAccessible = true }.invoke(null, source.toString()) as Path
+      val fallbackSnapshot = snapshotFromHandle.invoke(null, sourceHandle) as Path
       assertEquals(sharedDirectory, fallbackSnapshot.parent)
       assertEquals("payload-from-sender", Files.readString(fallbackSnapshot))
       System.setProperty("apksim.cacheRoot", root.resolve("work/cache").toString())
@@ -77,8 +81,7 @@ class RemoteFdsSnapshotTest {
 
       // Forwarding an already-received return snapshot as an argument must create a new file:
       // closing the sender's received descriptor must not unlink the path the next receiver will open.
-      val sourceSnapshot = remoteFds.getDeclaredMethod("snapshotForReturn", String::class.java)
-        .apply { isAccessible = true }.invoke(null, source.toString()) as Path
+      val sourceSnapshot = snapshotFromHandle.invoke(null, sourceHandle) as Path
       val pathForHandoff = remoteFds.getDeclaredMethod(
         "pathForHandoff", String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
       ).apply { isAccessible = true }
@@ -105,6 +108,7 @@ class RemoteFdsSnapshotTest {
       cleanup.invoke(null, fallbackRef)
       assertFalse("fallback snapshot must also be released by its receiver", Files.exists(fallbackSnapshot))
     } finally {
+      sourceHandle.close()
       storageScratch.set(null, previousScratch)
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
       else System.setProperty("apksim.cacheRoot", previousRoot)
