@@ -170,9 +170,21 @@ final class RemoteFds {
    */
   private static Path sharedSnapshotDirectory() {
     String cacheRoot = System.getProperty("apksim.cacheRoot");
-    Path root = cacheRoot == null || cacheRoot.isBlank()
-        ? Storage.scratch() : Path.of(cacheRoot).toAbsolutePath().normalize().resolve("work");
-    return root.resolve("remote-pfd").normalize();
+    Path workRoot;
+    if (cacheRoot != null && !cacheRoot.isBlank()) {
+      workRoot = Path.of(cacheRoot).toAbsolutePath().normalize().resolve("work");
+    } else {
+      // java.io.tmpdir is work/tmp/PID. Do not put a shared return snapshot under that
+      // process-scoped directory: the next launch sweeps it when the sender exits.
+      Path scratch = Storage.scratch().toAbsolutePath().normalize();
+      Path tmpRoot = scratch.getParent();
+      workRoot = tmpRoot == null ? null : tmpRoot.getParent();
+      if (workRoot == null || tmpRoot.getFileName() == null
+          || !"tmp".equals(tmpRoot.getFileName().toString())) {
+        throw new IllegalStateException("cannot locate shared work directory for returned ParcelFileDescriptor");
+      }
+    }
+    return workRoot.resolve("remote-pfd").normalize();
   }
 
   private static Path snapshotForReturn(String source) throws IOException {
