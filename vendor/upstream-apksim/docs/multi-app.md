@@ -383,6 +383,14 @@ shell answers `provider` on a connection of its own: the waiting thread may be t
 connection that carries input would wait for it first. ContentObservers across apps now use a reverse Binder callback: the child provider observes each declared authority and fans changed URIs out to every live caller process. Each callback is tied to the provider Binder generation and is removed independently when its caller dies; provider-side observers are unregistered when no caller callbacks remain. Notification flags are forwarded when supplied by the platform observer callback; Robolectric 4.18's ShadowContentResolver drops flags during observer dispatch, so the integration test asserts URI delivery but cannot assert the flags callback. Self-change identity is not preserved: the caller receives selfChange=false because the child-side bridge observer is not the original caller observer. Cursor notification URIs are serialized with the paged Cursor and registered in the caller process, so child notifications also trigger caller-side Cursor observers. Still not done: grants handed on by an app that holds one (only the provider's own app grants),
 persistable grants kept across a restart. Signature-level provider permissions require the caller APK's current signer set to match the defining package's signer set (signing-certificate rotation lineage is not yet modeled); other permission protection levels are currently approximated from manifest requests, so runtime dangerous-permission grant state and privileged/system-only grants are not yet fully modeled.
 
+### Isolated services
+
+Services declared with `android:isolatedProcess="true"` require an OS process with a distinct isolated UID; they are
+not equivalent to an ordinary secondary JVM running under the app UID. APKSIMX records these declarations separately
+from ordinary process groups and refuses attempts to start them through the regular child-process launcher with an
+explicit unsupported-operation error. They are not launched or reported as supported until isolated UID, package
+visibility and sandbox semantics are implemented together.
+
 ## Phases
 
 Each phase is a set of pull requests that ships on its own and ends with a check CI can run.
