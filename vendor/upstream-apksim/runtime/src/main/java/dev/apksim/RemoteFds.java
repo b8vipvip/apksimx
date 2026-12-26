@@ -207,8 +207,12 @@ final class RemoteFds {
 
   private static Path snapshotForReturn(String source) throws IOException {
     Path original = Path.of(source);
-    if (!Files.isRegularFile(original)) {
-      throw new IOException("cannot snapshot a non-regular ParcelFileDescriptor: " + source);
+    // APKSIM's sandboxed filesystem may expose a valid regular file through a
+    // virtualized path for which Files.isRegularFile() is false. Existence and
+    // non-directory checks preserve the actual copy as the authoritative test;
+    // Files.copy below still fails closed for unreadable or unsupported sources.
+    if (!Files.exists(original) || Files.isDirectory(original)) {
+      throw new IOException("cannot snapshot a missing or directory ParcelFileDescriptor: " + source);
     }
     Path directory = sharedSnapshotDirectory();
     Files.createDirectories(directory);
