@@ -315,6 +315,12 @@ number, so the other app reads a number that means nothing in its process) and a
 (`fromFd`, `adoptFd`, `dup(FileDescriptor)`), which crosses as that number, and a service's binders released when no other app holds them (an
 app keeps each binder it handed out until it ends).
 
+A read-only ParcelFileDescriptor returned with `PARCELABLE_WRITE_RETURN_VALUE` is copied to a shared snapshot under
+`work/remote-pfd`, beside the configured `work/cache` directory and outside `work/tmp/PID`. This keeps the file
+available after a short-lived Service/Provider process exits and its scratch is swept. If no cache root is configured,
+the shared work directory is derived from the standard `work/tmp/PID` layout. The receiving descriptor owns snapshot
+cleanup when it closes; writable return descriptors keep the original path so receiver writes are not discarded.
+
 ### Broadcasts across apps
 
 A broadcast an app sends (sendBroadcast, sendOrderedBroadcast, sendBroadcastAsUser) reaches the other apps too: an
@@ -382,14 +388,6 @@ provider), and the calls go straight between the apps over the binder connection
 shell answers `provider` on a connection of its own: the waiting thread may be the main thread, and a command on the
 connection that carries input would wait for it first. ContentObservers across apps now use a reverse Binder callback: the child provider observes each declared authority and fans changed URIs out to every live caller process. Each callback is tied to the provider Binder generation and is removed independently when its caller dies; provider-side observers are unregistered when no caller callbacks remain. Notification flags are forwarded when supplied by the platform observer callback; Robolectric 4.18's ShadowContentResolver drops flags during observer dispatch, so the integration test asserts URI delivery but cannot assert the flags callback. Self-change identity is not preserved: the caller receives selfChange=false because the child-side bridge observer is not the original caller observer. Cursor notification URIs are serialized with the paged Cursor and registered in the caller process, so child notifications also trigger caller-side Cursor observers. Still not done: grants handed on by an app that holds one (only the provider's own app grants),
 persistable grants kept across a restart. Signature-level provider permissions require the caller APK's current signer set to match the defining package's signer set (signing-certificate rotation lineage is not yet modeled); other permission protection levels are currently approximated from manifest requests, so runtime dangerous-permission grant state and privileged/system-only grants are not yet fully modeled.
-
-### Isolated services
-
-Services declared with `android:isolatedProcess="true"` require an OS process with a distinct isolated UID; they are
-not equivalent to an ordinary secondary JVM running under the app UID. APKSIMX records these declarations separately
-from ordinary process groups and refuses attempts to start them through the regular child-process launcher with an
-explicit unsupported-operation error. They are not launched or reported as supported until isolated UID, package
-visibility and sandbox semantics are implemented together.
 
 ## Phases
 
