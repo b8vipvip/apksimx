@@ -419,23 +419,46 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
                 break
             tags.append((tag, value))
 
-        strtab_vaddr = next((v for t, v in tags if t == 5), None)
+        dynamic_values: dict[int, int] = {}
+        for tag, value in tags:
+            dynamic_values.setdefault(tag, value)
+
+        strtab_vaddr = dynamic_values.get(5)  # DT_STRTAB
+        strtab_size = dynamic_values.get(10)  # DT_STRSZ
+        strtab_offset = None
+        strtab_limit = 0
         if strtab_vaddr is not None:
-            strtab_offset = None
             for p_type, p_offset, p_vaddr, p_filesz in segments:
-                if p_type == 1 and p_vaddr <= strtab_vaddr < p_vaddr + p_filesz:
-                    strtab_offset = p_offset + strtab_vaddr - p_vaddr
-                    break
-            if strtab_offset is not None:
-                for tag, value in tags:
-                    if tag != 1:
-                        continue
-                    start = strtab_offset + value
-                    if start >= len(data):
-                        continue
-                    end = data.find(bytes((0,)), start)
-                    if end >= 0:
-                        needed.append(data[start:end].decode("utf-8", errors="replace"))
+                if p_type != 1 or not (p_vaddr <= strtab_vaddr < p_vaddr + p_filesz):
+                    continue
+                delta = strtab_vaddr - p_vaddr
+                candidate = p_offset + delta
+                available = min(p_filesz - delta, len(data) - candidate)
+                if strtab_size is not None:
+                    if strtab_size > available:
+                        raise ValueError("ELF dynamic string table exceeds loadable segment bounds")
+                    available = strtab_size
+                if candidate < 0 or available < 0 or candidate > len(data):
+                    raise ValueError("ELF dynamic string table exceeds file bounds")
+                strtab_offset, strtab_limit = candidate, available
+                break
+
+        def dynamic_string(offset: int, label: str) -> str:
+            if strtab_offset is None or offset < 0 or offset >= strtab_limit:
+                raise ValueError(f"ELF {label} string offset exceeds dynamic string table")
+            start = strtab_offset + offset
+            end = data.find(bytes((0,)), start, strtab_offset + strtab_limit)
+            if end < 0:
+                raise ValueError(f"ELF {label} string is not null-terminated")
+            return data[start:end].decode("utf-8", errors="replace")
+
+        soname = dynamic_string(dynamic_values[14], "SONAME") if 14 in dynamic_values else None
+        rpath = dynamic_string(dynamic_values[15], "RPATH") if 15 in dynamic_values else None
+        runpath = dynamic_string(dynamic_values[29], "RUNPATH") if 29 in dynamic_values else None
+        if strtab_offset is not None:
+            for tag, value in tags:
+                if tag == 1:  # DT_NEEDED
+                    needed.append(dynamic_string(value, "NEEDED"))
 
     symbol_report = _inspect_dynamic_symbols(data, endian, is64, segments)
     return {
@@ -444,6 +467,9 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
         "machine": machine,
         "abi": MACHINES.get(machine, "unknown"),
         "needed_libraries": needed,
+        "soname": soname,
+        "rpath": rpath,
+        "runpath": runpath,
         "dynamic_dependencies_inspected": has_dynamic,
         **symbol_report,
     }
