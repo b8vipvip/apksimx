@@ -26,7 +26,7 @@ runs:
       shell: bash
       working-directory: vendor/upstream-apksim
       env:
-        JAVA_HOME: ${{ env.JAVA_HOME_17_X64 || env.JAVA_HOME_17_ARM64 }}
+        JAVA_HOME: ${{ env.JAVA_HOME_24_X64 || env.JAVA_HOME_24_ARM64 }}
       run: |
         set -euo pipefail
         fetch() {
@@ -56,7 +56,7 @@ runs:
         pid_rt=$!
         (
           cd testapks/composeapp
-          JAVA_HOME="$JAVA_HOME_17_X64" ./gradlew -q \
+          JAVA_HOME="$JAVA_HOME_24_X64" ./gradlew -q \
             :app:assembleDebug :app:assembleDebugAndroidTest \
             :uiserver:assembleDebug :peer:assembleDebug :probe:assembleDebug :webrtc:assembleDebug
         ) > "$TMP_BUILD/app.log" 2>&1 &
@@ -81,5 +81,5 @@ runs:
       shell: bash
       working-directory: vendor/upstream-apksim/testapks/composeapp
       env:
-        JAVA_HOME: ${{ env.JAVA_HOME_17_X64 }}
+        JAVA_HOME: ${{ env.JAVA_HOME_24_X64 }}
       run: ./gradlew -q :app:assembleDebug :app:assembleDebugAndroidTest :uiserver:assembleDebug :peer:assembleDebug :probe:assembleDebug :webrtc:assembleDebug
