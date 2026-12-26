@@ -214,7 +214,14 @@ final class RemoteFds {
       origFile.set(o, origFile.get(s));
       origMode.setInt(o, origMode.getInt(s));
       Ref from = opened.get(f);
-      if (from != null) opened.put(copy, from);
+      if (from != null) {
+        // A duplicated descriptor has an independent lifetime. If the source is a return-value
+        // snapshot, give the duplicate its own path so closing either descriptor cannot unlink
+        // the file while the other one is still being transferred.
+        String path = isReturnSnapshot(from.path())
+            ? snapshotForReturn(from.path()).toString() : from.path();
+        opened.put(copy, new Ref(path, from.mode(), copy.getFilePointer(), false));
+      }
       return out;
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException(e);
