@@ -102,12 +102,16 @@ final class Permissions {
     int[] results = new int[perms.length];
     for (int i = 0; i < perms.length; i++) {
       boolean already = pendingActivity.checkSelfPermission(perms[i]) == PackageManager.PERMISSION_GRANTED;
-      boolean grant = already || (allow && isRuntimePermission(perms[i]));
+      boolean runtime = isRuntimePermission(perms[i]);
+      boolean grant = already || (allow && runtime);
       if (grant) {
         shadowOf(app).grantPermissions(perms[i]);
-        granted.add(perms[i]);
+        // This set and its on-disk form contain runtime grants only. Normal and signature
+        // permissions remain install-time decisions and must not be revoked by permission reset.
+        if (runtime) granted.add(perms[i]);
       } else {
         shadowOf(app).denyPermissions(perms[i]);
+        if (runtime) granted.remove(perms[i]);
       }
       results[i] = grant ? PackageManager.PERMISSION_GRANTED : PackageManager.PERMISSION_DENIED;
     }
