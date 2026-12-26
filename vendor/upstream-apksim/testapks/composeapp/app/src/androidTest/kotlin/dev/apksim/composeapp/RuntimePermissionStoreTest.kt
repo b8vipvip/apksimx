@@ -75,3 +75,32 @@ class RuntimePermissionStoreTest {
     }
   }
 }
+
+  @Test
+  fun explicitDenyPolicyOverridesButDoesNotEraseSavedGrants() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val dir = Files.createTempDirectory("apksim-permission-deny-policy")
+    val slotDevice = Class.forName("dev.apksim.SlotDevice")
+    val slotDir = slotDevice.getDeclaredField("dir").apply { isAccessible = true }
+    val previousDir = slotDir.get(null)
+    val previousPolicy = System.getProperty("apksim.permissions")
+    try {
+      slotDir.set(null, dir)
+      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA))
+      System.setProperty("apksim.permissions", "deny")
+      Class.forName("dev.apksim.InstallState")
+        .getDeclaredMethod("grantInstallPermissions", Application::class.java)
+        .apply { isAccessible = true }.invoke(null, app)
+      assertEquals(PackageManager.PERMISSION_DENIED, app.checkSelfPermission(Manifest.permission.CAMERA))
+
+      @Suppress("UNCHECKED_CAST")
+      val stillSaved = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
+      assertEquals(setOf(Manifest.permission.CAMERA), stillSaved)
+    } finally {
+      if (previousPolicy == null) System.clearProperty("apksim.permissions")
+      else System.setProperty("apksim.permissions", previousPolicy)
+      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+      slotDir.set(null, previousDir)
+      dir.toFile().deleteRecursively()
+    }
+  }
