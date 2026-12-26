@@ -139,4 +139,31 @@ class RemoteBindersProtocolTest {
     }
   }
 
+
+  @Test
+  fun incompatibleMajorIsClosedBeforeCallerIdentityIsAccepted() {
+    val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+    val client = Socket(InetAddress.getLoopbackAddress(), server.localPort)
+    val accepted = server.accept()
+    try {
+      val key = remote.getDeclaredField("KEY").apply { isAccessible = true }.getLong(null)
+      val output = DataOutputStream(client.getOutputStream())
+      output.writeLong(key)
+      writeVersion.invoke(null, output, 2, 0, 0)
+      val callerType = Class.forName("dev.apksim.RemoteBinders\\$Caller")
+      val self = callerType.getDeclaredField("SELF").apply { isAccessible = true }.get(null)
+      callerType.getDeclaredMethod("write", DataOutputStream::class.java).apply { isAccessible = true }
+        .invoke(self, output)
+      output.flush()
+
+      remote.getDeclaredMethod("admit", Socket::class.java).apply { isAccessible = true }
+        .invoke(null, accepted)
+
+      assertEquals("incompatible major must close the connection", -1, client.getInputStream().read())
+    } finally {
+      client.close()
+      server.close()
+    }
+  }
+
 }
