@@ -6,7 +6,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +28,11 @@ class StorageManagerCompatibilityTest {
     val volume = storage.getStorageVolume(root)
     assertNotNull("the external storage root belongs to a volume", volume)
     assertEquals(root.canonicalFile, volume!!.directory!!.canonicalFile)
+    assertTrue("the emulated internal volume is primary", volume.isPrimary)
+    assertTrue("the primary internal volume is emulated", volume.isEmulated)
+    assertFalse("the primary internal volume is not removable", volume.isRemovable)
+    assertEquals(Environment.MEDIA_MOUNTED, volume.state)
+    assertNull("internal app data is not a shared storage volume", storage.getStorageVolume(context.dataDir))
     assertEquals(storage.getUuidForPath(context.dataDir), storage.getUuidForPath(root))
   }
 
