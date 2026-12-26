@@ -293,8 +293,8 @@ final class RemoteBinders {
     volatile boolean closed;
     /** Who is at the other end: their calls run with this identity. */
     volatile Caller peer;
-  /** Highest minor wire version both peers explicitly declared compatible with. */
-  volatile int negotiatedMinor = PROTOCOL_MINOR;
+    /** Highest minor wire version both peers explicitly declared compatible with. */
+    volatile int negotiatedMinor = PROTOCOL_MINOR;
 
     /** KEY: the endpoint's key, sent first on a connection made here (0 for one accepted here, already admitted). */
     Conn(Socket s, int port, long key) throws IOException {
