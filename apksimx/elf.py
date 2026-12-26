@@ -401,6 +401,9 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
 
     dynamic = next((s for s in segments if s[0] == 2), None)
     needed = []
+    soname = None
+    rpath = None
+    runpath = None
     has_dynamic = dynamic is not None
     if dynamic:
         _, dyn_offset, _, dyn_size = dynamic
