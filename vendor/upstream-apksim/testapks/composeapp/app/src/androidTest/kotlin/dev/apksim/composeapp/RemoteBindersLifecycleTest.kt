@@ -72,6 +72,7 @@ class RemoteBindersLifecycleTest {
       out.writeInt(0)
       out.writeInt(0)
       out.writeInt(0)
+      out.writeInt(0) // payload length follows the four transaction header fields
       out.flush()
       method(pair.connection, "start").invoke(pair.connection)
 
