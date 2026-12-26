@@ -229,3 +229,42 @@ def test_rejects_version_table_outside_loadable_segment():
         struct.pack_into("<qQ", data, 256 + index * 16, *entry)
     with pytest.raises(ValueError, match="version table is outside loadable segments"):
         inspect_elf(bytes(data))
+
+
+def make_elf64_with_dynamic_metadata():
+    data = bytearray(1024)
+    data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 18, 183)
+    struct.pack_into("<Q", data, 32, 64)
+    struct.pack_into("<HH", data, 54, 56, 2)
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 512, 512, 4096)
+    struct.pack_into("<IIQQQQQQ", data, 120, 2, 4, 256, 0x3fff80, 0, 112, 112, 8)
+    strings = b"\x00libcodec.so\x00libapp.so\x00$ORIGIN/lib\x00$ORIGIN/../lib\x00"
+    data[576:576 + len(strings)] = strings
+    entries = [
+        (1, strings.index(b"libcodec.so")),
+        (5, 0x400040),
+        (10, len(strings)),
+        (14, strings.index(b"libapp.so")),
+        (15, strings.index(b"$ORIGIN/lib")),
+        (29, strings.index(b"$ORIGIN/../lib")),
+        (0, 0),
+    ]
+    for index, entry in enumerate(entries):
+        struct.pack_into("<qQ", data, 256 + index * 16, *entry)
+    return bytes(data)
+
+
+def test_extracts_elf_soname_rpath_and_runpath_with_bounded_strings():
+    result = inspect_elf(make_elf64_with_dynamic_metadata())
+    assert result["needed_libraries"] == ["libcodec.so"]
+    assert result["soname"] == "libapp.so"
+    assert result["rpath"] == "$ORIGIN/lib"
+    assert result["runpath"] == "$ORIGIN/../lib"
+
+
+def test_rejects_dynamic_string_table_outside_loadable_segment():
+    data = bytearray(make_elf64_with_dynamic_metadata())
+    struct.pack_into("<Q", data, 256 + 2 * 16 + 8, 0x1000)
+    with pytest.raises(ValueError, match="dynamic string table exceeds loadable segment"):
+        inspect_elf(bytes(data))
