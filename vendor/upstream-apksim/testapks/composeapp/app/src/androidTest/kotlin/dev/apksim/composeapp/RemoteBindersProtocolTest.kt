@@ -69,6 +69,19 @@ class RemoteBindersProtocolTest {
   }
 
   @Test
+  fun malformedPeerRangeIsRejectedWhenReadingTheHandshake() {
+    val bytes = ByteArrayOutputStream().also {
+      DataOutputStream(it).apply {
+        writeInt(0x41504252)
+        writeShort(1)
+        writeShort(0)
+        writeShort(1)
+      }
+    }.toByteArray()
+    rejected(bytes)
+  }
+
+  @Test
   fun peerCannotAdvertiseAnInvalidCompatibilityRange() {
     val failure = try {
       writeVersion.invoke(null, DataOutputStream(ByteArrayOutputStream()), 1, 0, 1)
