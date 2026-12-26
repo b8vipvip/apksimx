@@ -246,6 +246,7 @@ final class RemoteBinders {
       t.setDaemon(true);
       return t;
     });
+    final Object lifecycle = new Object();
     volatile boolean closed;
     /** Who is at the other end: their calls run with this identity. */
     volatile Caller peer;
@@ -272,7 +273,9 @@ final class RemoteBinders {
     }
 
     void send(int type, int tx, int a, int b, int c, byte[] payload) throws IOException {
+      if (payload.length > MAX_FRAME) throw new IOException("Binder frame too large");
       synchronized (os) {
+        if (closed) throw new IOException("closed");
         os.writeByte(type);
         os.writeInt(tx);
         os.writeInt(a);
@@ -297,11 +300,13 @@ final class RemoteBinders {
           if (type == REPLY) {
             CompletableFuture<Object[]> f = waiting.remove(tx);
             if (f != null) f.complete(new Object[] {a, payload});
-          } else {
+          } else if (type == TX) {
             int handle = a, code = b, flags = c;
             Runnable call = () -> serve(tx, handle, code, flags, payload);
             if ((flags & IBinder.FLAG_ONEWAY) != 0) oneway.execute(call);
             else pool.execute(call);
+          } else {
+            throw new IOException("unknown Binder frame type " + type);
           }
         }
       } catch (IOException | RuntimeException | OutOfMemoryError e) {
@@ -353,9 +358,13 @@ final class RemoteBinders {
     boolean call(int handle, int code, Parcel data, Parcel reply, int flags) throws RemoteException {
       byte[] payload = encode(data);
       boolean oneWay = (flags & IBinder.FLAG_ONEWAY) != 0;
-      int tx = nextTx.getAndIncrement();
+      int tx;
       CompletableFuture<Object[]> f = oneWay ? null : new CompletableFuture<>();
-      if (f != null) waiting.put(tx, f);
+      synchronized (lifecycle) {
+        if (closed) throw new android.os.DeadObjectException();
+        do { tx = nextTx.getAndIncrement(); } while (waiting.containsKey(tx));
+        if (f != null) waiting.put(tx, f);
+      }
       try {
         if (closed) throw new IOException("closed");
         send(TX, tx, handle, code, flags, payload);
@@ -384,16 +393,18 @@ final class RemoteBinders {
     }
 
     void close() {
-      if (closed) return;
-      closed = true;
+      synchronized (lifecycle) {
+        if (closed) return;
+        closed = true;
+        for (CompletableFuture<Object[]> f : waiting.values()) f.completeExceptionally(new EOFException());
+        waiting.clear();
+      }
       try {
         socket.close();
       } catch (IOException ignored) {
         // Already closed.
       }
       oneway.shutdown();
-      for (CompletableFuture<Object[]> f : waiting.values()) f.completeExceptionally(new EOFException());
-      waiting.clear();
       if (port >= 0) {
         out.remove(new Endpoint(port, key), this);
         died(port, key);
@@ -565,10 +576,10 @@ final class RemoteBinders {
     }
 
     void die() {
-      if (dead) return;
-      dead = true;
       List<DeathRecipient> told;
       synchronized (recipients) {
+        if (dead) return;
+        dead = true;
         told = new ArrayList<>(recipients);
         recipients.clear();
       }
