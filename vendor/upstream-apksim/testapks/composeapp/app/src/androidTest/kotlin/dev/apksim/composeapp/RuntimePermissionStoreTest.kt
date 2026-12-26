@@ -60,7 +60,7 @@ class RuntimePermissionStoreTest {
     val previous = slotDir.get(null)
     try {
       slotDir.set(null, dir)
-      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA))
+      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA, Manifest.permission.READ_CALENDAR))
       Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
 
       val installState = Class.forName("dev.apksim.InstallState")
@@ -68,6 +68,11 @@ class RuntimePermissionStoreTest {
         .apply { isAccessible = true }.invoke(null, app)
 
       assertEquals(PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.CAMERA))
+      @Suppress("UNCHECKED_CAST")
+      val pruned = load.invoke(
+        null, dir, app.packageName, setOf(Manifest.permission.CAMERA, Manifest.permission.READ_CALENDAR),
+      ) as Set<String>
+      assertEquals(setOf(Manifest.permission.CAMERA), pruned)
     } finally {
       Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
       slotDir.set(null, previous)
