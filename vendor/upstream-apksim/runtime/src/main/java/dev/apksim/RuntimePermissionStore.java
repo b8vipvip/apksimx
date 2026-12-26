@@ -15,6 +15,7 @@ import java.util.TreeSet;
 /** Persists dangerous runtime grants with the installed app's device slot, not its process. */
 final class RuntimePermissionStore {
   private static final String FILE_NAME = "runtime-permissions.properties";
+  private static final String FORMAT_VERSION = "1";
   private static final long MAX_STATE_BYTES = 64 * 1024;
   private static final int MAX_GRANTS = 1024;
 
@@ -34,6 +35,7 @@ final class RuntimePermissionStore {
       // A corrupt escape sequence must not prevent the app from starting; fail closed.
       return Set.of();
     }
+    if (!FORMAT_VERSION.equals(properties.getProperty("version"))) return Set.of();
     if (!packageName.equals(properties.getProperty("package"))) return Set.of();
 
     Set<String> restored = new LinkedHashSet<>();
@@ -66,6 +68,7 @@ final class RuntimePermissionStore {
     if (Files.isSymbolicLink(file)) throw new IOException("runtime permission state must not be a symbolic link");
 
     Properties properties = new Properties();
+    properties.setProperty("version", FORMAT_VERSION);
     properties.setProperty("package", packageName);
     properties.setProperty("granted", String.join(",", new TreeSet<>(granted)));
     Path temporary = Files.createTempFile(directory, ".runtime-permissions-", ".tmp");
