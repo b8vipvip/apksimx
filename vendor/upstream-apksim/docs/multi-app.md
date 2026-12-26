@@ -315,6 +315,12 @@ number, so the other app reads a number that means nothing in its process) and a
 (`fromFd`, `adoptFd`, `dup(FileDescriptor)`), which crosses as that number, and a service's binders released when no other app holds them (an
 app keeps each binder it handed out until it ends).
 
+A read-only ParcelFileDescriptor returned with `PARCELABLE_WRITE_RETURN_VALUE` is copied to a shared snapshot under
+`work/remote-pfd`, beside the configured `work/cache` directory and outside `work/tmp/PID`. This keeps the file
+available after a short-lived Service/Provider process exits and its scratch is swept. If no cache root is configured,
+the shared work directory is derived from the standard `work/tmp/PID` layout. The receiving descriptor owns snapshot
+cleanup when it closes; writable return descriptors keep the original path so receiver writes are not discarded.
+
 ### Broadcasts across apps
 
 A broadcast an app sends (sendBroadcast, sendOrderedBroadcast, sendBroadcastAsUser) reaches the other apps too: an
