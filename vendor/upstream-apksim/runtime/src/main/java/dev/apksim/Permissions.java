@@ -33,10 +33,12 @@ final class Permissions {
     this.app = app;
     Set<String> eligibleRuntime = new LinkedHashSet<>(InstallState.granted(app, true));
     eligibleRuntime.removeAll(InstallState.granted(app, false));
-    try {
-      granted.addAll(RuntimePermissionStore.load(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime));
-    } catch (java.io.IOException e) {
-      System.err.println("[apksim] runtime permission state: " + e.getMessage());
+    if (!policy.equals("deny")) {
+      try {
+        granted.addAll(RuntimePermissionStore.load(SlotDevice.currentDir(), app.getPackageName(), eligibleRuntime));
+      } catch (java.io.IOException e) {
+        System.err.println("[apksim] runtime permission state: " + e.getMessage());
+      }
     }
     if (policy.equals("grant")) {
       // Like `adb install -g`: InstallState granted these before Application.onCreate.
