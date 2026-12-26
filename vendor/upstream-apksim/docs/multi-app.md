@@ -303,6 +303,14 @@ into a file) with the file's path, mode and offset, and the other app opens the 
 every app's sandbox may read the other apps' files, and Robolectric's pipes are files. Unlike a device, the two
 descriptors' offsets move apart after the hand-over, and a file deleted while open cannot cross (the call fails).
 
+Each Binder connection begins with a versioned preamble before caller identity or transaction frames: a fixed
+magic, protocol major/minor, and the oldest minor version the peer can understand. Major versions must match; minor
+versions interoperate only when the two declared compatibility ranges overlap. APKSIMX starts at protocol 1.0, so it
+rejects pre-versioned peers and incompatible/malformed handshakes before reading any caller identity. Future additive
+wire changes may increment the minor while retaining compatibility with older minors; a breaking frame or handshake
+change must increment the major. This is a same-build simulator transport, not a promise of compatibility with
+previous unversioned releases.
+
 Each side of a binder connection says who it is when it connects (its uid, pid and package), so a call runs in the
 receiving app with the caller's identity: `Binder.getCallingUid()` and `getCallingPid()` on the binder thread answer
 the other app's, and that app's PackageManager names the package behind the uid (`getNameForUid`,
