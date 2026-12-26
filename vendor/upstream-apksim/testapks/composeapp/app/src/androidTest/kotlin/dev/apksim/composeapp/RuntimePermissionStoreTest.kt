@@ -11,7 +11,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Shadows
 
 /** Runtime grants are device-slot state and must survive a process restart, unlike per-process UI state. */
 @RunWith(AndroidJUnit4::class)
@@ -21,6 +20,21 @@ class RuntimePermissionStoreTest {
     .apply { isAccessible = true }
   private val load = store.getDeclaredMethod("load", Path::class.java, String::class.java, Set::class.java)
     .apply { isAccessible = true }
+
+  private fun command(app: Application, vararg args: String): String {
+    val permissions = Class.forName("dev.apksim.Permissions")
+    val instance = permissions.getDeclaredConstructor(Application::class.java)
+      .apply { isAccessible = true }.newInstance(app)
+    return permissions.getDeclaredMethod("run", Array<String>::class.java).apply { isAccessible = true }
+      .invoke(instance, args) as String
+  }
+
+  private fun setSlotDirectory(directory: Path): java.lang.reflect.Field {
+    val slotDevice = Class.forName("dev.apksim.SlotDevice")
+    val field = slotDevice.getDeclaredField("dir").apply { isAccessible = true }
+    field.set(null, directory)
+    return field
+  }
 
   @Test
   fun grantsAreSavedAndFilteredAgainstTheCurrentManifestClassification() {
@@ -60,8 +74,8 @@ class RuntimePermissionStoreTest {
     val previous = slotDir.get(null)
     try {
       slotDir.set(null, dir)
+      command(app, "permission", "revoke", "CAMERA")
       save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA, Manifest.permission.READ_CALENDAR))
-      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
 
       val installState = Class.forName("dev.apksim.InstallState")
       installState.getDeclaredMethod("grantInstallPermissions", Application::class.java)
@@ -74,12 +88,11 @@ class RuntimePermissionStoreTest {
       ) as Set<String>
       assertEquals(setOf(Manifest.permission.CAMERA), pruned)
     } finally {
-      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+      command(app, "permission", "revoke", "CAMERA")
       slotDir.set(null, previous)
       dir.toFile().deleteRecursively()
     }
   }
-}
 
   @Test
   fun explicitDenyPolicyOverridesButDoesNotEraseSavedGrants() {
@@ -91,8 +104,9 @@ class RuntimePermissionStoreTest {
     val previousPolicy = System.getProperty("apksim.permissions")
     try {
       slotDir.set(null, dir)
-      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA))
       System.setProperty("apksim.permissions", "deny")
+      command(app, "permission", "revoke", "CAMERA")
+      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA))
       Class.forName("dev.apksim.InstallState")
         .getDeclaredMethod("grantInstallPermissions", Application::class.java)
         .apply { isAccessible = true }.invoke(null, app)
@@ -102,9 +116,10 @@ class RuntimePermissionStoreTest {
       val stillSaved = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
       assertEquals(setOf(Manifest.permission.CAMERA), stillSaved)
     } finally {
+      System.setProperty("apksim.permissions", "ask")
+      command(app, "permission", "revoke", "CAMERA")
       if (previousPolicy == null) System.clearProperty("apksim.permissions")
       else System.setProperty("apksim.permissions", previousPolicy)
-      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
       slotDir.set(null, previousDir)
       dir.toFile().deleteRecursively()
     }
@@ -162,31 +177,29 @@ class RuntimePermissionStoreTest {
     try {
       slotDir.set(null, dir)
       System.setProperty("apksim.permissions", "ask")
-      val permissions = Class.forName("dev.apksim.Permissions")
-      val instance = permissions.getDeclaredConstructor(Application::class.java)
-        .apply { isAccessible = true }.newInstance(app)
-      val run = permissions.getDeclaredMethod("run", Array<String>::class.java).apply { isAccessible = true }
 
-      assertEquals("ok", run.invoke(instance, arrayOf("permission", "grant", "CAMERA")))
+      assertEquals("ok", command(app, "permission", "grant", "CAMERA"))
       @Suppress("UNCHECKED_CAST")
       val granted = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
       assertEquals(setOf(Manifest.permission.CAMERA), granted)
 
-      assertEquals("ok", run.invoke(instance, arrayOf("permission", "revoke", "CAMERA")))
+      assertEquals("ok", command(app, "permission", "revoke", "CAMERA"))
       @Suppress("UNCHECKED_CAST")
       val revoked = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
       assertTrue(revoked.isEmpty())
 
-      assertEquals("ok", run.invoke(instance, arrayOf("permission", "grant", "CAMERA")))
-      assertEquals("ok", run.invoke(instance, arrayOf("permission", "reset")))
+      assertEquals("ok", command(app, "permission", "grant", "CAMERA"))
+      assertEquals("ok", command(app, "permission", "reset"))
       @Suppress("UNCHECKED_CAST")
       val reset = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
       assertTrue(reset.isEmpty())
     } finally {
+      System.setProperty("apksim.permissions", "ask")
+      command(app, "permission", "revoke", "CAMERA")
       if (previousPolicy == null) System.clearProperty("apksim.permissions")
       else System.setProperty("apksim.permissions", previousPolicy)
-      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
       slotDir.set(null, previousDir)
       dir.toFile().deleteRecursively()
     }
   }
+}
