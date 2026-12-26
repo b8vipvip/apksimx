@@ -159,7 +159,14 @@ final class RemoteFds {
     }
     // A read-only return can use an immutable snapshot. Writable returns must keep
     // the original path: a copy would silently discard writes made by the receiver.
-    path = pathForHandoff(path, mode, returned);
+    // Snapshot from the already-open descriptor, not by reopening its sandbox path.
+    // APKSIM's virtual filesystem may expose a valid open file while Files.copy(path)
+    // cannot resolve that virtualized pathname from the host NIO provider.
+    if (returned && "r".equals(mode)) {
+      path = snapshotForReturn(f).toString();
+    } else {
+      path = pathForHandoff(path, mode, returned);
+    }
     return new Ref(path, mode, f.getFilePointer(), returned);
   }
 
@@ -206,20 +213,35 @@ final class RemoteFds {
   }
 
   private static Path snapshotForReturn(String source) throws IOException {
-    Path original = Path.of(source);
-    // Do not preflight with Files.exists/isRegularFile: the simulator's sandbox
-    // may virtualize a valid descriptor path that those metadata probes cannot see.
-    // The copy operation is the authoritative check and fails closed if the source
-    // is missing, a directory, unreadable, or otherwise unsupported.
+    try (RandomAccessFile input = new RandomAccessFile(source, "r")) {
+      return snapshotForReturn(input);
+    }
+  }
+
+  /**
+   * Snapshot an already-open descriptor. Use its file channel rather than a path-based
+   * Files.copy: sandbox-backed descriptors can be readable even when their virtual path
+   * is not resolvable by the host NIO provider. Preserve the caller's current offset.
+   */
+  private static Path snapshotForReturn(RandomAccessFile input) throws IOException {
     Path directory = sharedSnapshotDirectory();
     Files.createDirectories(directory);
     Path snapshot = Files.createTempFile(directory, "apksim-remote-pfd-", ".bin");
-    try {
-      Files.copy(original, snapshot, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+    long position = input.getFilePointer();
+    try (java.io.OutputStream output = Files.newOutputStream(snapshot)) {
+      input.seek(0);
+      byte[] buffer = new byte[32 * 1024];
+      int count;
+      while ((count = input.read(buffer)) != -1) {
+        output.write(buffer, 0, count);
+      }
+      output.flush();
       return snapshot;
     } catch (IOException e) {
       Files.deleteIfExists(snapshot);
       throw e;
+    } finally {
+      input.seek(position);
     }
   }
 
