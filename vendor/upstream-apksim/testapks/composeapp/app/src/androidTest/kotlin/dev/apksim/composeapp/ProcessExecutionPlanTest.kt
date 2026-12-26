@@ -46,4 +46,63 @@ class ProcessExecutionPlanTest {
     val names = planType.getMethod("processNames").invoke(plan) as Set<String>
     assertEquals(setOf("com.example.app:main", "com.example.app:worker"), names)
   }
+
+  @Test
+  fun isolatedServicesAreNotGroupedIntoOrdinaryAppUidProcesses() {
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
+    val ordinaryCtor = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
+    val isolatedCtor = componentType.getConstructor(
+      String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+    )
+    val activity = ordinaryCtor.newInstance("activity", "com.example.app.MainActivity", null)
+    val isolated = isolatedCtor.newInstance("service", "com.example.app.SecretService", null, true)
+    val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("com.example.app", null, listOf(activity, isolated))
+
+    @Suppress("UNCHECKED_CAST")
+    val names = planType.getMethod("processNames").invoke(plan) as Set<String>
+    assertEquals(setOf("com.example.app"), names)
+    @Suppress("UNCHECKED_CAST")
+    val main = planType.getMethod("componentsFor", String::class.java)
+      .invoke(plan, "com.example.app") as List<Any>
+    assertEquals(listOf(activity), main)
+    @Suppress("UNCHECKED_CAST")
+    val isolatedComponents = planType.getMethod("isolatedComponents").invoke(plan) as List<Any>
+    assertEquals(listOf(isolated), isolatedComponents)
+
+    val requireSupported = planType.getMethod("requireSupportedProcess", String::class.java)
+    val failure = try {
+      requireSupported.invoke(plan, "com.example.app")
+      throw AssertionError("isolated service was accepted as a regular app process")
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+      e.targetException
+    }
+    assertTrue(failure is UnsupportedOperationException)
+    assertTrue(failure.message!!.contains("SecretService"))
+    assertTrue(failure.message!!.contains("separate Android UID"))
+  }
+
+  @Test
+  fun isolatedServiceWithNamedProcessIsRejectedWithoutCreatingAProcessGroup() {
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
+    val isolatedCtor = componentType.getConstructor(
+      String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+    )
+    val isolated = isolatedCtor.newInstance("service", "com.example.app.WorkerService", ":worker", true)
+    val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("com.example.app", null, listOf(isolated))
+    @Suppress("UNCHECKED_CAST")
+    val names = planType.getMethod("processNames").invoke(plan) as Set<String>
+    assertEquals(setOf("com.example.app"), names)
+    val failure = try {
+      planType.getMethod("requireSupportedProcess", String::class.java).invoke(plan, ":worker")
+      throw AssertionError("named isolated service was accepted as an ordinary child")
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+      e.targetException
+    }
+    assertTrue(failure is UnsupportedOperationException)
+  }
+
 }
