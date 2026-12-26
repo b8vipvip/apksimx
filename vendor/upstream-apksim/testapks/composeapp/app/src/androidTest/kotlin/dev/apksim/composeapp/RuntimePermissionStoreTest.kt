@@ -110,7 +110,7 @@ class RuntimePermissionStoreTest {
     val dir = Files.createTempDirectory("apksim-permission-corrupt")
     val file = dir.resolve("runtime-permissions.properties")
     try {
-      Files.writeString(file, "package=com.example.app\\ngranted=android.permission.CAMERA\\\\u12ZZ\\n")
+      Files.writeString(file, "package=com.example.app\ngranted=android.permission.CAMERA\\u12ZZ\n")
       @Suppress("UNCHECKED_CAST")
       val corrupt = load.invoke(null, dir, "com.example.app", setOf("android.permission.CAMERA")) as Set<String>
       assertTrue(corrupt.isEmpty())
@@ -129,7 +129,7 @@ class RuntimePermissionStoreTest {
     val dir = Files.createTempDirectory("apksim-permission-symlink")
     val target = Files.createTempFile("apksim-permission-target", ".properties")
     try {
-      Files.writeString(target, "package=com.example.app\\ngranted=android.permission.CAMERA\\n")
+      Files.writeString(target, "package=com.example.app\ngranted=android.permission.CAMERA\n")
       Files.createSymbolicLink(dir.resolve("runtime-permissions.properties"), target)
       @Suppress("UNCHECKED_CAST")
       val restored = load.invoke(null, dir, "com.example.app", setOf("android.permission.CAMERA")) as Set<String>
