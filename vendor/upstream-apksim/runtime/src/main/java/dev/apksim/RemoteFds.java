@@ -165,13 +165,26 @@ final class RemoteFds {
     return new Ref(path, mode, f.getFilePointer(), returned);
   }
 
-  /** A return-value PFD is closed by its writer after parceling; preserve a private snapshot for the receiver. */
+  /**
+   * A return-value PFD is closed by its writer after parceling. Keep its snapshot outside either app's
+   * per-process scratch directory: a short-lived provider/service JVM may exit and sweep scratch before
+   * the receiving app has opened the descriptor.
+   */
+  private static Path sharedSnapshotDirectory() {
+    String cacheRoot = System.getProperty("apksim.cacheRoot");
+    Path root = cacheRoot == null || cacheRoot.isBlank()
+        ? Storage.scratch() : Path.of(cacheRoot).toAbsolutePath().normalize().resolve("work");
+    return root.resolve("remote-pfd").normalize();
+  }
+
   private static Path snapshotForReturn(String source) throws IOException {
     Path original = Path.of(source);
     if (!Files.isRegularFile(original)) {
       throw new IOException("cannot snapshot a non-regular ParcelFileDescriptor: " + source);
     }
-    Path snapshot = Files.createTempFile("apksim-remote-pfd-", ".bin");
+    Path directory = sharedSnapshotDirectory();
+    Files.createDirectories(directory);
+    Path snapshot = Files.createTempFile(directory, "apksim-remote-pfd-", ".bin");
     try {
       Files.copy(original, snapshot, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
       return snapshot;
@@ -184,8 +197,7 @@ final class RemoteFds {
   private static boolean isReturnSnapshot(String path) {
     if (path == null) return false;
     Path file = Path.of(path).toAbsolutePath().normalize();
-    Path temp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
-    return file.getParent() != null && file.getParent().equals(temp)
+    return file.getParent() != null && file.getParent().equals(sharedSnapshotDirectory())
         && file.getFileName().toString().startsWith("apksim-remote-pfd-");
   }
 
