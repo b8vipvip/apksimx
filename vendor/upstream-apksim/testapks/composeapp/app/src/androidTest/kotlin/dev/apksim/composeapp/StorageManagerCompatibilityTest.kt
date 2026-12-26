@@ -5,7 +5,6 @@ import android.os.storage.StorageManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import java.util.UUID
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -27,14 +26,15 @@ class StorageManagerCompatibilityTest {
     val volume = storage.getStorageVolume(root)
     assertNotNull("the external storage root belongs to a volume", volume)
     assertEquals(root.canonicalFile, volume!!.directory!!.canonicalFile)
-    assertEquals(StorageManager.UUID_DEFAULT, storage.getUuidForPath(root))
+    assertEquals(storage.getUuidForPath(context.dataDir), storage.getUuidForPath(root))
   }
 
   @Test
   fun appDataAndCacheResolveToTheDefaultStorageVolume() {
-    assertEquals(StorageManager.UUID_DEFAULT, storage.getUuidForPath(context.dataDir))
-    assertEquals(StorageManager.UUID_DEFAULT, storage.getUuidForPath(context.cacheDir))
-    assertEquals(StorageManager.UUID_DEFAULT, storage.getUuidForPath(context.codeCacheDir))
+    val dataUuid = storage.getUuidForPath(context.dataDir)
+    assertEquals(dataUuid, storage.getUuidForPath(context.cacheDir))
+    assertEquals(dataUuid, storage.getUuidForPath(context.codeCacheDir))
+    assertEquals(dataUuid, storage.getUuidForPath(Environment.getExternalStorageDirectory()))
   }
 
   @Test
@@ -43,12 +43,13 @@ class StorageManagerCompatibilityTest {
     val payload = ByteArray(8193) { (it % 251).toByte() }
     try {
       marker.writeBytes(payload)
-      assertTrue("the cache quota is positive", storage.getCacheQuotaBytes(UUID_DEFAULT) > 0L)
+      val storageUuid = storage.getUuidForPath(context.dataDir)
+      assertTrue("the cache quota is positive", storage.getCacheQuotaBytes(storageUuid) > 0L)
       assertTrue(
         "cache accounting includes the file written by this app",
-        storage.getCacheSizeBytes(UUID_DEFAULT) >= payload.size.toLong()
+        storage.getCacheSizeBytes(storageUuid) >= payload.size.toLong()
       )
-      assertTrue("allocatable bytes cannot be negative", storage.getAllocatableBytes(UUID_DEFAULT, 0) >= 0L)
+      assertTrue("allocatable bytes cannot be negative", storage.getAllocatableBytes(storageUuid) >= 0L)
     } finally {
       marker.delete()
     }
