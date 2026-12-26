@@ -337,10 +337,10 @@ final class RemoteBinders {
     private void read() {
       try {
         if (peer == null) {
-        ProtocolVersion protocol = readProtocolHandshake(is);
-        negotiatedMinor = protocol.negotiatedMinor();
-        peer = Caller.read(is);
-      }
+          ProtocolVersion protocol = readProtocolHandshake(is);
+          negotiatedMinor = protocol.negotiatedMinor();
+          peer = Caller.read(is);
+        }
         while (true) {
           int type = is.readByte();
           int tx = is.readInt(), a = is.readInt(), b = is.readInt(), c = is.readInt();
