@@ -129,9 +129,7 @@ final class RemoteFds {
         // Kept in transit, as Robolectric does.
       }
       super.close();
-      if (!handedToAnotherApp && remote != null && isReturnSnapshot(remote.path())) {
-        Files.deleteIfExists(Path.of(remote.path()));
-      }
+      if (!handedToAnotherApp) cleanupSnapshot(remote);
     }
   }
 
@@ -192,6 +190,11 @@ final class RemoteFds {
       Files.deleteIfExists(snapshot);
       throw e;
     }
+  }
+
+  /** Release a returned snapshot after the receiving descriptor has closed. */
+  static void cleanupSnapshot(Ref remote) throws IOException {
+    if (remote != null && isReturnSnapshot(remote.path())) Files.deleteIfExists(Path.of(remote.path()));
   }
 
   private static boolean isReturnSnapshot(String path) {
