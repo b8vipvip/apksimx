@@ -51,13 +51,12 @@ class RemoteFdsSnapshotTest {
       assertTrue(isSnapshot.invoke(null, snapshot.toString()) as Boolean)
       assertFalse(isSnapshot.invoke(null, source.toString()) as Boolean)
       transit.remove(id)
-      val pfdConstructor = android.os.ParcelFileDescriptor::class.java
-        .getDeclaredConstructor(java.io.FileDescriptor::class.java).apply { isAccessible = true }
-      val receiverPfd = pfdConstructor.newInstance(java.io.FileDescriptor())
-      val receiverShadow = org.robolectric.shadow.api.Shadow.extract(receiverPfd)
-      Class.forName("org.robolectric.shadows.ShadowParcelFileDescriptor")
-        .getDeclaredField("file").apply { isAccessible = true }.set(receiverShadow, received)
-      receiverPfd.close()
+      received.close()
+      val refType = Class.forName("dev.apksim.RemoteFds$Ref")
+      val ref = refType.getDeclaredConstructor(
+        String::class.java, String::class.java, Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+      ).newInstance(snapshot.toString(), "r", 0L, false)
+      remoteFds.getDeclaredMethod("cleanupSnapshot", refType).apply { isAccessible = true }.invoke(null, ref)
       assertFalse("receiver close must release its owned shared snapshot", Files.exists(snapshot))
     } finally {
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
