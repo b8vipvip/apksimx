@@ -44,11 +44,11 @@ class RemoteBindersProtocolTest {
   fun currentAndForwardCompatibleMinorVersionsAreAccepted() {
     val current = encoded { writeCurrent.invoke(null, it) }
     val currentVersion = read.invoke(null, DataInputStream(ByteArrayInputStream(current)))
-    assertEquals("ProtocolVersion[major=1, minor=0, minCompatibleMinor=0]", currentVersion.toString())
+    assertEquals("ProtocolVersion[major=1, peerMinor=0, peerMinCompatibleMinor=0, negotiatedMinor=0]", currentVersion.toString())
 
     val newerCompatible = encoded { writeVersion.invoke(null, it, 1, 1, 0) }
     val peer = read.invoke(null, DataInputStream(ByteArrayInputStream(newerCompatible)))
-    assertEquals("ProtocolVersion[major=1, minor=1, minCompatibleMinor=0]", peer.toString())
+    assertEquals("ProtocolVersion[major=1, peerMinor=1, peerMinCompatibleMinor=0, negotiatedMinor=0]", peer.toString())
   }
 
   @Test
