@@ -1218,11 +1218,17 @@ final class RemoteProviders {
 
   /** A URI granted to a package (null: to this app, by another), read and/or write, or every URI under it. */
   record Grant(String pkg, Uri uri, int mode, boolean prefix) {
-    boolean covers(Uri u) {
-      if (uri.equals(u)) return true;
-      if (!prefix) return false;
-      String base = uri.toString(), s = u.toString();
-      return s.startsWith(base.endsWith("/") ? base : base + "/");
+    boolean covers(Uri candidate) {
+      if (uri.equals(candidate)) return true;
+      if (!prefix || candidate == null
+          || !java.util.Objects.equals(uri.getScheme(), candidate.getScheme())
+          || !java.util.Objects.equals(uri.getAuthority(), candidate.getAuthority())) return false;
+      String base = uri.getEncodedPath();
+      String path = candidate.getEncodedPath();
+      if (base == null || path == null) return false;
+      if (base.isEmpty()) base = "/";
+      if (path.equals(base)) return true;
+      return path.startsWith(base.endsWith("/") ? base : base + "/");
     }
   }
 
