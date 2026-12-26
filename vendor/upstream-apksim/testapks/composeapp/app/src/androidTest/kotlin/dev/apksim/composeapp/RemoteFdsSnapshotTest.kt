@@ -52,10 +52,11 @@ class RemoteFdsSnapshotTest {
       assertFalse(isSnapshot.invoke(null, source.toString()) as Boolean)
       transit.remove(id)
       received.close()
-      val refType = Class.forName("dev.apksim.RemoteFds\\$Ref")
-      val ref = refType.getDeclaredConstructor(
+      val refType = remoteFds.declaredClasses.single { it.simpleName == "Ref" }
+      val refConstructor = refType.getDeclaredConstructor(
         String::class.java, String::class.java, Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-      ).newInstance(snapshot.toString(), "r", 0L, false)
+      ).apply { isAccessible = true }
+      val ref = refConstructor.newInstance(snapshot.toString(), "r", 0L, false)
       remoteFds.getDeclaredMethod("cleanupSnapshot", refType).apply { isAccessible = true }.invoke(null, ref)
       assertFalse("receiver close must release its owned shared snapshot", Files.exists(snapshot))
     } finally {
