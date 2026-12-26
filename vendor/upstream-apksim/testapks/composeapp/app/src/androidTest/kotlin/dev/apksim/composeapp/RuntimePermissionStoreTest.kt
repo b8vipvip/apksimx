@@ -106,15 +106,46 @@ class RuntimePermissionStoreTest {
       slotDir.set(null, dir)
       System.setProperty("apksim.permissions", "deny")
       command(app, "permission", "revoke", "CAMERA")
-      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA))
+      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
       Class.forName("dev.apksim.InstallState")
         .getDeclaredMethod("grantInstallPermissions", Application::class.java)
         .apply { isAccessible = true }.invoke(null, app)
       assertEquals(PackageManager.PERMISSION_DENIED, app.checkSelfPermission(Manifest.permission.CAMERA))
+      assertEquals(PackageManager.PERMISSION_DENIED, app.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+
+      val permissionsType = Class.forName("dev.apksim.Permissions")
+      val deniedPolicyState = permissionsType.getDeclaredConstructor(Application::class.java)
+        .apply { isAccessible = true }.newInstance(app)
+      @Suppress("UNCHECKED_CAST")
+      val active = permissionsType.getDeclaredField("granted").apply { isAccessible = true }
+        .get(deniedPolicyState) as Set<String>
+      @Suppress("UNCHECKED_CAST")
+      val persisted = permissionsType.getDeclaredField("saved").apply { isAccessible = true }
+        .get(deniedPolicyState) as Set<String>
+      assertTrue("deny policy must not activate previously saved grants", active.isEmpty())
+      assertEquals(setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), persisted)
 
       @Suppress("UNCHECKED_CAST")
-      val stillSaved = load.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA)) as Set<String>
-      assertEquals(setOf(Manifest.permission.CAMERA), stillSaved)
+      val stillSaved = load.invoke(
+        null, dir, app.packageName, setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+      ) as Set<String>
+      assertEquals(setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), stillSaved)
+
+      // A one-permission revoke under --permissions deny must preserve the other saved grants.
+      command(app, "permission", "revoke", "CAMERA")
+      @Suppress("UNCHECKED_CAST")
+      val oneRevoked = load.invoke(
+        null, dir, app.packageName, setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+      ) as Set<String>
+      assertEquals(setOf(Manifest.permission.RECORD_AUDIO), oneRevoked)
+
+      // reset is explicit and clears the remaining saved grants even under the deny launch policy.
+      command(app, "permission", "reset")
+      @Suppress("UNCHECKED_CAST")
+      val reset = load.invoke(
+        null, dir, app.packageName, setOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+      ) as Set<String>
+      assertTrue(reset.isEmpty())
     } finally {
       System.setProperty("apksim.permissions", "ask")
       command(app, "permission", "revoke", "CAMERA")
