@@ -1,0 +1,77 @@
+package dev.apksim.composeapp
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.nio.file.Files
+import java.nio.file.Path
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows
+
+/** Runtime grants are device-slot state and must survive a process restart, unlike per-process UI state. */
+@RunWith(AndroidJUnit4::class)
+class RuntimePermissionStoreTest {
+  private val store = Class.forName("dev.apksim.RuntimePermissionStore")
+  private val save = store.getDeclaredMethod("save", Path::class.java, String::class.java, Set::class.java)
+    .apply { isAccessible = true }
+  private val load = store.getDeclaredMethod("load", Path::class.java, String::class.java, Set::class.java)
+    .apply { isAccessible = true }
+
+  @Test
+  fun grantsAreSavedAndFilteredAgainstTheCurrentManifestClassification() {
+    val dir = Files.createTempDirectory("apksim-permission-store")
+    try {
+      save.invoke(null, dir, "com.example.app", setOf("android.permission.CAMERA", "android.permission.READ_CONTACTS"))
+      @Suppress("UNCHECKED_CAST")
+      val restored = load.invoke(
+        null, dir, "com.example.app",
+        setOf("android.permission.CAMERA", "android.permission.READ_CONTACTS", "android.permission.POST_NOTIFICATIONS"),
+      ) as Set<String>
+      assertEquals(setOf("android.permission.CAMERA", "android.permission.READ_CONTACTS"), restored)
+    } finally {
+      dir.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun grantsAreNotReusedForAnotherInstalledPackage() {
+    val dir = Files.createTempDirectory("apksim-permission-package")
+    try {
+      save.invoke(null, dir, "com.example.first", setOf("android.permission.CAMERA"))
+      @Suppress("UNCHECKED_CAST")
+      val restored = load.invoke(null, dir, "com.example.second", setOf("android.permission.CAMERA")) as Set<String>
+      assertTrue(restored.isEmpty())
+    } finally {
+      dir.toFile().deleteRecursively()
+    }
+  }
+
+  @Test
+  fun slotGrantsAreRestoredBeforeApplicationStartupPermissionChecks() {
+    val app = ApplicationProvider.getApplicationContext<Application>()
+    val dir = Files.createTempDirectory("apksim-permission-before-oncreate")
+    val slotDevice = Class.forName("dev.apksim.SlotDevice")
+    val slotDir = slotDevice.getDeclaredField("dir").apply { isAccessible = true }
+    val previous = slotDir.get(null)
+    try {
+      slotDir.set(null, dir)
+      save.invoke(null, dir, app.packageName, setOf(Manifest.permission.CAMERA))
+      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+
+      val installState = Class.forName("dev.apksim.InstallState")
+      installState.getDeclaredMethod("grantInstallPermissions", Application::class.java)
+        .apply { isAccessible = true }.invoke(null, app)
+
+      assertEquals(PackageManager.PERMISSION_GRANTED, app.checkSelfPermission(Manifest.permission.CAMERA))
+    } finally {
+      Shadows.shadowOf(app).denyPermissions(Manifest.permission.CAMERA)
+      slotDir.set(null, previous)
+      dir.toFile().deleteRecursively()
+    }
+  }
+}
