@@ -176,7 +176,6 @@ final class RemoteBinders {
       DataInputStream in = new DataInputStream(c.getInputStream());
       long key = in.readLong();
       if (!java.security.MessageDigest.isEqual(longBytes(key), longBytes(KEY))) throw new IOException("wrong key");
-      readProtocolHandshake(in);
       ProtocolVersion protocol = readProtocolHandshake(in);
       Caller who = Caller.read(in);
       c.setSoTimeout(0);
