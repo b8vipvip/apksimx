@@ -31,17 +31,24 @@ class RemoteFdsSnapshotTest {
       assertTrue(Files.isRegularFile(snapshot))
       assertEquals("payload-from-sender", Files.readString(snapshot))
 
-      // Simulate the sender process exiting and sweeping its own scratch after handing off the descriptor.
-      senderScratch.toFile().deleteRecursively()
-      assertTrue("receiver must still be able to open the returned snapshot", Files.isRegularFile(snapshot))
-      assertEquals("payload-from-sender", Files.readString(snapshot))
-
-      // Without an explicit cacheRoot, derive the shared directory from work/tmp/PID.
+      // Without an explicit cacheRoot, derive the shared directory from work/tmp/PID and
+      // create a real snapshot through that fallback path before the sender exits.
       System.clearProperty("apksim.cacheRoot")
       val sharedDirectory = remoteFds.getDeclaredMethod("sharedSnapshotDirectory")
         .apply { isAccessible = true }.invoke(null) as Path
       assertEquals(root.resolve("work/remote-pfd").toAbsolutePath().normalize(), sharedDirectory)
+      val fallbackSnapshot = remoteFds.getDeclaredMethod("snapshotForReturn", String::class.java)
+        .apply { isAccessible = true }.invoke(null, source.toString()) as Path
+      assertEquals(sharedDirectory, fallbackSnapshot.parent)
+      assertEquals("payload-from-sender", Files.readString(fallbackSnapshot))
       System.setProperty("apksim.cacheRoot", root.toString())
+
+      // Simulate the sender process exiting and sweeping its own scratch after handing off the descriptor.
+      senderScratch.toFile().deleteRecursively()
+      assertTrue("receiver must still be able to open the returned snapshot", Files.isRegularFile(snapshot))
+      assertEquals("payload-from-sender", Files.readString(snapshot))
+      assertTrue("fallback snapshot must also outlive sender scratch cleanup", Files.isRegularFile(fallbackSnapshot))
+      assertEquals("payload-from-sender", Files.readString(fallbackSnapshot))
 
       // Exercise the same open-by-path operation used while decoding the receiving Parcel.
       val id = remoteFds.getDeclaredMethod("open", String::class.java, String::class.java, Long::class.javaPrimitiveType)
@@ -64,8 +71,12 @@ class RemoteFdsSnapshotTest {
         String::class.java, String::class.java, Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
       ).apply { isAccessible = true }
       val ref = refConstructor.newInstance(snapshot.toString(), "r", 0L, false)
-      remoteFds.getDeclaredMethod("cleanupSnapshot", refType).apply { isAccessible = true }.invoke(null, ref)
+      val cleanup = remoteFds.getDeclaredMethod("cleanupSnapshot", refType).apply { isAccessible = true }
+      cleanup.invoke(null, ref)
       assertFalse("receiver close must release its owned shared snapshot", Files.exists(snapshot))
+      val fallbackRef = refConstructor.newInstance(fallbackSnapshot.toString(), "r", 0L, false)
+      cleanup.invoke(null, fallbackRef)
+      assertFalse("fallback snapshot must also be released by its receiver", Files.exists(fallbackSnapshot))
     } finally {
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
       else System.setProperty("apksim.cacheRoot", previousRoot)
