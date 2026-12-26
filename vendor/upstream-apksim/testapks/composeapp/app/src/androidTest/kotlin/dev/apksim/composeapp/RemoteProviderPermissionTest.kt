@@ -254,4 +254,54 @@ class RemoteProviderPermissionTest {
     }
   }
 
+
+
+  @Test
+  fun revokeDescendantsUsesAuthorityAndPathSegmentBoundaries() {
+    val remoteType = Class.forName("dev.apksim.RemoteProviders")
+    val grantType = remoteType.declaredClasses.single { it.simpleName == "Grant" }
+    val constructor = grantType.getDeclaredConstructor(
+      String::class.java, Uri::class.java, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+    ).apply { isAccessible = true }
+    val grantsField = remoteType.getDeclaredField("grants").apply { isAccessible = true }
+    @Suppress("UNCHECKED_CAST")
+    val grants = grantsField.get(null) as MutableList<Any>
+    val previous = grants.toList()
+    val receiver = "com.example.receiver"
+    val other = "com.example.other"
+    val read = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+    val base = Uri.parse("content://dev.apksim.composeapp.revoke-boundary/shared")
+    val child = Uri.parse("content://dev.apksim.composeapp.revoke-boundary/shared/child/item")
+    val sibling = Uri.parse("content://dev.apksim.composeapp.revoke-boundary/sharedish/item")
+    val foreign = Uri.parse("content://other.authority/revoke-boundary/shared/child")
+    val revoke = remoteType.getDeclaredMethod(
+      "revoke", android.content.Context::class.java, String::class.java, Uri::class.java, Int::class.javaPrimitiveType,
+    ).apply { isAccessible = true }
+    val granted = remoteType.getDeclaredMethod(
+      "granted", List::class.java, String::class.java, Uri::class.java, Int::class.javaPrimitiveType,
+    ).apply { isAccessible = true }
+
+    try {
+      grants.clear()
+      grants.add(constructor.newInstance(receiver, child, read, false))
+      grants.add(constructor.newInstance(receiver, sibling, read, false))
+      grants.add(constructor.newInstance(receiver, foreign, read, false))
+      grants.add(constructor.newInstance(other, child, read, false))
+
+      revoke.invoke(null, null, receiver, base, read)
+
+      assertFalse("same-authority descendant grant must be revoked",
+        granted.invoke(null, grants, receiver, child, read) as Boolean)
+      assertTrue("a sibling path must not be revoked",
+        granted.invoke(null, grants, receiver, sibling, read) as Boolean)
+      assertTrue("a different authority must not be revoked",
+        granted.invoke(null, grants, receiver, foreign, read) as Boolean)
+      assertTrue("another package's grant must remain",
+        granted.invoke(null, grants, other, child, read) as Boolean)
+    } finally {
+      grants.clear()
+      grants.addAll(previous)
+    }
+  }
+
 }
