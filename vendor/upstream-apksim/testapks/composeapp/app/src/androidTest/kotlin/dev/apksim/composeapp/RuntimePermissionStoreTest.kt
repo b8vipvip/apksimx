@@ -40,7 +40,7 @@ class RuntimePermissionStoreTest {
   fun grantsAreSavedAndFilteredAgainstTheCurrentManifestClassification() {
     val dir = Files.createTempDirectory("apksim-permission-store")
     try {
-      save.invoke(null, dir, "com.example.app", setOf("android.permission.CAMERA", "android.permission.READ_CONTACTS"))
+      save.invoke(null, dir, "com.example.app", setOf("android.permission.CAMERA", "android.permission.READ_CONTACTS", "android.permission.INTERNET"))
       @Suppress("UNCHECKED_CAST")
       val restored = load.invoke(
         null, dir, "com.example.app",
