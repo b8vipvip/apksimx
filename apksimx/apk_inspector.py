@@ -50,38 +50,95 @@ def inspect_elf_header(data: bytes) -> dict[str, Any]:
 
 
 def build_native_dependency_graph(native_libraries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Resolve DT_NEEDED edges against libraries packaged for the same APK ABI.
+    """Resolve packaged ELF dependencies by ABI and SONAME, retaining ambiguity.
 
-    Dependencies not packaged in the APK are reported as external candidates;
-    they may be Android system libraries and are not automatically classified
-    as missing.
+    A DT_NEEDED name can match either a packaged file's basename or its
+    DT_SONAME. Multiple providers are reported as ambiguous rather than
+    selecting an arbitrary library. Cycles and transitive packaged edges are
+    exposed for diagnostics; external candidates are not called missing.
     """
-    by_abi_and_name: dict[tuple[str, str], list[str]] = {}
-    for item in native_libraries:
-        key = (str(item.get("abi", "unknown")), PurePosixPath(str(item["path"])).name)
-        by_abi_and_name.setdefault(key, []).append(str(item["path"]))
-
-    graph = []
+    by_abi_and_name: dict[tuple[str, str], set[str]] = {}
+    by_path = {str(item["path"]): item for item in native_libraries}
     for item in native_libraries:
         abi = str(item.get("abi", "unknown"))
-        resolved = []
-        external = []
+        path = str(item["path"])
+        names = {PurePosixPath(path).name}
+        soname = item.get("soname")
+        if isinstance(soname, str) and soname:
+            names.add(soname)
+        for name in names:
+            by_abi_and_name.setdefault((abi, name), set()).add(path)
+
+    adjacency: dict[str, list[str]] = {}
+    direct_records: dict[str, list[dict[str, Any]]] = {}
+    for item in native_libraries:
+        path = str(item["path"])
+        abi = str(item.get("abi", "unknown"))
+        resolved: set[str] = set()
+        records = []
         for dependency in item.get("needed_libraries", []):
-            matches = by_abi_and_name.get((abi, dependency), [])
-            if matches:
-                resolved.extend(matches)
+            matches = sorted(by_abi_and_name.get((abi, str(dependency)), set()))
+            if len(matches) == 1:
+                status = "resolved"
+                resolved.add(matches[0])
+            elif len(matches) > 1:
+                status = "ambiguous"
             else:
-                external.append(dependency)
-        graph.append({
-            "path": item["path"],
-            "abi": abi,
+                status = "external_candidate"
+            records.append({
+                "library": str(dependency),
+                "status": status,
+                "packaged_matches": matches,
+            })
+        adjacency[path] = sorted(resolved)
+        direct_records[path] = records
+
+    def cycle_key(cycle: list[str]) -> tuple[str, ...]:
+        ring = cycle[:-1]
+        rotations = [tuple(ring[i:] + ring[:i]) for i in range(len(ring))]
+        canonical = min(rotations) if rotations else tuple()
+        return canonical + ((canonical[0],) if canonical else tuple())
+
+    reports = []
+    for item in native_libraries:
+        path = str(item["path"])
+        reachable: set[str] = set()
+        cycles: set[tuple[str, ...]] = set()
+
+        def walk(node: str, stack: list[str], visited: set[str]) -> None:
+            for target in adjacency.get(node, []):
+                if target in stack:
+                    cycle = stack[stack.index(target):] + [target]
+                    cycles.add(cycle_key(cycle))
+                    continue
+                reachable.add(target)
+                if target not in visited:
+                    visited.add(target)
+                    walk(target, stack + [target], visited)
+
+        walk(path, [path], {path})
+        records = direct_records[path]
+        reports.append({
+            "path": path,
+            "abi": str(item.get("abi", "unknown")),
+            "soname": item.get("soname"),
+            "rpath": item.get("rpath"),
+            "runpath": item.get("runpath"),
             "needed_libraries": list(item.get("needed_libraries", [])),
-            "resolved_packaged_dependencies": sorted(set(resolved)),
-            "external_dependency_candidates": sorted(set(external)),
+            "dependency_resolution": records,
+            "resolved_packaged_dependencies": sorted(adjacency[path]),
+            "ambiguous_packaged_dependencies": [
+                {"library": record["library"], "matches": record["packaged_matches"]}
+                for record in records if record["status"] == "ambiguous"
+            ],
+            "external_dependency_candidates": sorted(
+                record["library"] for record in records if record["status"] == "external_candidate"
+            ),
+            "transitive_packaged_dependencies": sorted(reachable - {path}),
+            "dependency_cycles": [list(cycle) for cycle in sorted(cycles)],
             "dynamic_dependencies_inspected": bool(item.get("dynamic_dependencies_inspected")),
         })
-    return graph
-
+    return reports
 
 def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
     """Inspect APK ZIP structure, DEX count, native ABI and selected native libs."""
