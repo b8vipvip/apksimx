@@ -129,6 +129,7 @@ final class RemoteFds {
         // Kept in transit, as Robolectric does.
       }
       super.close();
+      System.err.println("[apksim-pfd] close current=" + (current == null ? "null" : current) + " remote=" + (remote == null ? "null" : remote.path()) + " handed=" + handedToAnotherApp);
       if (!handedToAnotherApp) cleanupSnapshot(remote);
     }
   }
@@ -213,7 +214,7 @@ final class RemoteFds {
 
   /** Release a returned snapshot after the receiving descriptor has closed. */
   static void cleanupSnapshot(Ref remote) throws IOException {
-    if (remote != null && isReturnSnapshot(remote.path())) Files.deleteIfExists(Path.of(remote.path()));
+    if (remote != null && isReturnSnapshot(remote.path())) { System.err.println("[apksim-pfd] cleanup " + remote.path()); Files.deleteIfExists(Path.of(remote.path())); }
   }
 
   private static boolean isReturnSnapshot(String path) {
@@ -328,6 +329,7 @@ final class RemoteFds {
       Ref local = f == null ? null : opened.get(f);
       // A writable return may refer to a snapshot already owned by this process.
       // If the wire path is that same file, keep it until the receiving descriptor closes.
+      System.err.println("[apksim-pfd] sent id=" + id + " returned=" + ref.returned() + " path=" + ref.path() + " local=" + (local == null ? "null" : local.path()) + " transit=" + (f != null));
       if (local != null && java.util.Objects.equals(local.path(), ref.path())) sentAway.add(id);
       if (f != null) f.close();
     } catch (ReflectiveOperationException | IOException ignored) {
@@ -337,7 +339,8 @@ final class RemoteFds {
 
   /** In the receiving app: opens a file another app passed and returns the number Robolectric's CREATOR reads here. */
   static int open(String path, String mode, long position) throws IOException {
-    if (!Files.exists(Path.of(path))) throw new IOException("the file another app passed is gone: " + path);
+    if (!Files.exists(Path.of(path))) { System.err.println("[apksim-pfd] open-missing " + path); throw new IOException("the file another app passed is gone: " + path); }
+    System.err.println("[apksim-pfd] open " + path);
     RandomAccessFile f = new RandomAccessFile(path, mode);
     try {
       f.seek(position);
