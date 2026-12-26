@@ -1294,12 +1294,14 @@ final class RemoteProviders {
   static void revoke(Context context, String pkg, Uri uri, int mode) {
     mode &= Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     if (uri == null) return;
-    String base = uri.toString();
+    // Revocation covers the exact URI and descendants on the same content authority.
+    // Reuse Grant's scheme/authority/encoded-path boundary logic; raw URI string prefixes
+    // can cross encoded path and authority boundaries.
+    Grant revoked = new Grant(null, uri, mode, true);
     List<Grant> gone = new ArrayList<>();
     for (Grant g : grants) {
       if (pkg != null && !pkg.equals(g.pkg())) continue;
-      String s = g.uri().toString();
-      if (!s.equals(base) && !s.startsWith(base.endsWith("/") ? base : base + "/")) continue;
+      if (!revoked.covers(g.uri())) continue;
       gone.add(g);
       int left = g.mode() & ~mode;
       if (left != 0) grants.add(new Grant(g.pkg(), g.uri(), left, g.prefix()));
