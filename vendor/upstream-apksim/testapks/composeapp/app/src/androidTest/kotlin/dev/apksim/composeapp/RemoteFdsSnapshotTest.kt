@@ -74,6 +74,29 @@ class RemoteFdsSnapshotTest {
       val refConstructor = refType.getDeclaredConstructor(
         String::class.java, String::class.java, Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
       ).apply { isAccessible = true }
+
+      // Forwarding an already-received return snapshot as an argument must create a new file:
+      // closing the sender's received descriptor must not unlink the path the next receiver will open.
+      val sourceSnapshot = remoteFds.getDeclaredMethod("snapshotForReturn", String::class.java)
+        .apply { isAccessible = true }.invoke(null, source.toString()) as Path
+      val pathForHandoff = remoteFds.getDeclaredMethod(
+        "pathForHandoff", String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+      ).apply { isAccessible = true }
+      val forwardedSnapshot = Path.of(pathForHandoff.invoke(null, sourceSnapshot.toString(), "r", false) as String)
+      assertTrue(sourceSnapshot != forwardedSnapshot)
+      assertEquals(sourceSnapshot.parent, forwardedSnapshot.parent)
+      assertEquals("payload-from-sender", Files.readString(forwardedSnapshot))
+      val sourceSnapshotRef = refConstructor.newInstance(sourceSnapshot.toString(), "r", 0L, false)
+      remoteFds.getDeclaredMethod("cleanupSnapshot", refType).apply { isAccessible = true }
+        .invoke(null, sourceSnapshotRef)
+      assertFalse("sender close must release its old snapshot", Files.exists(sourceSnapshot))
+      assertTrue("forwarded argument snapshot must survive sender close", Files.isRegularFile(forwardedSnapshot))
+      assertEquals("payload-from-sender", Files.readString(forwardedSnapshot))
+      val forwardedRef = refConstructor.newInstance(forwardedSnapshot.toString(), "r", 0L, false)
+      remoteFds.getDeclaredMethod("cleanupSnapshot", refType).apply { isAccessible = true }
+        .invoke(null, forwardedRef)
+      assertFalse("next receiver close must release forwarded snapshot", Files.exists(forwardedSnapshot))
+
       val ref = refConstructor.newInstance(snapshot.toString(), "r", 0L, false)
       val cleanup = remoteFds.getDeclaredMethod("cleanupSnapshot", refType).apply { isAccessible = true }
       cleanup.invoke(null, ref)
