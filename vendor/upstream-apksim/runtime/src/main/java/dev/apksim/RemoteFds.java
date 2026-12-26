@@ -172,7 +172,13 @@ final class RemoteFds {
     String cacheRoot = System.getProperty("apksim.cacheRoot");
     Path workRoot;
     if (cacheRoot != null && !cacheRoot.isBlank()) {
-      workRoot = Path.of(cacheRoot).toAbsolutePath().normalize().resolve("work");
+      // cacheRoot is work/cache, not work itself. Keep shared PFDs beside cache/,
+      // outside APK-entry eviction and outside any app/process scratch subtree.
+      Path cache = Path.of(cacheRoot).toAbsolutePath().normalize();
+      workRoot = cache.getParent();
+      if (workRoot == null || cache.getFileName() == null || !"cache".equals(cache.getFileName().toString())) {
+        throw new IllegalStateException("cannot locate shared work directory from APKSIM cache root");
+      }
     } else {
       // java.io.tmpdir is work/tmp/PID. Do not put a shared return snapshot under that
       // process-scoped directory: the next launch sweeps it when the sender exits.
