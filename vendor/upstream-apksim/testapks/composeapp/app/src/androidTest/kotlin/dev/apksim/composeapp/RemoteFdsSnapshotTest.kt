@@ -36,6 +36,13 @@ class RemoteFdsSnapshotTest {
       assertTrue("receiver must still be able to open the returned snapshot", Files.isRegularFile(snapshot))
       assertEquals("payload-from-sender", Files.readString(snapshot))
 
+      // Without an explicit cacheRoot, derive the shared directory from work/tmp/PID.
+      System.clearProperty("apksim.cacheRoot")
+      val sharedDirectory = remoteFds.getDeclaredMethod("sharedSnapshotDirectory")
+        .apply { isAccessible = true }.invoke(null) as Path
+      assertEquals(root.resolve("work/remote-pfd").toAbsolutePath().normalize(), sharedDirectory)
+      System.setProperty("apksim.cacheRoot", root.toString())
+
       // Exercise the same open-by-path operation used while decoding the receiving Parcel.
       val id = remoteFds.getDeclaredMethod("open", String::class.java, String::class.java, Long::class.javaPrimitiveType)
         .apply { isAccessible = true }.invoke(null, snapshot.toString(), "r", 0L) as Int
