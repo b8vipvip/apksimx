@@ -1532,7 +1532,15 @@ public class Host {
     }
     Path link = RuntimeEnvironment.getTempDirectory().getBasePath().resolve(pkg + "-dataDir");
     Storage.deleteTree(link);
-    Files.createSymbolicLink(link, data);
+    try {
+      Files.createSymbolicLink(link, data);
+    } catch (java.nio.file.FileAlreadyExistsException raced) {
+      // Two Robolectric application bootstraps can share this temp base while their
+      // classloaders initialize independently. If the winner installed the exact
+      // same data-dir link, the operation is already complete; never replace a
+      // link that points at another package slot.
+      if (!Files.isSymbolicLink(link) || !Files.readSymbolicLink(link).equals(data)) throw raced;
+    }
     // Providers are already installed at this point, and this first call occurs immediately before
     // Application.onCreate. Register secondary-process proxies now so the Application itself can
     // use ContentResolver against its manifest-declared sibling-process providers.
