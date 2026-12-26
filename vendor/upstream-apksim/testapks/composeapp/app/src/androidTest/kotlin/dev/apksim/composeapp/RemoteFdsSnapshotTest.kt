@@ -36,10 +36,25 @@ class RemoteFdsSnapshotTest {
       assertTrue("receiver must still be able to open the returned snapshot", Files.isRegularFile(snapshot))
       assertEquals("payload-from-sender", Files.readString(snapshot))
 
+      // Exercise the same open-by-path operation used while decoding the receiving Parcel.
+      val id = remoteFds.getDeclaredMethod("open", String::class.java, String::class.java, Long::class.javaPrimitiveType)
+        .apply { isAccessible = true }.invoke(null, snapshot.toString(), "r", 0L) as Int
+      val transit = remoteFds.getDeclaredMethod("transit").apply { isAccessible = true }
+        .invoke(null) as MutableMap<Int, java.io.RandomAccessFile>
+      val received = transit[id]!!
+      val bytes = ByteArray("payload-from-sender".toByteArray().size)
+      received.readFully(bytes)
+      assertEquals("payload-from-sender", String(bytes))
+
       val isSnapshot = remoteFds.getDeclaredMethod("isReturnSnapshot", String::class.java)
         .apply { isAccessible = true }
       assertTrue(isSnapshot.invoke(null, snapshot.toString()) as Boolean)
       assertFalse(isSnapshot.invoke(null, source.toString()) as Boolean)
+      transit.remove(id)
+      val opened = remoteFds.getDeclaredField("opened").apply { isAccessible = true }
+        .get(null) as MutableMap<java.io.RandomAccessFile, *>
+      opened.remove(received)
+      received.close()
       Files.deleteIfExists(snapshot)
     } finally {
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
