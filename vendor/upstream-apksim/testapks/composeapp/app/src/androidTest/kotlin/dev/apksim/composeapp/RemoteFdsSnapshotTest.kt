@@ -52,7 +52,7 @@ class RemoteFdsSnapshotTest {
       assertFalse(isSnapshot.invoke(null, source.toString()) as Boolean)
       transit.remove(id)
       received.close()
-      val refType = Class.forName("dev.apksim.RemoteFds$Ref")
+      val refType = Class.forName("dev.apksim.RemoteFds\\$Ref")
       val ref = refType.getDeclaredConstructor(
         String::class.java, String::class.java, Long::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
       ).newInstance(snapshot.toString(), "r", 0L, false)
