@@ -18,7 +18,11 @@ class RemoteFdsSnapshotTest {
     Files.writeString(source, "payload-from-sender")
     val previousRoot = System.getProperty("apksim.cacheRoot")
     val previousTmp = System.getProperty("java.io.tmpdir")
+    val storageScratch = Class.forName("dev.apksim.Storage").getDeclaredField("scratch")
+      .apply { isAccessible = true }
+    val previousScratch = storageScratch.get(null)
     try {
+      storageScratch.set(null, senderScratch)
       System.setProperty("apksim.cacheRoot", root.toString())
       System.setProperty("java.io.tmpdir", senderScratch.toString())
 
@@ -78,6 +82,7 @@ class RemoteFdsSnapshotTest {
       cleanup.invoke(null, fallbackRef)
       assertFalse("fallback snapshot must also be released by its receiver", Files.exists(fallbackSnapshot))
     } finally {
+      storageScratch.set(null, previousScratch)
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
       else System.setProperty("apksim.cacheRoot", previousRoot)
       if (previousTmp == null) System.clearProperty("java.io.tmpdir")
