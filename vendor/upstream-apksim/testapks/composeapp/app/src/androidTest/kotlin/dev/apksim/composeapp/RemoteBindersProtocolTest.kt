@@ -5,6 +5,9 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.InetAddress
 import java.lang.reflect.InvocationTargetException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -75,4 +78,38 @@ class RemoteBindersProtocolTest {
     }
     assertTrue(failure is IllegalArgumentException)
   }
+
+  @Test
+  fun acceptedConnectionConsumesOneRequestPreambleAndRepliesWithItsOwn() {
+    val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+    val client = Socket(InetAddress.getLoopbackAddress(), server.localPort)
+    val accepted = server.accept()
+    try {
+      val key = remote.getDeclaredField("KEY").apply { isAccessible = true }.getLong(null)
+      val output = DataOutputStream(client.getOutputStream())
+      output.writeLong(key)
+      writeCurrent.invoke(null, output)
+      val callerType = Class.forName("dev.apksim.RemoteBinders\$Caller")
+      val self = callerType.getDeclaredField("SELF").apply { isAccessible = true }.get(null)
+      callerType.getDeclaredMethod("write", DataOutputStream::class.java).apply { isAccessible = true }
+        .invoke(self, output)
+      output.flush()
+
+      remote.getDeclaredMethod("admit", Socket::class.java).apply { isAccessible = true }
+        .invoke(null, accepted)
+
+      val input = DataInputStream(client.getInputStream())
+      val response = read.invoke(null, input)
+      assertEquals("ProtocolVersion[major=1, peerMinor=0, peerMinCompatibleMinor=0, negotiatedMinor=0]",
+        response.toString())
+      // The accepted side sends its caller identity immediately after exactly one response preamble.
+      assertTrue(input.readInt() >= 0)
+      assertTrue(input.readInt() >= 0)
+      assertTrue(input.readUTF().isNotEmpty())
+    } finally {
+      client.close()
+      server.close()
+    }
+  }
+
 }
