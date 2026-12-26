@@ -145,8 +145,7 @@ final class RemoteFds {
     File orig = (File) origFile.get(s);
     Ref from = opened.get(f);
     if (orig == null && from != null) {
-      String path = from.path();
-      if (returned && "r".equals(from.mode())) path = snapshotForReturn(path).toString();
+      String path = pathForHandoff(from.path(), from.mode(), returned);
       return new Ref(path, from.mode(), f.getFilePointer(), returned);
     }
     String path = orig != null ? orig.getAbsolutePath() : pathOf(f.getFD());
@@ -160,8 +159,19 @@ final class RemoteFds {
     }
     // A read-only return can use an immutable snapshot. Writable returns must keep
     // the original path: a copy would silently discard writes made by the receiver.
-    if (returned && "r".equals(mode)) path = snapshotForReturn(path).toString();
+    path = pathForHandoff(path, mode, returned);
     return new Ref(path, mode, f.getFilePointer(), returned);
+  }
+
+  /**
+   * Give every handoff of an already-managed return snapshot its own lifetime. An argument transfer
+   * can close the sender before the receiver opens the path just as a return-value transfer can.
+   */
+  private static String pathForHandoff(String path, String mode, boolean returned) throws IOException {
+    if (isReturnSnapshot(path) || (returned && "r".equals(mode))) {
+      return snapshotForReturn(path).toString();
+    }
+    return path;
   }
 
   /**
