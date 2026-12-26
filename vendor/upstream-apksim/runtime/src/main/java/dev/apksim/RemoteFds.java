@@ -113,17 +113,23 @@ final class RemoteFds {
     protected void close() throws IOException {
       RandomAccessFile current = null;
       Ref remote = null;
+      boolean handedToAnotherApp = false;
       try {
         reflect();
         current = (RandomAccessFile) file.get(this);
         if (current != null) remote = opened.remove(current);
         int id = pledged.getInt(this);
-        if (id != 0 && sentAway.remove(id)) pledged.setInt(this, 0);  // closes the file itself (see sentAway)
+        // A descriptor transferred in a Parcel is closed by its sender after the
+        // receiver has (or will) open its own descriptor. The receiver owns cleanup.
+        if (id != 0 && sentAway.remove(id)) {
+          handedToAnotherApp = true;
+          pledged.setInt(this, 0);
+        }
       } catch (ReflectiveOperationException ignored) {
         // Kept in transit, as Robolectric does.
       }
       super.close();
-      if (remote != null && isReturnSnapshot(remote.path())) {
+      if (!handedToAnotherApp && remote != null && isReturnSnapshot(remote.path())) {
         Files.deleteIfExists(Path.of(remote.path()));
       }
     }
@@ -141,7 +147,7 @@ final class RemoteFds {
     Ref from = opened.get(f);
     if (orig == null && from != null) {
       String path = from.path();
-      if (returned) path = snapshotForReturn(path).toString();
+      if (returned && "r".equals(from.mode())) path = snapshotForReturn(path).toString();
       return new Ref(path, from.mode(), f.getFilePointer(), returned);
     }
     String path = orig != null ? orig.getAbsolutePath() : pathOf(f.getFD());
@@ -153,7 +159,9 @@ final class RemoteFds {
     } else {
       mode = Files.isWritable(Path.of(path)) ? "rw" : "r";
     }
-    if (returned) path = snapshotForReturn(path).toString();
+    // A read-only return can use an immutable snapshot. Writable returns must keep
+    // the original path: a copy would silently discard writes made by the receiver.
+    if (returned && "r".equals(mode)) path = snapshotForReturn(path).toString();
     return new Ref(path, mode, f.getFilePointer(), returned);
   }
 
@@ -283,6 +291,10 @@ final class RemoteFds {
     }
     try {
       RandomAccessFile f = transit().remove(id);
+      Ref local = f == null ? null : opened.get(f);
+      // A writable return may refer to a snapshot already owned by this process.
+      // If the wire path is that same file, keep it until the receiving descriptor closes.
+      if (local != null && java.util.Objects.equals(local.path(), ref.path())) sentAway.add(id);
       if (f != null) f.close();
     } catch (ReflectiveOperationException | IOException ignored) {
       // Left open: it goes with the app.
