@@ -111,14 +111,21 @@ final class RemoteFds {
     @Implementation
     @Override
     protected void close() throws IOException {
+      RandomAccessFile current = null;
+      Ref remote = null;
       try {
         reflect();
+        current = (RandomAccessFile) file.get(this);
+        if (current != null) remote = opened.remove(current);
         int id = pledged.getInt(this);
         if (id != 0 && sentAway.remove(id)) pledged.setInt(this, 0);  // closes the file itself (see sentAway)
       } catch (ReflectiveOperationException ignored) {
         // Kept in transit, as Robolectric does.
       }
       super.close();
+      if (remote != null && isReturnSnapshot(remote.path())) {
+        Files.deleteIfExists(Path.of(remote.path()));
+      }
     }
   }
 
@@ -132,7 +139,11 @@ final class RemoteFds {
     if (f == null) return null;  // made from a bare FileDescriptor (fromFd, adoptFd): stays a plain number, as before
     File orig = (File) origFile.get(s);
     Ref from = opened.get(f);
-    if (orig == null && from != null) return new Ref(from.path(), from.mode(), f.getFilePointer(), returned);
+    if (orig == null && from != null) {
+      String path = from.path();
+      if (returned) path = snapshotForReturn(path).toString();
+      return new Ref(path, from.mode(), f.getFilePointer(), returned);
+    }
     String path = orig != null ? orig.getAbsolutePath() : pathOf(f.getFD());
     String mode;
     if (orig != null) {
@@ -142,7 +153,32 @@ final class RemoteFds {
     } else {
       mode = Files.isWritable(Path.of(path)) ? "rw" : "r";
     }
+    if (returned) path = snapshotForReturn(path).toString();
     return new Ref(path, mode, f.getFilePointer(), returned);
+  }
+
+  /** A return-value PFD is closed by its writer after parceling; preserve a private snapshot for the receiver. */
+  private static Path snapshotForReturn(String source) throws IOException {
+    Path original = Path.of(source);
+    if (!Files.isRegularFile(original)) {
+      throw new IOException("cannot snapshot a non-regular ParcelFileDescriptor: " + source);
+    }
+    Path snapshot = Files.createTempFile("apksim-remote-pfd-", ".bin");
+    try {
+      Files.copy(original, snapshot, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+      return snapshot;
+    } catch (IOException e) {
+      Files.deleteIfExists(snapshot);
+      throw e;
+    }
+  }
+
+  private static boolean isReturnSnapshot(String path) {
+    if (path == null) return false;
+    Path file = Path.of(path).toAbsolutePath().normalize();
+    Path temp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
+    return file.getParent() != null && file.getParent().equals(temp)
+        && file.getFileName().toString().startsWith("apksim-remote-pfd-");
   }
 
   // ---------------------------------------------------------------- Robolectric's private state, for LocalSockets' shadow
