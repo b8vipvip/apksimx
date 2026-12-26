@@ -136,7 +136,7 @@ class RemoteBindersProtocolTest {
       val output = DataOutputStream(client.getOutputStream())
       output.writeLong(key)
       // A legacy peer sends caller identity immediately after the key, with no protocol preamble.
-      val callerType = Class.forName("dev.apksim.RemoteBinders\\$Caller")
+      val callerType = Class.forName("dev.apksim.RemoteBinders\$Caller")
       val self = callerType.getDeclaredField("SELF").apply { isAccessible = true }.get(null)
       callerType.getDeclaredMethod("write", DataOutputStream::class.java).apply { isAccessible = true }
         .invoke(self, output)
@@ -163,7 +163,7 @@ class RemoteBindersProtocolTest {
       val output = DataOutputStream(client.getOutputStream())
       output.writeLong(key)
       writeVersion.invoke(null, output, 2, 0, 0)
-      val callerType = Class.forName("dev.apksim.RemoteBinders\\$Caller")
+      val callerType = Class.forName("dev.apksim.RemoteBinders\$Caller")
       val self = callerType.getDeclaredField("SELF").apply { isAccessible = true }.get(null)
       callerType.getDeclaredMethod("write", DataOutputStream::class.java).apply { isAccessible = true }
         .invoke(self, output)
