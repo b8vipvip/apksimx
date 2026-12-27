@@ -5,7 +5,7 @@
 ### 1. 静态 APK 检查
 - APK hash 可复现。
 - DEX 只统计根目录标准 multidex 文件名；重复 ZIP 成员、危险路径和异常 native 路径必须明确报告。
-- AXML UTF-8/UTF-16 string pool 的长度前缀、编码长度、NUL 终止符和 offset 边界必须 fail-closed；typed attribute string index 必须在池内。\n- resources.arsc dense/sparse/offset16 offset tables 均需覆盖，冲突标志与越界必须 fail-closed。
+- AXML UTF-8/UTF-16 string pool 的长度前缀、编码长度、NUL 终止符和 offset 边界必须 fail-closed；typed attribute string index 必须在池内。\n- resources.arsc dense/sparse/offset16 offset tables 均需覆盖，冲突标志与越界必须 fail-closed；仅有非默认配置时不得猜测为默认资源值。
 - 重复 native 路径不得任意选择一个副本进入依赖图。
 - Native ELF machine 必须与 ABI 目录一致；ELF class、字节序和未知 machine 必须单独报告。
 - Manifest、DEX、ELF、ABI、依赖库清单完整。

@@ -66,6 +66,10 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 
 AXML UTF-8/UTF-16 string pool 校验 header、offset table、字符串数据区边界、长度前缀、编码长度与 NUL 终止符；畸形编码统一转换为可定位的 AxmlError。Typed attribute 的 value header、raw string index 和 typed string index 也执行边界校验，避免异常输入被静默降级。
 
+## resources.arsc 默认配置解析边界
+
+Manifest 资源引用只使用明确的默认配置字符串值。若资源表仅包含 locale/density/night-mode 等非默认配置，不会将其中任意一个值猜测为默认值；引用保持 unresolved 并在兼容性报告中显示，等待真实配置选择能力补齐。
+
 ## resources.arsc 稀疏资源条目
 
 资源表字符串解析支持 dense、sparse 与 offset16 三种 type entry offset 布局，并对互斥标志、偏移表边界和 entry 范围执行 fail-closed 校验。复杂 bag、非字符串资源及非默认配置选择仍保留为明确限制；无法解析的 Manifest 资源引用不会被猜测替代。
