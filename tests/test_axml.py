@@ -436,3 +436,60 @@ def test_isolated_process_requires_isolation_even_without_a_second_declared_proc
         "name": "com.example.IsolatedService",
         "process": "com.example.app",
     }]
+
+
+def test_extracts_feature_split_and_uses_split_dependencies():
+    strings = [
+        "manifest", "package", "com.example.app", "split", "feature_chat",
+        "isFeatureSplit", "uses-split", "name", "feature_core",
+    ]
+    data = binary_xml(strings, [
+        ("manifest", [
+            ("package", "com.example.app"),
+            ("split", "feature_chat"),
+            ("isFeatureSplit", True, "boolean"),
+        ]),
+        ("uses-split", [("name", "feature_core")]),
+    ])
+    result = parse_binary_manifest(data)
+    assert result["split"] == {
+        "name": "feature_chat",
+        "kind": "feature",
+        "is_base": False,
+        "is_feature_split": True,
+        "config_for_split": None,
+        "uses_splits": ["feature_core"],
+    }
+
+
+def test_extracts_configuration_split_target():
+    strings = [
+        "manifest", "package", "com.example.app", "split", "config.xxhdpi",
+        "configForSplit", "feature_chat", "isFeatureSplit",
+    ]
+    data = binary_xml(strings, [
+        ("manifest", [
+            ("package", "com.example.app"),
+            ("split", "config.xxhdpi"),
+            ("configForSplit", "feature_chat"),
+            ("isFeatureSplit", False, "boolean"),
+        ]),
+    ])
+    result = parse_binary_manifest(data)
+    assert result["split"]["kind"] == "configuration"
+    assert result["split"]["config_for_split"] == "feature_chat"
+    assert result["split"]["is_base"] is False
+
+
+def test_base_manifest_reports_base_split_metadata():
+    strings = ["manifest", "package", "com.example.app"]
+    data = binary_xml(strings, [("manifest", [("package", "com.example.app")])])
+    result = parse_binary_manifest(data)
+    assert result["split"] == {
+        "name": None,
+        "kind": "base",
+        "is_base": True,
+        "is_feature_split": False,
+        "config_for_split": None,
+        "uses_splits": [],
+    }

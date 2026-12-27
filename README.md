@@ -58,6 +58,10 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 | Service / Receiver / Activity 次级进程调度 | 待开发 | 不宣称完整组件多进程支持 |
 | isolatedProcess 独立 UID 隔离 | 不支持 | 未实现真实独立 UID 前保持 unsupported |
 
+## Manifest Split 诊断
+
+Manifest 报告区分 base、feature、configuration 和 unknown split，提取 `configForSplit` 与 `uses-split` 依赖。输入为非 base split APK 时会产生 `split_apk_requires_set` 提醒；单个 APK 的元数据不能证明完整 split 集合、ABI split 或资源依赖已经齐全。
+
 ## APK ZIP / DEX 结构诊断
 
 静态检查只将 APK 根目录中的 `classes.dex`、`classes2.dex` 等标准 multidex 成员计入 DEX 数量；会报告重复 ZIP 成员、绝对路径/父目录穿越/反斜杠/盘符路径，以及不符合 `lib/<known-abi>/<filename>.so` 结构的 native 路径。重复 native 路径不会被任意选取进入依赖图。该检查不解压成员到宿主文件系统，也不代替对 split APK 集合的完整检查。

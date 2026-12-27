@@ -258,6 +258,22 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
         and attrs.get("name") is not None
     })
     package_name = manifest_attrs.get("package")
+    uses_splits = sorted({
+        str(attrs.get("name"))
+        for name, attrs in elements
+        if name == "uses-split" and attrs.get("name") is not None
+    })
+    manifest_split = manifest_attrs.get("split")
+    config_for_split = manifest_attrs.get("configForSplit")
+    is_feature_split = manifest_attrs.get("isFeatureSplit") is True
+    if manifest_split in (None, ""):
+        split_kind = "base"
+    elif config_for_split not in (None, ""):
+        split_kind = "configuration"
+    elif is_feature_split:
+        split_kind = "feature"
+    else:
+        split_kind = "unknown"
     resource_strings = parse_resource_table_string_values(resources_arsc) if resources_arsc else {}
     application_process = app_attrs.get("process")
 
@@ -381,6 +397,14 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
 
     return {
         "package": package_name,
+        "split": {
+            "name": manifest_split,
+            "kind": split_kind,
+            "is_base": split_kind == "base",
+            "is_feature_split": is_feature_split,
+            "config_for_split": config_for_split,
+            "uses_splits": uses_splits,
+        },
         "version_code": manifest_attrs.get("versionCode"),
         "version_name": manifest_attrs.get("versionName"),
         "min_sdk": sdk_attrs.get("minSdkVersion"),

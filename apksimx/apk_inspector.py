@@ -264,6 +264,18 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
         else:
             manifest_errors.append("AndroidManifest.xml is missing")
 
+        if manifest_report and isinstance(manifest_report.get("split"), dict):
+            split = manifest_report["split"]
+            if not split.get("is_base", True):
+                findings.append({
+                    "severity": "warning",
+                    "code": "split_apk_requires_set",
+                    "message": (
+                        f"Input is a {split.get('kind', 'unknown')} split APK"
+                        f" ({split.get('name')}); inspect the complete base/configuration/feature split set together."
+                    ),
+                })
+
         native_dependency_graph = build_native_dependency_graph(native_libraries)
 
         return {
