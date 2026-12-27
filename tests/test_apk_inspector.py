@@ -257,3 +257,67 @@ def test_non_base_manifest_adds_split_set_warning(tmp_path, monkeypatch):
     finding = next(item for item in report["findings"] if item["code"] == "split_apk_requires_set")
     assert "feature_chat" in finding["message"]
     assert "complete" in finding["message"]
+
+
+def test_native_elf_machine_must_match_abi_directory(tmp_path, monkeypatch):
+    import apksimx.apk_inspector as inspector
+
+    apk = tmp_path / "abi-directory-mismatch.apk"
+    make_apk(apk, {"lib/arm64-v8a/libwrong.so": b"wrong-machine"})
+    monkeypatch.setattr(inspector, "inspect_elf", lambda data: {
+        "class": "ELF64",
+        "byte_order": "little",
+        "machine": 62,
+        "abi": "x86_64",
+        "needed_libraries": [],
+        "dynamic_dependencies_inspected": True,
+    })
+    report = inspector.inspect_apk(str(apk))
+    assert report["apk"]["native_abi_mismatches"] == [{
+        "path": "lib/arm64-v8a/libwrong.so",
+        "directory_abi": "arm64-v8a",
+        "elf_abi": "x86_64",
+    }]
+    assert any(item["code"] == "native_abi_directory_mismatch" for item in report["findings"])
+
+
+def test_native_elf_class_and_endianness_must_match_android_abi(tmp_path, monkeypatch):
+    import apksimx.apk_inspector as inspector
+
+    apk = tmp_path / "bad-elf-header.apk"
+    make_apk(apk, {"lib/arm64-v8a/libbad.so": b"bad-header"})
+    monkeypatch.setattr(inspector, "inspect_elf", lambda data: {
+        "class": "ELF32",
+        "byte_order": "big",
+        "machine": 183,
+        "abi": "arm64-v8a",
+        "needed_libraries": [],
+        "dynamic_dependencies_inspected": True,
+    })
+    report = inspector.inspect_apk(str(apk))
+    assert report["apk"]["native_header_anomalies"] == [{
+        "path": "lib/arm64-v8a/libbad.so",
+        "directory_abi": "arm64-v8a",
+        "elf_class": "ELF32",
+        "byte_order": "big",
+    }]
+    assert any(item["code"] == "native_elf_header_anomaly" for item in report["findings"])
+
+
+def test_unknown_elf_machine_is_reported_separately_from_invalid_elf(tmp_path, monkeypatch):
+    import apksimx.apk_inspector as inspector
+
+    apk = tmp_path / "unknown-machine.apk"
+    make_apk(apk, {"lib/x86_64/libunknown.so": b"unknown-machine"})
+    monkeypatch.setattr(inspector, "inspect_elf", lambda data: {
+        "class": "ELF64",
+        "byte_order": "little",
+        "machine": 0xFFFF,
+        "abi": "unknown",
+        "needed_libraries": [],
+        "dynamic_dependencies_inspected": True,
+    })
+    report = inspector.inspect_apk(str(apk))
+    assert report["apk"]["unknown_native_abis"] == ["lib/x86_64/libunknown.so"]
+    assert report["apk"]["malformed_native_libraries"] == []
+    assert any(item["code"] == "unknown_native_elf_machine" for item in report["findings"])

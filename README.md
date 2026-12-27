@@ -58,6 +58,10 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 | Service / Receiver / Activity 次级进程调度 | 待开发 | 不宣称完整组件多进程支持 |
 | isolatedProcess 独立 UID 隔离 | 不支持 | 未实现真实独立 UID 前保持 unsupported |
 
+## Native ELF 与 ABI 目录一致性
+
+除读取 ELF machine 外，检查器还会交叉核对 native 文件所在的 `lib/<abi>/` 目录、ELF machine 映射、ELF32/ELF64 class 和 Android ABI 所要求的小端字节序。目录与 ELF 不匹配、未知 machine 和 class/endianness 异常分别报告，避免只凭 ZIP 目录名称推断实际架构。
+
 ## Manifest Split 诊断
 
 Manifest 报告区分 base、feature、configuration 和 unknown split，提取 `configForSplit` 与 `uses-split` 依赖。输入为非 base split APK 时会产生 `split_apk_requires_set` 提醒；单个 APK 的元数据不能证明完整 split 集合、ABI split 或资源依赖已经齐全。
