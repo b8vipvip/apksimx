@@ -12,6 +12,7 @@ def elf_header(machine: int, elf_class: int = 2) -> bytes:
     data[:4] = b"\x7fELF"
     data[4] = elf_class
     data[5] = 1
+    struct.pack_into("<H", data, 40 if elf_class == 1 else 52, 52 if elf_class == 1 else 64)
     struct.pack_into("<H", data, 18, machine)
     return bytes(data)
 
