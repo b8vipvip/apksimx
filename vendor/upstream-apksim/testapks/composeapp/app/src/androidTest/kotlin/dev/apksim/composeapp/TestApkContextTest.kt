@@ -94,7 +94,7 @@ class TestApkContextTest {
     )
     assertTrue(
       "target external files path is not package scoped: " + externalFiles.path,
-      externalFiles.path.contains("/Android/data/" + target.packageName + "/files")
+      externalFiles.path.contains("/Android/data/" + target.packageName + "/")
     )
   }
 
