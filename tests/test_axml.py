@@ -575,7 +575,7 @@ def test_rejects_attribute_typed_string_index_outside_string_pool():
         ("manifest", [("package", "com.example.app")]),
     ]))
     # The first start-element follows the string pool.
-    pool_size = struct.unpack_from("<I", data, 12 + 4)[0]
+    pool_size = struct.unpack_from("<I", data, 12)[0]
     element_pos = 8 + pool_size
     attribute_pos = element_pos + 36
     struct.pack_into("<I", data, attribute_pos + 16, 0xFFFFFFFE)
@@ -588,7 +588,7 @@ def test_rejects_attribute_raw_string_index_outside_string_pool():
     data = bytearray(binary_xml(strings, [
         ("manifest", [("package", "com.example.app")]),
     ]))
-    pool_size = struct.unpack_from("<I", data, 12 + 4)[0]
+    pool_size = struct.unpack_from("<I", data, 12)[0]
     element_pos = 8 + pool_size
     attribute_pos = element_pos + 36
     struct.pack_into("<I", data, attribute_pos + 8, 0xFFFFFFFE)
@@ -596,7 +596,7 @@ def test_rejects_attribute_raw_string_index_outside_string_pool():
         parse_binary_manifest(bytes(data))
 
 def utf16_string_pool(raw_string: bytes, code_units: int) -> bytes:
-    encoded = struct.pack("<H", code_units) + raw_string + b"\\x00\\x00"
+    encoded = struct.pack("<H", code_units) + raw_string + b"\x00\x00"
     strings_start = 32
     chunk = bytearray(strings_start + len(encoded))
     struct.pack_into("<HHI", chunk, 0, 1, 28, len(chunk))
@@ -608,13 +608,13 @@ def utf16_string_pool(raw_string: bytes, code_units: int) -> bytes:
 
 def test_rejects_utf16_string_missing_terminator():
     pool = bytearray(utf16_string_pool("hello".encode("utf-16le"), 5))
-    pool[-2:] = b"\\x41\\x00"
+    pool[-2:] = b"\x41\x00"
     with pytest.raises(AxmlError, match="unterminated UTF-16"):
         parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
 
 
 def test_rejects_invalid_utf16_surrogate_sequence():
-    pool = utf16_string_pool(b"\\x00\\xd8", 1)
+    pool = utf16_string_pool(b"\x00\xd8", 1)
     with pytest.raises(AxmlError, match="invalid UTF-16"):
         parse_binary_manifest(_replace_pool_chunk(b"", pool))
 
