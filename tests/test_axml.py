@@ -532,6 +532,69 @@ def test_sparse_resource_entry_uses_declared_entry_index():
     }
 
 
+def _replace_pool_chunk(xml: bytes, pool: bytes) -> bytes:
+    return struct.pack("<HHI", 3, 8, 8 + len(pool)) + pool
+
+
+def test_rejects_string_pool_missing_utf8_terminator():
+    pool = bytearray(string_pool(["x"]))
+    pool[-1] = 0x41
+    with pytest.raises(AxmlError, match="unterminated UTF-8"):
+        parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
+
+
+def test_rejects_truncated_extended_utf8_length_prefix():
+    pool = bytearray(string_pool(["x"]))
+    strings_start = struct.unpack_from("<I", pool, 20)[0]
+    pool[strings_start] = 0x80
+    pool = pool[:strings_start + 1]
+    struct.pack_into("<I", pool, 4, len(pool))
+    with pytest.raises(AxmlError, match="extended UTF-8 string length"):
+        parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
+
+
+def test_rejects_utf8_string_with_mismatched_utf16_length():
+    pool = bytearray(string_pool(["x"]))
+    strings_start = struct.unpack_from("<I", pool, 20)[0]
+    pool[strings_start] = 0x02
+    with pytest.raises(AxmlError, match="UTF-16 length mismatch"):
+        parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
+
+
+def test_rejects_invalid_utf8_payload_with_domain_error():
+    pool = bytearray(string_pool(["x"]))
+    strings_start = struct.unpack_from("<I", pool, 20)[0]
+    pool[strings_start + 2] = 0xFF
+    with pytest.raises(AxmlError, match="invalid UTF-8"):
+        parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
+
+
+def test_rejects_attribute_typed_string_index_outside_string_pool():
+    strings = ["manifest", "package", "com.example.app"]
+    data = bytearray(binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+    ]))
+    # The first start-element follows the string pool.
+    pool_size = struct.unpack_from("<I", data, 12 + 4)[0]
+    element_pos = 8 + pool_size
+    attribute_pos = element_pos + 36
+    struct.pack_into("<I", data, attribute_pos + 16, 0xFFFFFFFE)
+    with pytest.raises(AxmlError, match="typed attribute string index"):
+        parse_binary_manifest(bytes(data))
+
+
+def test_rejects_attribute_raw_string_index_outside_string_pool():
+    strings = ["manifest", "package", "com.example.app"]
+    data = bytearray(binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+    ]))
+    pool_size = struct.unpack_from("<I", data, 12 + 4)[0]
+    element_pos = 8 + pool_size
+    attribute_pos = element_pos + 36
+    struct.pack_into("<I", data, attribute_pos + 8, 0xFFFFFFFE)
+    with pytest.raises(AxmlError, match="raw string index"):
+        parse_binary_manifest(bytes(data))
+
 def utf16_string_pool(raw_string: bytes, code_units: int) -> bytes:
     encoded = struct.pack("<H", code_units) + raw_string + b"\\x00\\x00"
     strings_start = 32
