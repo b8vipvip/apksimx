@@ -243,7 +243,7 @@ def make_elf64_with_dynamic_metadata():
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 32, 64)
     struct.pack_into("<HH", data, 54, 56, 2)
-    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 512, 512, 4096)
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 512, 512, 1)
     struct.pack_into("<IIQQQQQQ", data, 120, 2, 4, 256, 0x3fff80, 0, 112, 112, 8)
     strings = b"\x00libcodec.so\x00libapp.so\x00$ORIGIN/lib\x00$ORIGIN/../lib\x00"
     data[576:576 + len(strings)] = strings
