@@ -530,3 +530,37 @@ def test_sparse_resource_entry_uses_declared_entry_index():
     assert parse_resource_table_string_values(table) == {
         resource_id + 7: "com.example.app:nonzero",
     }
+
+
+def utf16_string_pool(raw_string: bytes, code_units: int) -> bytes:
+    encoded = struct.pack("<H", code_units) + raw_string + b"\\x00\\x00"
+    strings_start = 32
+    chunk = bytearray(strings_start + len(encoded))
+    struct.pack_into("<HHI", chunk, 0, 1, 28, len(chunk))
+    struct.pack_into("<IIIII", chunk, 8, 1, 0, 0, strings_start, 0)
+    struct.pack_into("<I", chunk, 28, 0)
+    chunk[strings_start:] = encoded
+    return bytes(chunk)
+
+
+def test_rejects_utf16_string_missing_terminator():
+    pool = bytearray(utf16_string_pool("hello".encode("utf-16le"), 5))
+    pool[-2:] = b"\\x41\\x00"
+    with pytest.raises(AxmlError, match="unterminated UTF-16"):
+        parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
+
+
+def test_rejects_invalid_utf16_surrogate_sequence():
+    pool = utf16_string_pool(b"\\x00\\xd8", 1)
+    with pytest.raises(AxmlError, match="invalid UTF-16"):
+        parse_binary_manifest(_replace_pool_chunk(b"", pool))
+
+
+def test_rejects_truncated_extended_utf16_length_prefix():
+    pool = bytearray(34)
+    struct.pack_into("<HHI", pool, 0, 1, 28, len(pool))
+    struct.pack_into("<IIIII", pool, 8, 1, 0, 0, 32, 0)
+    struct.pack_into("<I", pool, 28, 0)
+    struct.pack_into("<H", pool, 32, 0x8000)
+    with pytest.raises(AxmlError, match="truncated 16-bit field"):
+        parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
