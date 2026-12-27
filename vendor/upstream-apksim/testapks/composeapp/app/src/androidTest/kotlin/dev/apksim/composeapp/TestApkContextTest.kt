@@ -57,9 +57,18 @@ class TestApkContextTest {
       target.dataDir.canonicalFile, testApk.dataDir.canonicalFile)
     assertNotEquals("test APK and target APK have separate files directories",
       target.filesDir.canonicalFile, testApk.filesDir.canonicalFile)
+    assertTrue("test APK files are beneath its own data root",
+      testApk.filesDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath()))
+    assertTrue("test APK code cache is beneath its own data root",
+      testApk.codeCacheDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath()))
 
     val externalFiles = target.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
     val externalCache = target.externalCacheDir
+    val testExternalFiles = testApk.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
+    assertNotNull("test APK external files directory is mounted", testExternalFiles)
+    assertNotEquals("test APK and target APK have separate external files directories",
+      externalFiles!!.canonicalFile, testExternalFiles!!.canonicalFile)
+    assertTrue(testExternalFiles.path.contains("/Android/data/" + testApk.packageName + "/files"))
     assertNotNull("external files directory is mounted", externalFiles)
     assertNotNull("external cache directory is mounted", externalCache)
     val externalRoot = Environment.getExternalStorageDirectory().canonicalFile.toPath()
