@@ -57,7 +57,7 @@ def binary_xml(strings, elements):
 
 
 
-def resource_table_string(resource_id, value, layout="dense"):
+def resource_table_string(resource_id, value, layout="dense", entry_index=0):
     global_pool = string_pool([value])
     type_pool = string_pool(["string"])
     key_pool = string_pool(["app_process"])
@@ -67,7 +67,7 @@ def resource_table_string(resource_id, value, layout="dense"):
     flags = {"dense": 0, "sparse": 0x01, "offset16": 0x02}[layout]
     struct.pack_into("<BBHII", type_chunk, 8, (resource_id >> 16) & 0xFF, flags, 0, 1, 24)
     if layout == "sparse":
-        struct.pack_into("<HH", type_chunk, 20, 0, 0)
+        struct.pack_into("<HH", type_chunk, 20, entry_index, 0)
     elif layout == "offset16":
         struct.pack_into("<H", type_chunk, 20, 0)
     else:
@@ -513,10 +513,23 @@ def test_rejects_resource_type_with_conflicting_sparse_and_offset16_flags():
     resource_id = 0x7F010000
     table = bytearray(resource_table_string(resource_id, "com.example.app:split", layout="sparse"))
     # The type chunk starts after the global pool and package header/type/key pools.
-    global_pool_size = struct.unpack_from("<I", table, 4)[0] - 12
+    global_pool_size = struct.unpack_from("<I", table, 16)[0]
     package_start = 12 + global_pool_size
     type_offset = struct.unpack_from("<I", table, package_start + 268)[0]
     type_start = package_start + type_offset
     table[type_start + 9] = 0x03
     with pytest.raises(AxmlError, match="cannot combine sparse and offset16"):
         parse_resource_table_string_values(bytes(table))
+
+
+def test_sparse_resource_entry_uses_declared_entry_index():
+    resource_id = 0x7F010000
+    table = resource_table_string(
+        resource_id,
+        "com.example.app:nonzero",
+        layout="sparse",
+        entry_index=7,
+    )
+    assert parse_resource_table_string_values(table) == {
+        resource_id + 7: "com.example.app:nonzero",
+    }
