@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import struct
 import sys
 import zipfile
@@ -23,6 +24,7 @@ ABI_MACHINES = {
     "x86_64": (62, "ELF64"),
 }
 MACHINE_NAMES = {machine: abi for abi, (machine, _) in ABI_MACHINES.items()}
+DEX_MEMBER_RE = re.compile(r"^classes(?:[2-9]|[1-9][0-9]+)?\.dex$")
 
 
 class ApkInspectionError(Exception):
@@ -156,21 +158,39 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             raise ApkInspectionError(f"corrupt ZIP member: {bad_member}")
 
         names = archive.namelist()
+        name_counts = Counter(names)
+        duplicate_zip_entries = sorted(name for name, count in name_counts.items() if count > 1)
+        unsafe_zip_entries = sorted(
+            name for name in names
+            if name.startswith("/")
+            or "\\" in name
+            or "\x00" in name
+            or any(part == ".." for part in name.split("/"))
+            or bool(re.match(r"^[A-Za-z]:", name))
+        )
+        # Android multidex members live at the archive root and use the exact
+        # classes.dex / classes2.dex / classes3.dex naming convention.
         dex_files = sorted(
             name for name in names
-            if PurePosixPath(name).name.startswith("classes")
-            and PurePosixPath(name).suffix == ".dex"
+            if "/" not in name and DEX_MEMBER_RE.fullmatch(name)
         )
-        native_entries = sorted(
+        all_native_entries = sorted(
             name for name in names
             if name.startswith("lib/") and name.endswith(".so")
         )
+        ambiguous_native_entries = sorted(set(all_native_entries) & set(duplicate_zip_entries))
+        # Do not pick an arbitrary copy when an APK contains duplicate native paths.
+        native_entries = sorted(set(all_native_entries) - set(ambiguous_native_entries))
         abi_counts: Counter[str] = Counter()
         native_libraries: list[dict[str, Any]] = []
         malformed_native: list[str] = []
+        malformed_native_paths: list[str] = []
 
         for name in native_entries:
             parts = name.split("/")
+            if len(parts) != 3 or parts[0] != "lib" or parts[1] not in ABI_MACHINES or not parts[2]:
+                malformed_native_paths.append(name)
+                continue
             abi = parts[1] if len(parts) >= 3 else "unknown"
             abi_counts[abi] += 1
             try:
@@ -202,7 +222,25 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
                 "code": "invalid_elf",
                 "message": f"{len(malformed_native)} native library entries have invalid ELF headers.",
             })
-        if not native_entries:
+        if duplicate_zip_entries:
+            findings.append({
+                "severity": "warning",
+                "code": "duplicate_zip_entries",
+                "message": f"{len(duplicate_zip_entries)} archive member paths occur more than once; duplicate native libraries are excluded from dependency analysis.",
+            })
+        if unsafe_zip_entries:
+            findings.append({
+                "severity": "warning",
+                "code": "unsafe_zip_paths",
+                "message": f"{len(unsafe_zip_entries)} archive member paths contain absolute, parent-traversal, drive-prefix, NUL or backslash forms.",
+            })
+        if malformed_native_paths:
+            findings.append({
+                "severity": "warning",
+                "code": "malformed_native_paths",
+                "message": f"{len(malformed_native_paths)} native library paths do not match lib/<known-abi>/<filename>.so.",
+            })
+        if not all_native_entries:
             findings.append({
                 "severity": "info",
                 "code": "no_native_libraries",
@@ -237,6 +275,11 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
                 "dex_count": len(dex_files),
                 "dex_files": dex_files,
                 "native_library_count": len(native_entries),
+                "native_archive_entry_count": len(all_native_entries),
+                "ambiguous_native_entries": ambiguous_native_entries,
+                "malformed_native_paths": malformed_native_paths,
+                "duplicate_zip_entries": duplicate_zip_entries,
+                "unsafe_zip_entries": unsafe_zip_entries,
                 "abis": present_abis,
                 "abi_library_counts": dict(sorted(abi_counts.items())),
                 "native_libraries": native_libraries,
@@ -251,6 +294,8 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             "limitations": [
                 "Static inspection does not prove runtime compatibility.",
                 "Manifest metadata is extracted from Android binary XML; unsupported chunk types are ignored.",
+                "DEX enumeration follows root-level Android multidex filenames; split APK sets must be inspected together by the caller.",
+                "Duplicate and suspicious ZIP member paths are reported; this tool does not extract APK members to the host filesystem.",
                 "String-valued process references are resolved from resources.arsc when present; complex, sparse and offset16 resource entries are not resolved.",
                 "DT_NEEDED dependencies, JNI calls, dynamic loading and split delivery are not fully resolved.",
                 "An ABI match does not imply Android framework or device-service compatibility.",

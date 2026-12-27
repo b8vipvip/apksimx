@@ -58,6 +58,10 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 | Service / Receiver / Activity 次级进程调度 | 待开发 | 不宣称完整组件多进程支持 |
 | isolatedProcess 独立 UID 隔离 | 不支持 | 未实现真实独立 UID 前保持 unsupported |
 
+## APK ZIP / DEX 结构诊断
+
+静态检查只将 APK 根目录中的 `classes.dex`、`classes2.dex` 等标准 multidex 成员计入 DEX 数量；会报告重复 ZIP 成员、绝对路径/父目录穿越/反斜杠/盘符路径，以及不符合 `lib/<known-abi>/<filename>.so` 结构的 native 路径。重复 native 路径不会被任意选取进入依赖图。该检查不解压成员到宿主文件系统，也不代替对 split APK 集合的完整检查。
+
 ## 主机 ARM64 静态诊断
 
 使用 `apksimx-host-check --pretty` 查看宿主候选环境。报告分别记录 binfmt_misc 目录可列出状态、全局开关（`binfmt_misc_status`）和单条 ARM64 注册的启用状态。只有全局及单条开关均启用且解释器路径为绝对路径时，才会报告未验证的 binfmt 候选；全局状态缺失、无法读取或格式异常时，不推断自动执行能力。QEMU 命令存在也仅代表显式执行候选，不证明 JNI 或原生库兼容。
