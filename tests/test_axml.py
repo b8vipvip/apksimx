@@ -512,11 +512,8 @@ def test_resolves_simple_string_resources_from_sparse_and_offset16_type_chunks(l
 def test_rejects_resource_type_with_conflicting_sparse_and_offset16_flags():
     resource_id = 0x7F010000
     table = bytearray(resource_table_string(resource_id, "com.example.app:split", layout="sparse"))
-    # The type chunk starts after the global pool and package header/type/key pools.
-    global_pool_size = struct.unpack_from("<I", table, 16)[0]
-    package_start = 12 + global_pool_size
-    type_offset = struct.unpack_from("<I", table, package_start + 268)[0]
-    type_start = package_start + type_offset
+    # Locate the synthetic type chunk by its unique chunk header.
+    type_start = table.index(struct.pack("<HHI", 0x0201, 20, 40))
     table[type_start + 9] = 0x03
     with pytest.raises(AxmlError, match="cannot combine sparse and offset16"):
         parse_resource_table_string_values(bytes(table))
