@@ -89,7 +89,7 @@ def _parse_string_pool(chunk: bytes) -> list[str]:
         else:
             char_length, pos = _length16(chunk, pos)
             end = pos + char_length * 2
-            if end + 2 > strings_end or chunk[end:end + 2] != b"\\x00\\x00":
+            if end + 2 > strings_end or chunk[end:end + 2] != b"\x00\x00":
                 raise AxmlError("unterminated UTF-16 string")
             try:
                 result.append(chunk[pos:end].decode("utf-16le", errors="strict"))
