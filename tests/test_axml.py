@@ -57,15 +57,21 @@ def binary_xml(strings, elements):
 
 
 
-def resource_table_string(resource_id, value):
+def resource_table_string(resource_id, value, layout="dense", entry_index=0):
     global_pool = string_pool([value])
     type_pool = string_pool(["string"])
     key_pool = string_pool(["app_process"])
 
     type_chunk = bytearray(40)
     struct.pack_into("<HHI", type_chunk, 0, 0x0201, 20, 40)
-    struct.pack_into("<BBHII", type_chunk, 8, (resource_id >> 16) & 0xFF, 0, 0, 1, 24)
-    struct.pack_into("<I", type_chunk, 20, 0)
+    flags = {"dense": 0, "sparse": 0x01, "offset16": 0x02}[layout]
+    struct.pack_into("<BBHII", type_chunk, 8, (resource_id >> 16) & 0xFF, flags, 0, 1, 24)
+    if layout == "sparse":
+        struct.pack_into("<HH", type_chunk, 20, entry_index, 0)
+    elif layout == "offset16":
+        struct.pack_into("<H", type_chunk, 20, 0)
+    else:
+        struct.pack_into("<I", type_chunk, 20, 0)
     struct.pack_into("<HHI", type_chunk, 24, 8, 0, 0)
     struct.pack_into("<HBBI", type_chunk, 32, 8, 0, 3, 0)
 
@@ -492,4 +498,35 @@ def test_base_manifest_reports_base_split_metadata():
         "is_feature_split": False,
         "config_for_split": None,
         "uses_splits": [],
+    }
+
+
+@pytest.mark.parametrize("layout", ["sparse", "offset16"])
+def test_resolves_simple_string_resources_from_sparse_and_offset16_type_chunks(layout):
+    resource_id = 0x7F010000
+    table = resource_table_string(resource_id, "com.example.app:split", layout=layout)
+    values = parse_resource_table_string_values(table)
+    assert values == {resource_id: "com.example.app:split"}
+
+
+def test_rejects_resource_type_with_conflicting_sparse_and_offset16_flags():
+    resource_id = 0x7F010000
+    table = bytearray(resource_table_string(resource_id, "com.example.app:split", layout="sparse"))
+    # Locate the synthetic type chunk by its unique chunk header.
+    type_start = table.index(struct.pack("<HHI", 0x0201, 20, 40))
+    table[type_start + 9] = 0x03
+    with pytest.raises(AxmlError, match="cannot combine sparse and offset16"):
+        parse_resource_table_string_values(bytes(table))
+
+
+def test_sparse_resource_entry_uses_declared_entry_index():
+    resource_id = 0x7F010000
+    table = resource_table_string(
+        resource_id,
+        "com.example.app:nonzero",
+        layout="sparse",
+        entry_index=7,
+    )
+    assert parse_resource_table_string_values(table) == {
+        resource_id + 7: "com.example.app:nonzero",
     }

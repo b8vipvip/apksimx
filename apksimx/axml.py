@@ -95,8 +95,9 @@ RES_TABLE_TYPE_TYPE = 0x0201
 def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
     """Resolve simple string resources from a compiled Android resource table.
 
-    Complex bags, sparse/offset16 type chunks and non-string values are skipped
-    deliberately; unresolved references remain visible to callers.
+    Complex bags and non-string values are skipped deliberately. Dense, sparse
+    and offset16 entry-offset tables are supported; unresolved references remain
+    visible to callers.
     """
     if len(data) < 12 or _u16(data, 0) != RES_TABLE_TYPE:
         raise AxmlError("not an Android resource table")
@@ -149,19 +150,37 @@ def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
                         config_is_default = not any(chunk[child + 24:child + 20 + config_size])
                     entry_count = _u32(chunk, child + 12)
                     entries_start = _u32(chunk, child + 16)
-                    if flags & 0x03:
-                        child += child_size
-                        continue
-                    if child_header + entry_count * 4 > child_size or entries_start > child_size:
+                    sparse = bool(flags & 0x01)
+                    offset16 = bool(flags & 0x02)
+                    if sparse and offset16:
+                        raise AxmlError("resource type cannot combine sparse and offset16 flags")
+                    offset_width = 4 if sparse else 2 if offset16 else 4
+                    offset_table_end = child_header + entry_count * offset_width
+                    if offset_table_end > child_size or entries_start > child_size or offset_table_end > entries_start:
                         raise AxmlError("invalid resource type entry offsets")
                     full_type_id = type_id + type_id_offset
                     if not 0 < full_type_id <= 0xFF:
                         child += child_size
                         continue
-                    for entry_index in range(entry_count):
-                        relative = _u32(chunk, child + child_header + entry_index * 4)
-                        if relative == NO_INDEX:
-                            continue
+                    for offset_index in range(entry_count):
+                        offset_pos = child + child_header + offset_index * offset_width
+                        if sparse:
+                            entry_index = _u16(chunk, offset_pos)
+                            relative_units = _u16(chunk, offset_pos + 2)
+                            if relative_units == 0xFFFF:
+                                continue
+                            relative = relative_units * 4
+                        elif offset16:
+                            entry_index = offset_index
+                            relative_units = _u16(chunk, offset_pos)
+                            if relative_units == 0xFFFF:
+                                continue
+                            relative = relative_units * 4
+                        else:
+                            entry_index = offset_index
+                            relative = _u32(chunk, offset_pos)
+                            if relative == NO_INDEX:
+                                continue
                         entry_pos = child + entries_start + relative
                         if entry_pos + 8 > child + child_size:
                             raise AxmlError("resource entry outside type chunk")
