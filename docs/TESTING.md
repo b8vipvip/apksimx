@@ -4,6 +4,8 @@
 
 ### 1. 静态 APK 检查
 - APK hash 可复现。
+- DEX 只统计根目录标准 multidex 文件名；重复 ZIP 成员、危险路径和异常 native 路径必须明确报告。
+- 重复 native 路径不得任意选择一个副本进入依赖图。
 - Manifest、DEX、ELF、ABI、依赖库清单完整。
 - 对每个 finding 提供证据与风险级别。
 - 对 split APK 检查缺失 split 和 ABI split。

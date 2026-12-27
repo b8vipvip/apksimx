@@ -174,3 +174,61 @@ def test_native_dependency_graph_does_not_guess_between_duplicate_sonames():
         "matches": ["lib/arm64-v8a/libone.so", "lib/arm64-v8a/libtwo.so"],
     }]
     assert consumer["external_dependency_candidates"] == ["libnot-packaged.so"]
+
+
+def test_dex_enumeration_requires_root_android_multidex_names(tmp_path):
+    apk = tmp_path / "dex-layout.apk"
+    make_apk(apk, {
+        "classes.dex": b"one",
+        "classes2.dex": b"two",
+        "classes10.dex": b"ten",
+        "classes1.dex": b"invalid suffix",
+        "classes02.dex": b"leading zero",
+        "classesfoo.dex": b"not multidex",
+        "assets/classes3.dex": b"nested asset",
+    })
+    report = inspect_apk(str(apk))
+    assert report["apk"]["dex_files"] == ["classes.dex", "classes10.dex", "classes2.dex"]
+    assert report["apk"]["dex_count"] == 3
+
+
+def test_duplicate_zip_members_are_reported_and_duplicate_native_paths_excluded(tmp_path):
+    apk = tmp_path / "duplicate.apk"
+    with zipfile.ZipFile(apk, "w") as archive:
+        archive.writestr("classes.dex", b"dex")
+        archive.writestr("lib/x86_64/libsame.so", elf_header(62))
+        archive.writestr("lib/x86_64/libsame.so", b"not-the-same-library")
+    report = inspect_apk(str(apk))
+    assert report["apk"]["duplicate_zip_entries"] == ["lib/x86_64/libsame.so"]
+    assert report["apk"]["ambiguous_native_entries"] == ["lib/x86_64/libsame.so"]
+    assert report["apk"]["native_library_count"] == 0
+    assert any(item["code"] == "duplicate_zip_entries" for item in report["findings"])
+
+
+@pytest.mark.parametrize("member", [
+    "../escape.txt",
+    "/absolute.txt",
+    "C:/drive.txt",
+    "assets\\\\windows-path.txt",
+    "assets/../escape.txt",
+])
+def test_suspicious_zip_member_paths_are_reported(tmp_path, member):
+    apk = tmp_path / "suspicious.apk"
+    make_apk(apk, {member: b"data"})
+    report = inspect_apk(str(apk))
+    assert member in report["apk"]["unsafe_zip_entries"]
+    assert any(item["code"] == "unsafe_zip_paths" for item in report["findings"])
+
+
+def test_malformed_native_library_layout_is_reported(tmp_path):
+    apk = tmp_path / "bad-native-layout.apk"
+    make_apk(apk, {
+        "lib/unknown/libsample.so": elf_header(62),
+        "lib/x86_64/nested/libsample.so": elf_header(62),
+    })
+    report = inspect_apk(str(apk))
+    assert report["apk"]["malformed_native_paths"] == [
+        "lib/unknown/libsample.so",
+        "lib/x86_64/nested/libsample.so",
+    ]
+    assert any(item["code"] == "malformed_native_paths" for item in report["findings"])
