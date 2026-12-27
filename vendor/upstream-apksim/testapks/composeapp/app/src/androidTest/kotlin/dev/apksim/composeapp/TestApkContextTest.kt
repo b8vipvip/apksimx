@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,7 +65,7 @@ class TestApkContextTest {
     val externalRoot = Environment.getExternalStorageDirectory().canonicalFile.toPath()
     assertTrue(externalFiles!!.canonicalFile.toPath().startsWith(externalRoot))
     assertTrue(externalCache!!.canonicalFile.toPath().startsWith(externalRoot))
-    assertTrue(externalFiles.canonicalPath.contains("/Android/data/" + target.packageName + "/files"))
+    assertTrue(externalFiles.path.contains("/Android/data/" + target.packageName + "/files"))
   }
 
   @Test
