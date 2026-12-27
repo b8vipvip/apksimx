@@ -137,7 +137,6 @@ def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
 
     global_strings: list[str] = []
     result: dict[int, str] = {}
-    default_resources: set[int] = set()
     offset = table_header
     packages_seen = 0
     while offset + 8 <= table_size:
@@ -225,10 +224,11 @@ def parse_resource_table_string_values(data: bytes) -> dict[int, str]:
                         if value_size < 8 or value_type != 0x03 or value_data >= len(global_strings):
                             continue
                         resource_id = (package_id << 24) | (full_type_id << 16) | entry_index
-                        if resource_id not in result or config_is_default or resource_id not in default_resources:
-                            result[resource_id] = global_strings[value_data]
-                            if config_is_default:
-                                default_resources.add(resource_id)
+                        # A single non-default locale/density/night-mode value is not a safe
+                        # substitute for Android's default configuration. Do not guess.
+                        if not config_is_default:
+                            continue
+                        result[resource_id] = global_strings[value_data]
                 child += child_size
             packages_seen += 1
         offset += chunk_size

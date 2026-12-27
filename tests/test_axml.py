@@ -98,7 +98,8 @@ def resource_table_string(resource_id, value, layout="dense", entry_index=0):
 
 
 def resource_table_string_with_variant(resource_id, default_value, variant_value):
-    global_pool = string_pool([default_value, variant_value])
+    values = [variant_value] if default_value is None else [default_value, variant_value]
+    global_pool = string_pool(values)
     type_pool = string_pool(["string"])
     key_pool = string_pool(["app_process"])
 
@@ -117,9 +118,9 @@ def resource_table_string_with_variant(resource_id, default_value, variant_value
         struct.pack_into("<HBBI", chunk, entries_start + 8, 8, 0, 3, value_index)
         return bytes(chunk)
 
-    default_chunk = type_chunk(0)
-    variant_chunk = type_chunk(1, localized=True)
-    package_size = 288 + len(type_pool) + len(key_pool) + len(variant_chunk) + len(default_chunk)
+    default_chunk = type_chunk(0) if default_value is not None else None
+    variant_chunk = type_chunk(0 if default_value is None else 1, localized=True)
+    package_size = 288 + len(type_pool) + len(key_pool) + len(variant_chunk) + (len(default_chunk) if default_chunk else 0)
     package = bytearray(package_size)
     struct.pack_into("<HHI", package, 0, 0x0200, 288, package_size)
     struct.pack_into("<I", package, 8, (resource_id >> 24) & 0xFF)
@@ -134,7 +135,8 @@ def resource_table_string_with_variant(resource_id, default_value, variant_value
     cursor = key_offset + len(key_pool)
     package[cursor:cursor + len(variant_chunk)] = variant_chunk
     cursor += len(variant_chunk)
-    package[cursor:cursor + len(default_chunk)] = default_chunk
+    if default_chunk is not None:
+        package[cursor:cursor + len(default_chunk)] = default_chunk
     body = global_pool + bytes(package)
     return struct.pack("<HHII", 0x0002, 12, 12 + len(body), 1) + body
 
@@ -627,3 +629,32 @@ def test_rejects_truncated_extended_utf16_length_prefix():
     struct.pack_into("<H", pool, 32, 0x8000)
     with pytest.raises(AxmlError, match="truncated 16-bit field"):
         parse_binary_manifest(_replace_pool_chunk(b"", bytes(pool)))
+
+
+def test_non_default_only_resource_is_not_used_as_default_fallback():
+    resource_id = 0x7F010000
+    table = resource_table_string_with_variant(resource_id, None, "localized-value")
+    assert parse_resource_table_string_values(table) == {}
+
+
+def test_manifest_keeps_non_default_only_process_resource_unresolved():
+    resource_id = 0x7F010000
+    strings = [
+        "manifest", "package", "com.example.app",
+        "service", "name", "com.example.SyncService", "process", "@string/app_process",
+    ]
+    manifest = binary_xml(strings, [
+        ("manifest", [("package", "com.example.app")]),
+        ("service", [
+            ("name", "com.example.SyncService"),
+            ("process", resource_id, "reference", "@string/app_process"),
+        ]),
+    ])
+    result = parse_binary_manifest(
+        manifest,
+        resource_table_string_with_variant(resource_id, None, "com.example.app:localized"),
+    )
+    service = next(item for item in result["components"] if item["type"] == "service")
+    assert service["resolved_process"] is None
+    assert result["unresolved_process_references"] == ["@0x7f010000"]
+    assert result["process_resolution_complete"] is False
