@@ -226,6 +226,7 @@ def test_resolves_versioned_export_from_verdef():
 def test_rejects_version_table_outside_loadable_segment():
     data = bytearray(make_elf64_stripped_with_gnu_hash())
     struct.pack_into("<Q", data, 120 + 32, 128)
+    struct.pack_into("<Q", data, 120 + 40, 128)
     entries = [
         (5, 0x400200), (10, 12), (6, 0x400100), (11, 24),
         (0x6FFFFEF5, 0x400300), (0x6FFFFFF0, 0x500000), (0, 0),
