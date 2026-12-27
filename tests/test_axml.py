@@ -57,15 +57,21 @@ def binary_xml(strings, elements):
 
 
 
-def resource_table_string(resource_id, value):
+def resource_table_string(resource_id, value, layout="dense"):
     global_pool = string_pool([value])
     type_pool = string_pool(["string"])
     key_pool = string_pool(["app_process"])
 
     type_chunk = bytearray(40)
     struct.pack_into("<HHI", type_chunk, 0, 0x0201, 20, 40)
-    struct.pack_into("<BBHII", type_chunk, 8, (resource_id >> 16) & 0xFF, 0, 0, 1, 24)
-    struct.pack_into("<I", type_chunk, 20, 0)
+    flags = {"dense": 0, "sparse": 0x01, "offset16": 0x02}[layout]
+    struct.pack_into("<BBHII", type_chunk, 8, (resource_id >> 16) & 0xFF, flags, 0, 1, 24)
+    if layout == "sparse":
+        struct.pack_into("<HH", type_chunk, 20, 0, 0)
+    elif layout == "offset16":
+        struct.pack_into("<H", type_chunk, 20, 0)
+    else:
+        struct.pack_into("<I", type_chunk, 20, 0)
     struct.pack_into("<HHI", type_chunk, 24, 8, 0, 0)
     struct.pack_into("<HBBI", type_chunk, 32, 8, 0, 3, 0)
 
@@ -493,3 +499,24 @@ def test_base_manifest_reports_base_split_metadata():
         "config_for_split": None,
         "uses_splits": [],
     }
+
+
+@pytest.mark.parametrize("layout", ["sparse", "offset16"])
+def test_resolves_simple_string_resources_from_sparse_and_offset16_type_chunks(layout):
+    resource_id = 0x7F010000
+    table = resource_table_string(resource_id, "com.example.app:split", layout=layout)
+    values = parse_resource_table_string_values(table)
+    assert values == {resource_id: "com.example.app:split"}
+
+
+def test_rejects_resource_type_with_conflicting_sparse_and_offset16_flags():
+    resource_id = 0x7F010000
+    table = bytearray(resource_table_string(resource_id, "com.example.app:split", layout="sparse"))
+    # The type chunk starts after the global pool and package header/type/key pools.
+    global_pool_size = struct.unpack_from("<I", table, 4)[0] - 12
+    package_start = 12 + global_pool_size
+    type_offset = struct.unpack_from("<I", table, package_start + 268)[0]
+    type_start = package_start + type_offset
+    table[type_start + 9] = 0x03
+    with pytest.raises(AxmlError, match="cannot combine sparse and offset16"):
+        parse_resource_table_string_values(bytes(table))
