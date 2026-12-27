@@ -57,6 +57,10 @@ class TestApkContextTest {
       target.dataDir.canonicalFile, testApk.dataDir.canonicalFile)
     assertEquals(testApk.dataDir.absolutePath, testApk.applicationInfo.dataDir)
     assertTrue(
+      "test APK data root is not explicitly isolated: " + testApk.dataDir.canonicalPath,
+      testApk.dataDir.name == "instrumentation-" + testApk.packageName + "-dataDir"
+    )
+    assertTrue(
       "test APK code path is not an APK path: " + testApk.packageCodePath,
       testApk.packageCodePath.endsWith(".apk")
     )
