@@ -62,6 +62,10 @@ APKSIMX 面向服务器 / Linux Docker 场景，研究并实现 APKSIM 的兼容
 
 除读取 ELF machine 外，检查器还会交叉核对 native 文件所在的 `lib/<abi>/` 目录、ELF machine 映射、ELF32/ELF64 class 和 Android ABI 所要求的小端字节序。目录与 ELF 不匹配、未知 machine 和 class/endianness 异常分别报告，避免只凭 ZIP 目录名称推断实际架构。
 
+## AXML String Pool 严格校验
+
+AXML UTF-8/UTF-16 string pool 校验 header、offset table、字符串数据区边界、长度前缀、编码长度与 NUL 终止符；畸形编码统一转换为可定位的 AxmlError。Typed attribute 的 value header、raw string index 和 typed string index 也执行边界校验，避免异常输入被静默降级。
+
 ## resources.arsc 稀疏资源条目
 
 资源表字符串解析支持 dense、sparse 与 offset16 三种 type entry offset 布局，并对互斥标志、偏移表边界和 entry 范围执行 fail-closed 校验。复杂 bag、非字符串资源及非默认配置选择仍保留为明确限制；无法解析的 Manifest 资源引用不会被猜测替代。

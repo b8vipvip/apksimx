@@ -26,8 +26,12 @@ def _u32(data: bytes, offset: int) -> int:
 
 
 def _length8(data: bytes, offset: int) -> tuple[int, int]:
+    if offset < 0 or offset >= len(data):
+        raise AxmlError("truncated UTF-8 string length")
     first = data[offset]
     if first & 0x80:
+        if offset + 2 > len(data):
+            raise AxmlError("truncated extended UTF-8 string length")
         return ((first & 0x7F) << 8) | data[offset + 1], offset + 2
     return first, offset + 1
 
@@ -42,31 +46,55 @@ def _length16(data: bytes, offset: int) -> tuple[int, int]:
 def _parse_string_pool(chunk: bytes) -> list[str]:
     if len(chunk) < 28:
         raise AxmlError("truncated string pool")
+    header_size = _u16(chunk, 2)
+    chunk_size = _u32(chunk, 4)
     string_count = _u32(chunk, 8)
+    style_count = _u32(chunk, 12)
     flags = _u32(chunk, 16)
     strings_start = _u32(chunk, 20)
-    if 28 + string_count * 4 > len(chunk) or strings_start > len(chunk):
+    styles_start = _u32(chunk, 24)
+    offsets_start = header_size
+    offsets_end = offsets_start + string_count * 4 + style_count * 4
+    strings_end = styles_start if styles_start else chunk_size
+    if (
+        header_size < 28
+        or chunk_size != len(chunk)
+        or offsets_end > chunk_size
+        or strings_start < offsets_end
+        or strings_start > strings_end
+        or strings_end > chunk_size
+        or (styles_start and styles_start < strings_start)
+    ):
         raise AxmlError("invalid string pool offsets")
     utf8 = bool(flags & 0x100)
     result = []
     for index in range(string_count):
-        relative = _u32(chunk, 28 + index * 4)
+        relative = _u32(chunk, offsets_start + index * 4)
         pos = strings_start + relative
-        if pos >= len(chunk):
+        if pos < strings_start or pos >= strings_end:
             raise AxmlError("string offset outside pool")
         if utf8:
-            _, pos = _length8(chunk, pos)  # UTF-16 code-unit length
+            utf16_length, pos = _length8(chunk, pos)
             byte_length, pos = _length8(chunk, pos)
             end = pos + byte_length
-            if end >= len(chunk):
+            if end >= strings_end or chunk[end] != 0:
                 raise AxmlError("unterminated UTF-8 string")
-            result.append(chunk[pos:end].decode("utf-8", errors="strict"))
+            try:
+                value = chunk[pos:end].decode("utf-8", errors="strict")
+            except UnicodeDecodeError as exc:
+                raise AxmlError("invalid UTF-8 string in pool") from exc
+            if len(value.encode("utf-16le")) // 2 != utf16_length:
+                raise AxmlError("UTF-8 string UTF-16 length mismatch")
+            result.append(value)
         else:
             char_length, pos = _length16(chunk, pos)
             end = pos + char_length * 2
-            if end + 2 > len(chunk):
+            if end + 2 > strings_end or chunk[end:end + 2] != b"\\x00\\x00":
                 raise AxmlError("unterminated UTF-16 string")
-            result.append(chunk[pos:end].decode("utf-16le", errors="strict"))
+            try:
+                result.append(chunk[pos:end].decode("utf-16le", errors="strict"))
+            except UnicodeDecodeError as exc:
+                raise AxmlError("invalid UTF-16 string in pool") from exc
     return result
 
 
@@ -250,11 +278,19 @@ def parse_binary_manifest(data: bytes, resources_arsc: bytes | None = None) -> d
                     raise AxmlError("truncated attribute")
                 attr_name_index = _u32(chunk, pos + 4)
                 raw_index = _u32(chunk, pos + 8)
+                value_size = _u16(chunk, pos + 12)
+                value_res0 = chunk[pos + 14]
                 value_type = chunk[pos + 15]
                 value_data = _u32(chunk, pos + 16)
+                if value_size < 8 or value_res0 != 0:
+                    raise AxmlError("invalid typed attribute value header")
                 if attr_name_index >= len(strings):
                     raise AxmlError("attribute name index outside string pool")
+                if raw_index != NO_INDEX and raw_index >= len(strings):
+                    raise AxmlError("attribute raw string index outside string pool")
                 attr_name = strings[attr_name_index]
+                if value_type == 0x03 and value_data >= len(strings):
+                    raise AxmlError("typed attribute string index outside string pool")
                 if value_type in (0x01, 0x02):
                     # Keep the typed resource ID for resources.arsc lookup; raw text may only be "@string/name".
                     value: Any = _typed_value(value_type, value_data, strings)
