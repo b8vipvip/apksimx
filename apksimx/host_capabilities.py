@@ -14,18 +14,37 @@ from pathlib import Path
 from typing import Callable
 
 
+def _list_binfmt(root: Path) -> list[Path] | None:
+    try:
+        return sorted(root.iterdir())
+    except OSError:
+        return None
+
+
+def _read_binfmt_status(root: Path) -> str:
+    """Distinguish the global kernel switch from per-registration state."""
+    try:
+        status = (root / "status").read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "missing"
+    except (OSError, UnicodeError):
+        return "unreadable"
+    return status if status in {"enabled", "disabled"} else "invalid"
+
+
 def scan_arm64_binfmt(root: Path) -> list[dict[str, object]]:
     """Read the Linux binfmt_misc ARM64 registrations without requiring root."""
-    try:
-        children = sorted(root.iterdir())
-    except OSError:
-        return []
+    return _scan_registrations(_list_binfmt(root) or [])
 
+
+def _scan_registrations(children: list[Path]) -> list[dict[str, object]]:
     entries: list[dict[str, object]] = []
     for entry in children:
-        if entry.name in {"register", "status"} or not entry.is_file():
+        if entry.name in {"register", "status"}:
             continue
         try:
+            if not entry.is_file():
+                continue
             lines = entry.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError):
             continue
@@ -46,6 +65,7 @@ def scan_arm64_binfmt(root: Path) -> list[dict[str, object]]:
                 "name": entry.name,
                 "enabled": bool(lines and lines[0].strip() == "enabled"),
                 "interpreter": interpreter,
+                "interpreter_path_absolute": interpreter.startswith("/"),
                 "flags": flags,
                 "fix_binary": "F" in flags,
             }
@@ -61,8 +81,19 @@ def inspect_host(
 ) -> dict[str, object]:
     """Classify *candidates*, not proof of working ARM64/JNI execution."""
     arch = (machine if machine is not None else platform.machine()).strip().lower()
-    entries = scan_arm64_binfmt(binfmt_root)
-    enabled = [entry for entry in entries if entry["enabled"]]
+    children = _list_binfmt(binfmt_root)
+    status = _read_binfmt_status(binfmt_root)
+    entries = _scan_registrations(children or [])
+    # A registered interpreter may still be globally disabled, and an
+    # unreadable/malformed status is not evidence that automatic execution works.
+    for entry in entries:
+        if not entry["enabled"] or not entry["interpreter_path_absolute"] or status == "disabled":
+            entry["effective_enabled"] = False
+        elif status == "enabled":
+            entry["effective_enabled"] = True
+        else:
+            entry["effective_enabled"] = None
+    enabled = [entry for entry in entries if entry["effective_enabled"] is True]
     qemu = which("qemu-aarch64") or which("qemu-aarch64-static")
     native = arch in {"aarch64", "arm64"}
     if native:
@@ -77,7 +108,8 @@ def inspect_host(
     return {
         "host_arch": arch,
         "native_arm64_host": native,
-        "binfmt_misc_readable": binfmt_root.is_dir(),
+        "binfmt_misc_readable": children is not None,
+        "binfmt_misc_status": status,
         "arm64_binfmt_registrations": entries,
         "qemu_aarch64_command": qemu,
         "arm64_execution_candidate": candidate,
