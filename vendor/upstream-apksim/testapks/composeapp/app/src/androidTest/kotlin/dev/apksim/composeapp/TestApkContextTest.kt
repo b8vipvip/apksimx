@@ -55,6 +55,8 @@ class TestApkContextTest {
     val testApk = instrumentation.context
     assertNotEquals("test APK and target APK have separate data roots",
       target.dataDir.canonicalFile, testApk.dataDir.canonicalFile)
+    assertEquals(testApk.dataDir.absolutePath, testApk.applicationInfo.dataDir)
+    assertTrue("test APK code path identifies its installed APK", testApk.packageCodePath.endsWith(".apk"))
     assertNotEquals("test APK and target APK have separate files directories",
       target.filesDir.canonicalFile, testApk.filesDir.canonicalFile)
     assertTrue("test APK files are beneath its own data root",
