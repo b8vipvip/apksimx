@@ -7,10 +7,13 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.res.AssetManager;
 import android.os.Bundle;
+import java.io.File;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -145,7 +148,7 @@ final class LiveInstrumentation {
     Loader loader = helper == null ? new Loader(classes)
         : new Loader(classes, AppClasses.isolated(helper.apk()));
     Context base = RuntimeEnvironment.getApplication();
-    PackageContext context = new PackageContext(base, pkg.pkg(), loader, assets(pkg.apk()));
+    PackageContext context = new PackageContext(base, pkg.pkg(), loader, assets(pkg.apk()), pkg.apk().toString());
     this.context = context;
     Instrumentation instr = (Instrumentation) loader.loadClass(component.getClassName()).getDeclaredConstructor().newInstance();
     BY_INSTANCE.put(instr, this);
@@ -269,12 +272,24 @@ final class LiveInstrumentation {
     private final String pkg;
     private final ClassLoader loader;
     private final AssetManager assets;
+    private final File dataDir;
+    private final String sourceDir;
 
-    PackageContext(Context base, String pkg, ClassLoader loader, AssetManager assets) {
+    PackageContext(Context base, String pkg, ClassLoader loader, AssetManager assets, String sourceDir) throws IOException {
       super(base);
+      if (pkg == null || !pkg.matches("[A-Za-z0-9_.]+")) throw new IOException("invalid instrumentation package name");
       this.pkg = pkg;
       this.loader = loader;
       this.assets = assets;
+      this.sourceDir = sourceDir;
+      // Instrumentation is a separately installed package on Android. Robolectric's test Context is backed by the
+      // target Application, so ContextWrapper would otherwise leak every internal app-data path from the target.
+      // Keep the helper package's data beside this run's target data slot; the instance scratch lifecycle owns cleanup.
+      Path targetData = base.getDataDir().toPath();
+      Path parent = targetData.getParent();
+      if (parent == null) throw new IOException("target app data directory has no parent");
+      this.dataDir = parent.resolve(pkg + "-dataDir").toFile();
+      Files.createDirectories(this.dataDir.toPath());
     }
 
     @Override
@@ -285,6 +300,115 @@ final class LiveInstrumentation {
     @Override
     public String getOpPackageName() {
       return pkg;
+    }
+
+    private File directory(String name) {
+      File dir = new File(dataDir, name);
+      if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+        throw new IllegalStateException("cannot create instrumentation package directory: " + dir);
+      }
+      return dir;
+    }
+
+    @Override
+    public File getDataDir() {
+      return dataDir;
+    }
+
+    @Override
+    public File getFilesDir() {
+      return directory("files");
+    }
+
+    @Override
+    public File getCacheDir() {
+      return directory("cache");
+    }
+
+    @Override
+    public File getCodeCacheDir() {
+      return directory("code_cache");
+    }
+
+    @Override
+    public File getNoBackupFilesDir() {
+      return directory("no_backup");
+    }
+
+    @Override
+    public File getDatabasePath(String name) {
+      return new File(directory("databases"), name);
+    }
+
+    @Override
+    public File getDir(String name, int mode) {
+      if (name == null || name.isBlank() || name.contains("/") || name.equals(".") || name.equals("..")) {
+        throw new IllegalArgumentException("invalid app directory name");
+      }
+      return directory("app_" + name);
+    }
+
+    private File externalDirectory(String category, String type) {
+      File root = new File(android.os.Environment.getExternalStorageDirectory(),
+          "Android/data/" + pkg + "/" + category);
+      if (type != null && !type.isBlank()) {
+        File typed = new File(root, type);
+        try {
+          if (!typed.toPath().normalize().startsWith(root.toPath().normalize())) {
+            throw new IllegalArgumentException("invalid external directory type");
+          }
+        } catch (java.nio.file.InvalidPathException e) {
+          throw new IllegalArgumentException("invalid external directory type", e);
+        }
+        root = typed;
+      }
+      if (!root.isDirectory() && !root.mkdirs() && !root.isDirectory()) {
+        throw new IllegalStateException("cannot create instrumentation external directory: " + root);
+      }
+      return root;
+    }
+
+    @Override
+    public File getExternalFilesDir(String type) {
+      return externalDirectory("files", type);
+    }
+
+    @Override
+    public File[] getExternalFilesDirs(String type) {
+      return new File[] {getExternalFilesDir(type)};
+    }
+
+    @Override
+    public File getExternalCacheDir() {
+      return externalDirectory("cache", null);
+    }
+
+    @Override
+    public File[] getExternalCacheDirs() {
+      return new File[] {getExternalCacheDir()};
+    }
+
+    @Override
+    public android.content.pm.ApplicationInfo getApplicationInfo() {
+      android.content.pm.ApplicationInfo info = new android.content.pm.ApplicationInfo(super.getApplicationInfo());
+      info.packageName = pkg;
+      info.dataDir = dataDir.getAbsolutePath();
+      info.deviceProtectedDataDir = new File(dataDir.getParentFile(), "user_de/" + pkg).getAbsolutePath();
+      if (sourceDir != null) {
+        info.sourceDir = sourceDir;
+        info.publicSourceDir = sourceDir;
+      }
+      return info;
+    }
+
+    @Override
+    public String getPackageCodePath() {
+      return sourceDir != null ? sourceDir : super.getPackageCodePath();
+    }
+
+    @Override
+    public String getPackageResourcePath() {
+      return getPackageCodePath();
     }
 
     @Override
