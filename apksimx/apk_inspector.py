@@ -24,7 +24,7 @@ ABI_MACHINES = {
     "x86_64": (62, "ELF64"),
 }
 MACHINE_NAMES = {machine: abi for abi, (machine, _) in ABI_MACHINES.items()}
-DEX_MEMBER_RE = re.compile(r"^classes(?:[2-9][0-9]*)?\.dex$")
+DEX_MEMBER_RE = re.compile(r"^classes(?:[2-9]|[1-9][0-9]+)?\.dex$")
 
 
 class ApkInspectionError(Exception):
@@ -240,7 +240,7 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
                 "code": "malformed_native_paths",
                 "message": f"{len(malformed_native_paths)} native library paths do not match lib/<known-abi>/<filename>.so.",
             })
-        if not native_entries:
+        if not all_native_entries:
             findings.append({
                 "severity": "info",
                 "code": "no_native_libraries",
