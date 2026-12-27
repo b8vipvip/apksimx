@@ -406,7 +406,8 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
             if p_filesz > p_memsz:
                 raise ValueError("ELF segment file size exceeds memory size")
             if p_offset > len(data) or p_filesz > len(data) - p_offset:
-                raise ValueError(f"ELF {"dynamic" if p_type == 2 else "loadable"} segment exceeds file bounds")
+                label = "dynamic" if p_type == 2 else "loadable"
+                raise ValueError(f"ELF {label} segment exceeds file bounds")
             if p_align not in (0, 1):
                 if p_align & (p_align - 1):
                     raise ValueError("ELF segment alignment is not a power of two")
