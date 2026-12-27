@@ -7,10 +7,11 @@ def make_elf64_with_needed(name=b"libc.so"):
     data = bytearray(768)
     data[:4] = bytes((127, 69, 76, 70))
     data[4:6] = bytes((2, 1))
+    struct.pack_into("<H", data, 52, 64)
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 32, 64)
     struct.pack_into("<HH", data, 54, 56, 2)
-    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 128, 128, 4096)
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 128, 128, 1)
     struct.pack_into("<IIQQQQQQ", data, 120, 2, 4, 256, 0x3fff80, 0, 48, 48, 8)
     struct.pack_into("<qQ", data, 256, 1, 1)
     struct.pack_into("<qQ", data, 272, 5, 0x400040)
@@ -41,6 +42,7 @@ import pytest
 def test_rejects_program_header_table_outside_file():
     data = bytearray(64)
     data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 52, 64)
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 32, 0x1000)
     struct.pack_into("<HH", data, 54, 56, 1)
@@ -51,6 +53,7 @@ def test_rejects_program_header_table_outside_file():
 def test_rejects_dynamic_segment_outside_file():
     data = bytearray(256)
     data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 52, 64)
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 32, 64)
     struct.pack_into("<HH", data, 54, 56, 1)
@@ -62,6 +65,7 @@ def test_rejects_dynamic_segment_outside_file():
 def make_elf64_with_dynamic_symbols():
     data = bytearray(768)
     data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 52, 64)
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 40, 512)
     struct.pack_into("<HH", data, 58, 64, 3)
@@ -103,11 +107,12 @@ def test_rejects_dynamic_symbol_table_outside_file():
 def make_elf64_stripped_with_gnu_hash():
     data = bytearray(1536)
     data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 52, 64)
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 32, 64)
     struct.pack_into("<HH", data, 54, 56, 2)
     # PT_LOAD maps virtual addresses starting at 0x400000 to file offset 512.
-    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 1024, 1024, 4096)
+    struct.pack_into("<IIQQQQQQ", data, 64, 1, 4, 512, 0x400000, 0, 1024, 1024, 1)
     # PT_DYNAMIC is stored at file offset 256.
     struct.pack_into("<IIQQQQQQ", data, 120, 2, 6, 256, 0x3fff00, 0, 96, 96, 8)
     dynamic = [
@@ -234,6 +239,7 @@ def test_rejects_version_table_outside_loadable_segment():
 def make_elf64_with_dynamic_metadata():
     data = bytearray(1024)
     data[:6] = bytes((127, 69, 76, 70, 2, 1))
+    struct.pack_into("<H", data, 52, 64)
     struct.pack_into("<H", data, 18, 183)
     struct.pack_into("<Q", data, 32, 64)
     struct.pack_into("<HH", data, 54, 56, 2)
