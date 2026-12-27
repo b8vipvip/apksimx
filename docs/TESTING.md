@@ -17,6 +17,7 @@
 - Framework API 明确区分 supported / partial / unsupported。
 - Manifest 组件解析与注册。
 - Provider authority、初始化顺序和权限。
+- ELF PT_LOAD/PT_DYNAMIC 文件边界、filesz/memsz、alignment 同余和 DT_NULL 终止符必须有负向回归测试。
 - ELF metadata 解析与架构判定。
 - 所有异常都包含 session id 与可定位堆栈。
 
