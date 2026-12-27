@@ -374,12 +374,17 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
         phoff = struct.unpack(endian + "Q", data[32:40])[0]
         if len(data) < 58:
             raise ValueError("truncated ELF header")
+        ehsize = struct.unpack(endian + "H", data[52:54])[0]
         phentsize, phnum = struct.unpack(endian + "HH", data[54:58])
         phfmt, dynfmt = endian + "IIQQQQQQ", endian + "qQ"
     else:
         phoff = struct.unpack(endian + "I", data[28:32])[0]
+        ehsize = struct.unpack(endian + "H", data[40:42])[0]
         phentsize, phnum = struct.unpack(endian + "HH", data[42:46])
         phfmt, dynfmt = endian + "IIIIIIII", endian + "iI"
+    minimum_header_size = 64 if is64 else 52
+    if ehsize < minimum_header_size or ehsize > len(data):
+        raise ValueError("invalid ELF header size")
 
     phsize = struct.calcsize(phfmt)
     if phnum and phentsize < phsize:
@@ -394,12 +399,25 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
             raise ValueError("truncated ELF program header table")
         values = struct.unpack(phfmt, data[pos:pos + phsize])
         if is64:
-            p_type, _, p_offset, p_vaddr, _, p_filesz, _, _ = values
+            p_type, _, p_offset, p_vaddr, _, p_filesz, p_memsz, p_align = values
         else:
-            p_type, p_offset, p_vaddr, _, p_filesz, _, _, _ = values
+            p_type, p_offset, p_vaddr, _, p_filesz, p_memsz, _, p_align = values
+        if p_type in (1, 2):
+            if p_filesz > p_memsz:
+                raise ValueError("ELF segment file size exceeds memory size")
+            if p_offset > len(data) or p_filesz > len(data) - p_offset:
+                raise ValueError("ELF loadable segment exceeds file bounds")
+            if p_align not in (0, 1):
+                if p_align & (p_align - 1):
+                    raise ValueError("ELF segment alignment is not a power of two")
+                if p_offset % p_align != p_vaddr % p_align:
+                    raise ValueError("ELF segment offset and virtual address are incongruent")
         segments.append((p_type, p_offset, p_vaddr, p_filesz))
 
-    dynamic = next((s for s in segments if s[0] == 2), None)
+    dynamic_segments = [s for s in segments if s[0] == 2]
+    if len(dynamic_segments) > 1:
+        raise ValueError("ELF contains multiple PT_DYNAMIC segments")
+    dynamic = dynamic_segments[0] if dynamic_segments else None
     needed = []
     soname = None
     rpath = None
@@ -414,13 +432,15 @@ def inspect_elf(data: bytes) -> dict[str, Any]:
             raise ValueError("ELF dynamic segment has a partial entry")
         tags = []
         stop = dyn_offset + dyn_size
+        terminated = False
         for pos in range(dyn_offset, stop, entry_size):
-            if pos + entry_size > len(data):
-                break
             tag, value = struct.unpack(dynfmt, data[pos:pos + entry_size])
             if tag == 0:
+                terminated = True
                 break
             tags.append((tag, value))
+        if not terminated:
+            raise ValueError("ELF dynamic segment is missing DT_NULL terminator")
 
         dynamic_values: dict[int, int] = {}
         for tag, value in tags:
