@@ -1,8 +1,11 @@
 package dev.apksim.composeapp
 
+import android.os.Environment
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,4 +33,52 @@ class TestApkContextTest {
   fun itsPackageIsTheTestApks() {
     assertEquals(instrumentation.targetContext.packageName + ".test", instrumentation.context.packageName)
   }
+  @Test
+  fun appSpecificDirectoriesAreStableAndScopedToTheirPackage() {
+    val target = instrumentation.targetContext
+    val samePackage = target.createPackageContext(target.packageName, 0)
+    val internal = listOf(target.filesDir, target.cacheDir, target.codeCacheDir, target.noBackupFilesDir)
+    for (dir in internal) {
+      assertTrue("directory exists: " + dir, dir.isDirectory)
+      assertTrue(
+        dir.toString() + " is beneath " + target.dataDir,
+        dir.canonicalFile.toPath().startsWith(target.dataDir.canonicalFile.toPath())
+      )
+    }
+
+    assertEquals(target.filesDir.canonicalFile, samePackage.filesDir.canonicalFile)
+    assertEquals(target.cacheDir.canonicalFile, samePackage.cacheDir.canonicalFile)
+    assertEquals(target.codeCacheDir.canonicalFile, samePackage.codeCacheDir.canonicalFile)
+    assertEquals(target.noBackupFilesDir.canonicalFile, samePackage.noBackupFilesDir.canonicalFile)
+
+    val testApk = instrumentation.context
+    assertNotEquals("test APK and target APK have separate data roots",
+      target.dataDir.canonicalFile, testApk.dataDir.canonicalFile)
+    assertNotEquals("test APK and target APK have separate files directories",
+      target.filesDir.canonicalFile, testApk.filesDir.canonicalFile)
+
+    val externalFiles = target.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
+    val externalCache = target.externalCacheDir
+    assertNotNull("external files directory is mounted", externalFiles)
+    assertNotNull("external cache directory is mounted", externalCache)
+    val externalRoot = Environment.getExternalStorageDirectory().canonicalFile.toPath()
+    assertTrue(externalFiles!!.canonicalFile.toPath().startsWith(externalRoot))
+    assertTrue(externalCache!!.canonicalFile.toPath().startsWith(externalRoot))
+    assertTrue(externalFiles.canonicalPath.contains("/Android/data/" + target.packageName + "/files"))
+  }
+
+  @Test
+  fun appFilesCanBeWrittenAndReadThroughAnotherContextForTheSamePackage() {
+    val target = instrumentation.targetContext
+    val samePackage = target.createPackageContext(target.packageName, 0)
+    val marker = File(target.filesDir, "context-storage-contract.txt")
+    val value = "package=" + target.packageName + ";dataDir=" + target.dataDir.name
+    try {
+      marker.writeText(value)
+      assertEquals(value, File(samePackage.filesDir, marker.name).readText())
+    } finally {
+      marker.delete()
+    }
+  }
+
 }
