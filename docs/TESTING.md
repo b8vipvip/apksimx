@@ -8,7 +8,7 @@
 - 重复 native 路径不得任意选择一个副本进入依赖图。
 - Manifest、DEX、ELF、ABI、依赖库清单完整。
 - 对每个 finding 提供证据与风险级别。
-- 对 split APK 检查缺失 split 和 ABI split。
+- 对 split APK 提取 feature/configuration 关系及 uses-split 依赖；单个 split 输入必须提示完整集合待核对。
 
 ### 2. 单元与契约测试
 - Context 目录创建、可写性、生命周期、权限与隔离。

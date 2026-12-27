@@ -232,3 +232,28 @@ def test_malformed_native_library_layout_is_reported(tmp_path):
         "lib/x86_64/nested/libsample.so",
     ]
     assert any(item["code"] == "malformed_native_paths" for item in report["findings"])
+
+
+def test_non_base_manifest_adds_split_set_warning(tmp_path, monkeypatch):
+    import apksimx.apk_inspector as inspector
+
+    apk = tmp_path / "feature-split.apk"
+    make_apk(apk, {
+        "AndroidManifest.xml": b"binary-manifest",
+    })
+    monkeypatch.setattr(
+        inspector,
+        "parse_binary_manifest",
+        lambda manifest, resources_arsc=None: {
+            "split": {
+                "name": "feature_chat",
+                "kind": "feature",
+                "is_base": False,
+                "uses_splits": ["feature_core"],
+            }
+        },
+    )
+    report = inspector.inspect_apk(str(apk))
+    finding = next(item for item in report["findings"] if item["code"] == "split_apk_requires_set")
+    assert "feature_chat" in finding["message"]
+    assert "complete" in finding["message"]
