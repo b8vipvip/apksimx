@@ -288,7 +288,7 @@ final class LiveInstrumentation {
       Path targetData = base.getDataDir().toPath();
       Path parent = targetData.getParent();
       if (parent == null) throw new IOException("target app data directory has no parent");
-      this.dataDir = parent.resolve(pkg + "-dataDir").toFile();
+      this.dataDir = parent.resolve("instrumentation-" + pkg + "-dataDir").toFile();
       Files.createDirectories(this.dataDir.toPath());
     }
 
