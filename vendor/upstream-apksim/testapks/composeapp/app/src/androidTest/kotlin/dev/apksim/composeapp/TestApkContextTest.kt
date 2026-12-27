@@ -59,10 +59,14 @@ class TestApkContextTest {
     assertTrue("test APK code path identifies its installed APK", testApk.packageCodePath.endsWith(".apk"))
     assertNotEquals("test APK and target APK have separate files directories",
       target.filesDir.canonicalFile, testApk.filesDir.canonicalFile)
-    assertTrue("test APK files are beneath its own data root",
-      testApk.filesDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath()))
-    assertTrue("test APK code cache is beneath its own data root",
-      testApk.codeCacheDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath()))
+    assertTrue(
+      "test APK files dir " + testApk.filesDir.canonicalPath + " must be beneath data dir " + testApk.dataDir.canonicalPath,
+      testApk.filesDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath())
+    )
+    assertTrue(
+      "test APK code cache " + testApk.codeCacheDir.canonicalPath + " must be beneath data dir " + testApk.dataDir.canonicalPath,
+      testApk.codeCacheDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath())
+    )
 
     val externalFiles = target.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
     val externalCache = target.externalCacheDir
@@ -70,7 +74,10 @@ class TestApkContextTest {
     assertNotNull("test APK external files directory is mounted", testExternalFiles)
     assertNotEquals("test APK and target APK have separate external files directories",
       externalFiles!!.canonicalFile, testExternalFiles!!.canonicalFile)
-    assertTrue(testExternalFiles.path.contains("/Android/data/" + testApk.packageName + "/files"))
+    assertTrue(
+      "test APK external files path " + testExternalFiles.canonicalPath + " must be scoped to " + testApk.packageName,
+      testExternalFiles.canonicalPath.contains("/Android/data/" + testApk.packageName + "/files")
+    )
     assertNotNull("external files directory is mounted", externalFiles)
     assertNotNull("external cache directory is mounted", externalCache)
     val externalRoot = Environment.getExternalStorageDirectory().canonicalFile.toPath()
