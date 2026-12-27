@@ -185,6 +185,9 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
         native_libraries: list[dict[str, Any]] = []
         malformed_native: list[str] = []
         malformed_native_paths: list[str] = []
+        native_abi_mismatches: list[dict[str, str]] = []
+        native_header_anomalies: list[dict[str, str]] = []
+        unknown_native_abis: list[str] = []
 
         for name in native_entries:
             parts = name.split("/")
@@ -196,6 +199,23 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
             try:
                 header = inspect_elf(archive.read(name))
                 native_libraries.append({"path": name, **header})
+                elf_abi = str(header.get("abi", "unknown"))
+                expected_class = ABI_MACHINES[abi][1]
+                if elf_abi == "unknown":
+                    unknown_native_abis.append(name)
+                elif elf_abi != abi:
+                    native_abi_mismatches.append({
+                        "path": name,
+                        "directory_abi": abi,
+                        "elf_abi": elf_abi,
+                    })
+                if header.get("class") != expected_class or header.get("byte_order") != "little":
+                    native_header_anomalies.append({
+                        "path": name,
+                        "directory_abi": abi,
+                        "elf_class": str(header.get("class", "unknown")),
+                        "byte_order": str(header.get("byte_order", "unknown")),
+                    })
             except (ValueError, OSError, struct.error, IndexError):
                 malformed_native.append(name)
 
@@ -239,6 +259,24 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
                 "severity": "warning",
                 "code": "malformed_native_paths",
                 "message": f"{len(malformed_native_paths)} native library paths do not match lib/<known-abi>/<filename>.so.",
+            })
+        if native_abi_mismatches:
+            findings.append({
+                "severity": "warning",
+                "code": "native_abi_directory_mismatch",
+                "message": f"{len(native_abi_mismatches)} native libraries are stored under an ABI directory that does not match their ELF machine type.",
+            })
+        if native_header_anomalies:
+            findings.append({
+                "severity": "warning",
+                "code": "native_elf_header_anomaly",
+                "message": f"{len(native_header_anomalies)} native libraries have an ELF class or byte order inconsistent with Android ABI expectations.",
+            })
+        if unknown_native_abis:
+            findings.append({
+                "severity": "warning",
+                "code": "unknown_native_elf_machine",
+                "message": f"{len(unknown_native_abis)} native libraries use an ELF machine type not mapped to a supported Android ABI.",
             })
         if not all_native_entries:
             findings.append({
@@ -290,6 +328,9 @@ def inspect_apk(path: str, host_abi: str = "x86_64") -> dict[str, Any]:
                 "native_archive_entry_count": len(all_native_entries),
                 "ambiguous_native_entries": ambiguous_native_entries,
                 "malformed_native_paths": malformed_native_paths,
+                "native_abi_mismatches": native_abi_mismatches,
+                "native_header_anomalies": native_header_anomalies,
+                "unknown_native_abis": unknown_native_abis,
                 "duplicate_zip_entries": duplicate_zip_entries,
                 "unsafe_zip_entries": unsafe_zip_entries,
                 "abis": present_abis,
