@@ -36,11 +36,13 @@ Process startup runs off the resolver caller thread, so slow process creation ca
 caller deadline. Closing the coordinator interrupts pending startup and stops any child already
 published as STARTING. Child bootstrap does not send the parent's launch broadcasts.
 
-This is the first runtime bootstrap slice, not full Android process semantics. It does not yet
-filter ContentProviders by declared process, instantiate the assigned Service/Receiver,
-route Activity launches, implement Binder IPC, or supervise parent death. In particular,
-the current readiness marker confirms Application availability, not that every component
-assigned to this process has been correctly initialized.
+This is a first vertical slice, not full Android process semantics. Manifest-assigned
+ContentProviders are installed in their owning child process and exposed to the main process
+through same-APK Binder endpoints. Assigned Service and Receiver instances are not yet
+instantiated by the child bootstrap, Activity launches are not routed to child processes, and
+parent-death supervision and independent Android UID semantics are not implemented. The
+readiness marker confirms Application bootstrap and Provider endpoint publication; it does not
+claim that Service, Receiver or Activity components are ready.
 
 ### Process-scoped Provider startup (in progress)
 
