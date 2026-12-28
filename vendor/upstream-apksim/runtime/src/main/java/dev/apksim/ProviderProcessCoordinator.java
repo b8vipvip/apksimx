@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -90,9 +91,9 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     if (closed) throw new IllegalStateException("provider process coordinator is closed");
 
     long timeoutNanos = timeoutNanos(timeout);
-    long now = System.nanoTime();
-    long deadline = timeoutNanos == Long.MAX_VALUE || now > Long.MAX_VALUE - timeoutNanos
-        ? Long.MAX_VALUE : now + timeoutNanos;
+    // nanoTime has an arbitrary origin and may wrap; elapsed/remaining differences are valid
+    // for intervals up to Long.MAX_VALUE nanoseconds, even across the signed boundary.
+    long deadline = System.nanoTime() + timeoutNanos;
     Slot slot = slots.get(processName);
     CompletableFuture<Status> waitFor;
     boolean owner = false;
@@ -119,13 +120,24 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     if (owner) {
       long startupDeadline = deadline;
       long startupGeneration = generation;
-      startupExecutor.execute(() -> startGeneration(slot, processName, startupGeneration, startupDeadline, waitFor));
+      try {
+        startupExecutor.execute(() -> startGeneration(slot, processName, startupGeneration, startupDeadline, waitFor));
+      } catch (RejectedExecutionException rejected) {
+        // close() may shut down the executor after the slot has become STARTING.
+        synchronized (slot) {
+          if (slot.generation == startupGeneration && slot.state == State.STARTING) {
+            slot.state = State.STOPPED;
+            slot.lastError = "provider process coordinator closed";
+          }
+          waitFor.completeExceptionally(new IllegalStateException("provider process coordinator closed", rejected));
+        }
+      }
     }
     try {
-      return waitFor.get(timeoutNanos, TimeUnit.NANOSECONDS);
+      return waitFor.get(Math.max(0L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
     } catch (TimeoutException timeoutError) {
       throw new TimeoutException("timed out waiting for provider process " + processName
-          + " to become ready; state=" + status(processName).state());
+          + " to become ready");
     } catch (ExecutionException failed) {
       Throwable cause = failed.getCause();
       if (cause instanceof Exception exception) throw exception;
@@ -140,8 +152,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       child = starter.start(processName);
       if (child == null) throw new IllegalStateException("starter returned no process for " + processName);
       synchronized (slot) {
-        if (slot.generation != generation || slot.state != State.STARTING) {
-          child.stop();
+        if (closed || slot.generation != generation || slot.state != State.STARTING) {
           throw new IllegalStateException("provider process startup was cancelled: " + processName);
         }
         // Publish the handle while STARTING so close() can terminate a child that is still bootstrapping.
@@ -152,22 +163,25 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       if (remaining <= 0) throw new TimeoutException("provider process startup deadline expired before READY: " + processName);
       starter.awaitReady(child, Duration.ofNanos(remaining));
       if (!child.isAlive()) throw new IllegalStateException("child exited before READY: " + processName);
-      Status ready;
       synchronized (slot) {
-        if (slot.generation != generation || slot.state != State.STARTING) {
-          child.stop();
+        if (closed || slot.generation != generation || slot.state != State.STARTING) {
           throw new IllegalStateException("provider process generation was superseded: " + processName);
         }
+        // A Starter may return normally after its allotted READY wait. Never publish a late
+        // generation as READY, including time spent waiting to reacquire the slot monitor.
+        long readyAt = System.nanoTime();
+        if (deadlineNanos - readyAt <= 0) {
+          throw new TimeoutException("provider process startup deadline expired before READY: " + processName);
+        }
         slot.state = State.READY;
-        slot.readyAtNanos = System.nanoTime();
-        ready = snapshot(slot, processName);
+        slot.readyAtNanos = readyAt;
+        completion.complete(snapshot(slot, processName));
       }
-      completion.complete(ready);
     } catch (Throwable error) {
       if (child != null && child.isAlive()) child.stop();
       Status failed;
       synchronized (slot) {
-        if (slot.generation == generation && slot.state != State.STOPPED) {
+        if (slot.generation == generation && slot.state == State.STARTING) {
           slot.process = null;
           slot.state = child != null && !child.isAlive() ? State.CRASHED : State.FAILED;
           slot.lastError = message(error);
@@ -193,10 +207,17 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     requireDeclared(processName);
     Slot slot = slots.get(processName);
     synchronized (slot) {
-      if (slot.generation != generation || slot.state == State.STOPPED) return;
+      if (slot.generation != generation || (slot.state != State.STARTING && slot.state != State.READY)) return;
+      boolean starting = slot.state == State.STARTING;
       slot.process = null;
       slot.state = State.CRASHED;
       slot.lastError = reason == null || reason.isBlank() ? "child process exited" : reason;
+      if (starting && slot.starting != null) {
+        // The supervisor has observed the child's death: wake every startup waiter now,
+        // rather than waiting for awaitReady to return or for their individual deadlines.
+        slot.starting.completeExceptionally(new IllegalStateException(
+            "provider process " + processName + " exited during startup: " + slot.lastError));
+      }
     }
   }
 
