@@ -86,6 +86,26 @@ public final class ProcessExecutionPlan {
     return byProcess.getOrDefault(normalize(packageName, processName), List.of());
   }
 
+  /**
+   * Return the normalized owning process for a manifest component. Isolated services are
+   * intentionally rejected: their Android UID boundary cannot be represented by an ordinary
+   * same-APK child JVM. Unknown component identities fail closed instead of defaulting to main.
+   */
+  public String processFor(String kind, String className) {
+    if (kind == null || kind.isBlank() || className == null || className.isBlank()) {
+      throw new IllegalArgumentException("component kind and class name are required");
+    }
+    for (Component component : components) {
+      if (!component.kind().equals(kind) || !component.className().equals(className)) continue;
+      if (component.isolatedProcess()) {
+        throw new UnsupportedOperationException("isolatedProcess component requires a separate Android UID: " + className);
+      }
+      String declared = component.declaredProcess();
+      return normalize(packageName, declared == null || declared.isBlank() ? mainProcess : declared);
+    }
+    throw new IllegalArgumentException("component is not declared by the APK: " + kind + " " + className);
+  }
+
   private static String normalize(String pkg, String process) {
     if (process == null || process.isBlank()) return pkg;
     String value = process.trim();

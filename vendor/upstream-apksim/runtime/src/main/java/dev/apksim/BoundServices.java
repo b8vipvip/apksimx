@@ -173,7 +173,19 @@ final class BoundServices {
     } catch (PackageManager.NameNotFoundException | RuntimeException e) {
       return null;
     }
-    return name.getPackageName().equals(app.getPackageName()) ? name : null;
+    if (!name.getPackageName().equals(app.getPackageName())) return null;
+    // Never instantiate a manifest service in the caller JVM when Android assigned it to
+    // another process. Until the same-APK Service Binder bridge is installed, fail explicitly
+    // rather than silently violating the manifest process boundary.
+    ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
+    String owner = plan.processFor("service", name.getClassName());
+    String current = System.getProperty("apksim.processName", app.getPackageName());
+    if (current.startsWith(":")) current = app.getPackageName() + current;
+    if (!owner.equals(current)) {
+      throw new UnsupportedOperationException("service " + name.flattenToShortString()
+          + " belongs to process " + owner + "; cross-process same-APK Service dispatch is not available yet");
+    }
+    return name;
   }
 
   private void attach(Conn c, ComponentName name, Class<? extends Service> cls) {

@@ -48,6 +48,37 @@ class ProcessExecutionPlanTest {
   }
 
   @Test
+  fun resolvesComponentOwnerAndFailsClosedForUnknownOrIsolatedComponents() {
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
+    val ctor = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
+    val mainService = ctor.newInstance("service", "com.example.app.MainService", null)
+    val remoteReceiver = ctor.newInstance("receiver", "com.example.app.RemoteReceiver", ":events")
+    val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("com.example.app", null, listOf(mainService, remoteReceiver))
+    val processFor = planType.getMethod("processFor", String::class.java, String::class.java)
+    assertEquals("com.example.app", processFor.invoke(plan, "service", "com.example.app.MainService"))
+    assertEquals("com.example.app:events", processFor.invoke(plan, "receiver", "com.example.app.RemoteReceiver"))
+    val unknown = try {
+      processFor.invoke(plan, "service", "com.example.app.MissingService")
+      throw AssertionError("unknown component must not silently map to the main process")
+    } catch (e: java.lang.reflect.InvocationTargetException) { e.targetException }
+    assertTrue(unknown is IllegalArgumentException)
+
+    val isolatedCtor = componentType.getConstructor(
+      String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+    )
+    val isolatedService = isolatedCtor.newInstance("service", "com.example.app.IsolatedService", null, true)
+    val isolatedPlan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("com.example.app", null, listOf(isolatedService))
+    val isolated = try {
+      processFor.invoke(isolatedPlan, "service", "com.example.app.IsolatedService")
+      throw AssertionError("isolated service must not be mapped to an ordinary app process")
+    } catch (e: java.lang.reflect.InvocationTargetException) { e.targetException }
+    assertTrue(isolated is UnsupportedOperationException)
+  }
+
+  @Test
   fun isolatedServicesAreNotGroupedIntoOrdinaryAppUidProcesses() {
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
     val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
