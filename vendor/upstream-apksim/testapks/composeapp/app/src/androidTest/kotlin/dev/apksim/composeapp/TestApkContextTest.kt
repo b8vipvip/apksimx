@@ -53,6 +53,8 @@ class TestApkContextTest {
     assertEquals(target.noBackupFilesDir.canonicalFile, samePackage.noBackupFilesDir.canonicalFile)
 
     val testApk = instrumentation.context
+    assertEquals("instrumentation context keeps target package separate", target.packageName, instrumentation.targetContext.packageName)
+    assertEquals("Instrumentation.getContext() is the test APK", target.packageName + ".test", testApk.packageName)
     assertNotEquals("test APK and target APK have separate data roots",
       target.dataDir.canonicalFile, testApk.dataDir.canonicalFile)
     assertEquals(testApk.dataDir.absolutePath, testApk.applicationInfo.dataDir)
