@@ -33,6 +33,8 @@ class ProviderProcessCoordinatorTest {
     releaseReady: CountDownLatch? = null,
     stopEntered: CountDownLatch? = null,
     releaseStop: CountDownLatch? = null,
+    failReady: Boolean = false,
+    failStop: AtomicBoolean? = null,
   ): Harness {
     val loader = javaClass.classLoader
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan", true, loader)
@@ -55,6 +57,7 @@ class ProviderProcessCoordinatorTest {
         "stop" -> {
           stopEntered?.countDown()
           releaseStop?.await(10, TimeUnit.SECONDS)
+          if (failStop?.get() == true) throw IllegalStateException("synthetic stop failure")
           alive.set(false)
           exitListener.get()?.accept("synthetic stop exit")
           null
@@ -81,6 +84,7 @@ class ProviderProcessCoordinatorTest {
           readyEntered?.countDown()
           releaseReady?.await(10, TimeUnit.SECONDS)
           if (readyDelayMs > 0) Thread.sleep(readyDelayMs)
+          if (failReady) throw IllegalStateException("synthetic READY failure")
           null
         }
         "toString" -> "fake-provider-starter"
@@ -109,6 +113,7 @@ class ProviderProcessCoordinatorTest {
         assertEquals(4242L, status.javaClass.getMethod("pid").invoke(status))
       }
 
+      val firstExitListener = h.exitListener.get() ?: throw AssertionError("first generation exit callback missing")
       h.alive.set(false)
       val statusMethod = h.coordinatorType.getMethod("status", String::class.java)
       val crashed = statusMethod.invoke(h.coordinator, "com.example.app:remote")
@@ -119,8 +124,7 @@ class ProviderProcessCoordinatorTest {
       assertEquals("crashed process should be started again", 2, h.starterCalls.get())
       assertEquals(2L, restarted.javaClass.getMethod("generation").invoke(restarted))
       // A delayed exit notification from generation one cannot invalidate generation two.
-      h.coordinatorType.getMethod("processExited", String::class.java, Long::class.javaPrimitiveType, String::class.java)
-        .invoke(h.coordinator, "com.example.app:remote", 1L, "stale exit")
+      firstExitListener.accept("stale exit")
       val afterStaleExit = statusMethod.invoke(h.coordinator, "com.example.app:remote")
       assertEquals("READY", afterStaleExit.javaClass.getMethod("state").invoke(afterStaleExit).toString())
       assertEquals(2L, afterStaleExit.javaClass.getMethod("generation").invoke(afterStaleExit))
@@ -330,6 +334,39 @@ class ProviderProcessCoordinatorTest {
       releaseStop.countDown()
       (h.coordinator as AutoCloseable).close()
       executor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun failedStopRetainsLiveChildAndPreventsOverlappingReplacement() {
+    val stopFails = AtomicBoolean(true)
+    val h = harness(startDelayMs = 0, failReady = true, failStop = stopFails)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val statusMethod = h.coordinatorType.getMethod("status", String::class.java)
+    try {
+      try {
+        ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(5))
+        throw AssertionError("synthetic READY failure must be propagated")
+      } catch (expected: InvocationTargetException) {
+        assertTrue(expected.cause!!.message!!.contains("synthetic READY failure"))
+      }
+      val failed = statusMethod.invoke(h.coordinator, "com.example.app:remote")
+      assertEquals("FAILED", failed.javaClass.getMethod("state").invoke(failed).toString())
+      assertEquals(4242L, failed.javaClass.getMethod("pid").invoke(failed))
+      assertTrue("unreaped child must remain observable", h.alive.get())
+      try {
+        ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(2))
+        throw AssertionError("must not start a second child while failed child is still alive")
+      } catch (expected: InvocationTargetException) {
+        assertTrue(expected.cause!!.message!!.contains("still alive"))
+      }
+      assertEquals(1, h.starterCalls.get())
+      stopFails.set(false)
+      (h.coordinator as AutoCloseable).close()
+      assertTrue("close must retry termination of previously unreaped child", !h.alive.get())
+    } finally {
+      stopFails.set(false)
+      (h.coordinator as AutoCloseable).close()
     }
   }
 
