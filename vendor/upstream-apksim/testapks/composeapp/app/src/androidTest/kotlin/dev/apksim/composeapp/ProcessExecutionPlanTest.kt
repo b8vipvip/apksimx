@@ -50,7 +50,7 @@ class ProcessExecutionPlanTest {
   @Test
   fun resolvesComponentOwnerAndFailsClosedForUnknownOrIsolatedComponents() {
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
-    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\\$Component")
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
     val ctor = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
     val mainService = ctor.newInstance("service", "com.example.app.MainService", null)
     val remoteReceiver = ctor.newInstance("receiver", "com.example.app.RemoteReceiver", ":events")
