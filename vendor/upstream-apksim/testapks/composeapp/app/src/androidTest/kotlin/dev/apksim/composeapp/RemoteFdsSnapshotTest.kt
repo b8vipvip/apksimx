@@ -21,6 +21,7 @@ class RemoteFdsSnapshotTest {
       seek(0)
     }
     val previousRoot = System.getProperty("apksim.cacheRoot")
+    val previousSharedRoot = System.getProperty("apksim.sharedRoot")
     val previousTmp = System.getProperty("java.io.tmpdir")
     val storageScratch = Class.forName("dev.apksim.Storage").getDeclaredField("scratch")
       .apply { isAccessible = true }
@@ -48,6 +49,28 @@ class RemoteFdsSnapshotTest {
       val sharedDirectory = remoteFds.getDeclaredMethod("sharedSnapshotDirectory")
         .apply { isAccessible = true }.invoke(null) as Path
       assertEquals(root.resolve("work/remote-pfd").toAbsolutePath().normalize(), sharedDirectory)
+
+      // Separate containers use a mounted directory, not their private /opt/apksim/work trees.
+      val mountedSharedRoot = root.resolve("mounted-shared")
+      System.setProperty("apksim.sharedRoot", mountedSharedRoot.toString())
+      val mountedDirectory = remoteFds.getDeclaredMethod("sharedSnapshotDirectory")
+        .apply { isAccessible = true }.invoke(null) as Path
+      assertEquals(mountedSharedRoot.resolve("remote-pfd").toAbsolutePath().normalize(), mountedDirectory)
+      // Read-only argument PFDs also need a shared path: the source app's private
+      // /opt/apksim/work/tmp/... path is not visible in a separate peer container.
+      System.setProperty("apksim.sharedRoot", mountedSharedRoot.toString())
+      val sharedArgumentHandoff = remoteFds.getDeclaredMethod(
+        "pathForHandoff", RandomAccessFile::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+      ).apply { isAccessible = true }
+      sourceHandle.seek(3)
+      val argumentSnapshot = Path.of(sharedArgumentHandoff.invoke(null, sourceHandle, source.toString(), "r", false) as String)
+      assertEquals(mountedSharedRoot.resolve("remote-pfd").toAbsolutePath().normalize(), argumentSnapshot.parent)
+      assertEquals(3L, sourceHandle.filePointer)
+      assertEquals("payload-from-sender", Files.readString(argumentSnapshot))
+      assertTrue("read-only argument handoff must use a shared path", argumentSnapshot != source)
+      Files.deleteIfExists(argumentSnapshot)
+      System.clearProperty("apksim.sharedRoot")
+
       val fallbackSnapshot = snapshotFromHandle.invoke(null, sourceHandle) as Path
       assertEquals(sharedDirectory, fallbackSnapshot.parent)
       assertEquals("payload-from-sender", Files.readString(fallbackSnapshot))
@@ -114,6 +137,8 @@ class RemoteFdsSnapshotTest {
       storageScratch.set(null, previousScratch)
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
       else System.setProperty("apksim.cacheRoot", previousRoot)
+      if (previousSharedRoot == null) System.clearProperty("apksim.sharedRoot")
+      else System.setProperty("apksim.sharedRoot", previousSharedRoot)
       if (previousTmp == null) System.clearProperty("java.io.tmpdir")
       else System.setProperty("java.io.tmpdir", previousTmp)
       root.toFile().deleteRecursively()
