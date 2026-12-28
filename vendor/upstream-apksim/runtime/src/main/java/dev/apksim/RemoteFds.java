@@ -145,7 +145,7 @@ final class RemoteFds {
     File orig = (File) origFile.get(s);
     Ref from = opened.get(f);
     if (orig == null && from != null) {
-      String path = pathForHandoff(from.path(), from.mode(), returned);
+      String path = pathForHandoff(f, from.path(), from.mode(), returned);
       return new Ref(path, from.mode(), f.getFilePointer(), returned);
     }
     String path = orig != null ? orig.getAbsolutePath() : pathOf(f.getFD());
@@ -162,11 +162,7 @@ final class RemoteFds {
     // Snapshot from the already-open descriptor, not by reopening its sandbox path.
     // APKSIM's virtual filesystem may expose a valid open file while Files.copy(path)
     // cannot resolve that virtualized pathname from the host NIO provider.
-    if (returned && "r".equals(mode)) {
-      path = snapshotForReturn(f).toString();
-    } else {
-      path = pathForHandoff(path, mode, returned);
-    }
+    path = pathForHandoff(f, path, mode, returned);
     return new Ref(path, mode, f.getFilePointer(), returned);
   }
 
@@ -174,6 +170,21 @@ final class RemoteFds {
    * Give every handoff of an already-managed return snapshot its own lifetime. An argument transfer
    * can close the sender before the receiver opens the path just as a return-value transfer can.
    */
+  private static String pathForHandoff(RandomAccessFile input, String path, String mode, boolean returned) throws IOException {
+    // Separate app containers cannot reopen an app-private path from the other container.
+    // Snapshot read-only arguments into the shared mount as well as return-value descriptors.
+    if ("r".equals(mode) && sharedRootConfigured()) {
+      return isReturnSnapshot(path) ? path : snapshotForReturn(input).toString();
+    }
+    return pathForHandoff(path, mode, returned);
+  }
+
+  private static boolean sharedRootConfigured() {
+    String root = System.getProperty("apksim.sharedRoot");
+    if (root == null || root.isBlank()) root = System.getenv("APKSIM_SHARED_ROOT");
+    return root != null && !root.isBlank();
+  }
+
   private static String pathForHandoff(String path, String mode, boolean returned) throws IOException {
     if (isReturnSnapshot(path) || (returned && "r".equals(mode))) {
       return snapshotForReturn(path).toString();
