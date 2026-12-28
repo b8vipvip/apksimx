@@ -108,10 +108,19 @@ final class LocalProviderProcesses {
     Session current = session;
     session = null;
     if (current == null) return;
+    RuntimeException failure = null;
     try {
       current.coordinator().close();
+    } catch (RuntimeException cleanup) {
+      failure = cleanup;
     } finally {
-      current.launcher().close();
+      try {
+        current.launcher().close();
+      } catch (RuntimeException cleanup) {
+        if (failure == null) throw cleanup;
+        if (failure != cleanup) failure.addSuppressed(cleanup);
+      }
     }
+    if (failure != null) throw failure;
   }
 }
