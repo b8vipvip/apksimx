@@ -52,9 +52,11 @@ class TestApkContextTest {
     assertEquals(target.codeCacheDir.canonicalFile, samePackage.codeCacheDir.canonicalFile)
     assertEquals(target.noBackupFilesDir.canonicalFile, samePackage.noBackupFilesDir.canonicalFile)
 
-    val testApk = instrumentation.context
-    assertEquals("instrumentation context keeps target package separate", target.packageName, instrumentation.targetContext.packageName)
-    assertEquals("Instrumentation.getContext() is the test APK", target.packageName + ".test", testApk.packageName)
+    // Robolectric's process-wide monitor intentionally keeps its own getContext() bound to the target app.
+    // APKSIM translates APK-side Instrumentation.getContext() calls through this compatibility bridge.
+    val testApk = TestActivities.instrumentationContext(instrumentation)
+    assertEquals("Instrumentation.getTargetContext() remains the target APK", target.packageName, instrumentation.targetContext.packageName)
+    assertEquals("translated Instrumentation.getContext() is the test APK", target.packageName + ".test", testApk.packageName)
     assertNotEquals("test APK and target APK have separate data roots",
       target.dataDir.canonicalFile, testApk.dataDir.canonicalFile)
     assertEquals(testApk.dataDir.absolutePath, testApk.applicationInfo.dataDir)
