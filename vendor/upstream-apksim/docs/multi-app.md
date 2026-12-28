@@ -62,8 +62,11 @@ then forwards the request over the same-APK Binder transport. Concurrent first r
 share one startup attempt; child death is detected on the next acquisition and a later
 request can start a new generation. Startup has a bounded monotonic deadline; a READY
 result returned after that deadline is discarded and the late child is stopped. An observed
-exit during startup releases the shared waiters immediately, and delayed exit notifications
-from an older generation cannot invalidate its replacement. Closing the coordinator rejects
+exit during startup reported through the coordinator's `processExited` API releases the
+shared waiters immediately, and delayed exit notifications from an older generation cannot
+invalidate its replacement. The child JVM launcher still detects actual process exit through
+READY polling and subsequent acquisitions; it does not yet forward an asynchronous exit
+notification to this coordinator. Closing the coordinator rejects
 pending submissions and stops children that are still starting. The x86_64 and ARM64 QEMU CI
 matrices exercise the process coordinator, endpoint publication, Binder routing and
 Provider instrumentation.
