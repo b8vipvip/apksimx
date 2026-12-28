@@ -1566,9 +1566,16 @@ public final class TestActivities {
     if (info == null || plan == null || currentProcess == null || currentProcess.isBlank()) {
       throw new IllegalArgumentException("activity process metadata is required");
     }
-    String owner = info.processName;
-    if (owner == null || owner.isBlank()) {
+    String owner;
+    try {
       owner = plan.processFor("activity", info.name);
+    } catch (IllegalArgumentException notAnActivity) {
+      // Activity aliases have their own manifest entry and process assignment.
+      owner = plan.processFor("activity-alias", info.name);
+    }
+    if (info.processName != null && !info.processName.isBlank() && !owner.equals(info.processName)) {
+      throw new IllegalStateException("activity process metadata disagrees for " + info.name
+          + ": manifest=" + owner + ", PackageManager=" + info.processName);
     }
     if (!owner.equals(currentProcess)) {
       throw new UnsupportedOperationException("activity " + info.name + " belongs to process " + owner
