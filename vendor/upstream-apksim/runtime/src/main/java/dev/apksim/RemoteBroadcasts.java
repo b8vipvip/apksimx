@@ -108,6 +108,9 @@ final class RemoteBroadcasts {
     }
     int target = app.getApplicationInfo().targetSdkVersion;
     Map<String, Boolean> manifest = manifestReceivers(app);
+    ProcessExecutionPlan processPlan = AppInfo.processExecutionPlan();
+    String currentProcess = System.getProperty("apksim.processName", app.getPackageName());
+    if (currentProcess.startsWith(":")) currentProcess = app.getPackageName() + currentProcess;
     SystemLink.Peer from = SystemLink.peer(sender);
     boolean explicit = to != null;
     int n = 0;
@@ -117,6 +120,17 @@ final class RemoteBroadcasts {
       String cls = r.getClass().getName();
       Boolean manifestExported = manifest.get(cls);
       boolean fromManifest = manifestExported != null;
+      if (fromManifest) {
+        // Robolectric registers manifest receivers in each sandbox. Deliver only in the JVM that
+        // owns the receiver according to android:process; never run a secondary receiver in main.
+        String owner;
+        try {
+          owner = processPlan.processFor("receiver", cls);
+        } catch (IllegalArgumentException | UnsupportedOperationException invalidOrIsolated) {
+          continue;
+        }
+        if (!owner.equals(currentProcess)) continue;
+      }
       // A manifest receiver is exported as its <receiver> says (Robolectric registers it with no flags); a runtime one
       // as registerReceiver's flags say.
       boolean exported = fromManifest ? manifestExported
