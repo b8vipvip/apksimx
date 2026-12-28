@@ -113,6 +113,7 @@ final class RemoteBroadcasts {
     SystemLink.Peer from = SystemLink.peer(sender);
     boolean explicit = to != null;
     int n = 0;
+    int deferredManifestReceivers = 0;
     List<ShadowApplication.Wrapper> wrappers = Shadows.shadowOf(app).getRegisteredReceivers();
     for (ShadowApplication.Wrapper w : wrappers) {
       BroadcastReceiver r = w.broadcastReceiver;
@@ -128,7 +129,12 @@ final class RemoteBroadcasts {
         } catch (IllegalArgumentException | UnsupportedOperationException invalidOrIsolated) {
           continue;
         }
-        if (!processPlan.belongsToProcess("receiver", cls, currentProcess)) continue;
+        if (!processPlan.belongsToProcess("receiver", cls, currentProcess)) {
+          // The child JVM is not yet connected to the system broadcast broker. Report this
+          // limitation instead of silently presenting a successful zero-delivery result.
+          if (!processPlan.processFor("receiver", cls).equals(processPlan.mainProcess())) deferredManifestReceivers++;
+          continue;
+        }
       }
       // A manifest receiver is exported as its <receiver> says (Robolectric registers it with no flags); a runtime one
       // as registerReceiver's flags say.
@@ -145,7 +151,9 @@ final class RemoteBroadcasts {
       deliver(w, new Intent(in), senderUid, sender);
       n++;
     }
-    return "ok " + n;
+    return deferredManifestReceivers == 0 ? "ok " + n
+        : "ok " + n + " (deferred " + deferredManifestReceivers
+            + " manifest receiver(s) assigned to secondary processes; cross-process dispatch is not available)";
   }
 
   private static void deliver(ShadowApplication.Wrapper w, Intent intent, int uid, String pkg) {
