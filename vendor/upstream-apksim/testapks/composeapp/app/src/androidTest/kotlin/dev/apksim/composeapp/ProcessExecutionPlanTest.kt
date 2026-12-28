@@ -63,6 +63,14 @@ class ProcessExecutionPlanTest {
     assertTrue(belongs.invoke(plan, "service", "com.example.app.MainService", "com.example.app") as Boolean)
     assertTrue(!(belongs.invoke(plan, "receiver", "com.example.app.RemoteReceiver", "com.example.app") as Boolean))
     assertTrue(belongs.invoke(plan, "receiver", "com.example.app.RemoteReceiver", ":events") as Boolean)
+    @Suppress("UNCHECKED_CAST")
+    val remoteReceivers = planType.getMethod("componentsOfKindForProcess", String::class.java, String::class.java)
+      .invoke(plan, "receiver", ":events") as List<Any>
+    assertEquals(listOf(remoteReceiver), remoteReceivers)
+    @Suppress("UNCHECKED_CAST")
+    val mainServices = planType.getMethod("componentsOfKindForProcess", String::class.java, String::class.java)
+      .invoke(plan, "service", "com.example.app") as List<Any>
+    assertEquals(listOf(mainService), mainServices)
     val unknown = try {
       processFor.invoke(plan, "service", "com.example.app.MissingService")
       throw AssertionError("unknown component must not silently map to the main process")
