@@ -3,6 +3,7 @@ package dev.apksim.composeapp
 import android.os.Environment
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.apksim.TestActivities
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -43,14 +44,14 @@ class TestApkContextTest {
       assertTrue("directory exists: " + dir, dir.isDirectory)
       assertTrue(
         dir.toString() + " is beneath " + target.dataDir,
-        dir.canonicalFile.toPath().startsWith(target.dataDir.canonicalFile.toPath())
+        dir.getCanonicalFile().toPath().startsWith(target.dataDir.getCanonicalFile().toPath())
       )
     }
 
-    assertEquals(target.filesDir.canonicalFile, samePackage.filesDir.canonicalFile)
-    assertEquals(target.cacheDir.canonicalFile, samePackage.cacheDir.canonicalFile)
-    assertEquals(target.codeCacheDir.canonicalFile, samePackage.codeCacheDir.canonicalFile)
-    assertEquals(target.noBackupFilesDir.canonicalFile, samePackage.noBackupFilesDir.canonicalFile)
+    assertEquals(target.filesDir.getCanonicalFile(), samePackage.filesDir.getCanonicalFile())
+    assertEquals(target.cacheDir.getCanonicalFile(), samePackage.cacheDir.getCanonicalFile())
+    assertEquals(target.codeCacheDir.getCanonicalFile(), samePackage.codeCacheDir.getCanonicalFile())
+    assertEquals(target.noBackupFilesDir.getCanonicalFile(), samePackage.noBackupFilesDir.getCanonicalFile())
 
     // Robolectric's process-wide monitor intentionally keeps its own getContext() bound to the target app.
     // APKSIM translates APK-side Instrumentation.getContext() calls through this compatibility bridge.
@@ -58,10 +59,10 @@ class TestApkContextTest {
     assertEquals("Instrumentation.getTargetContext() remains the target APK", target.packageName, instrumentation.targetContext.packageName)
     assertEquals("translated Instrumentation.getContext() is the test APK", target.packageName + ".test", testApk.packageName)
     assertNotEquals("test APK and target APK have separate data roots",
-      target.dataDir.canonicalFile, testApk.dataDir.canonicalFile)
+      target.dataDir.getCanonicalFile(), testApk.dataDir.getCanonicalFile())
     assertEquals(testApk.dataDir.absolutePath, testApk.applicationInfo.dataDir)
     assertTrue(
-      "test APK data root is not explicitly isolated: " + testApk.dataDir.canonicalPath,
+      "test APK data root is not explicitly isolated: " + testApk.dataDir.getCanonicalPath(),
       testApk.dataDir.name == "instrumentation-" + testApk.packageName + "-dataDir"
     )
     assertTrue(
@@ -69,14 +70,14 @@ class TestApkContextTest {
       testApk.packageCodePath.endsWith(".apk")
     )
     assertNotEquals("test APK and target APK have separate files directories",
-      target.filesDir.canonicalFile, testApk.filesDir.canonicalFile)
+      target.filesDir.getCanonicalFile(), testApk.filesDir.getCanonicalFile())
     assertTrue(
-      "test APK files dir " + testApk.filesDir.canonicalPath + " must be beneath data dir " + testApk.dataDir.canonicalPath,
-      testApk.filesDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath())
+      "test APK files dir " + testApk.filesDir.getCanonicalPath() + " must be beneath data dir " + testApk.dataDir.getCanonicalPath(),
+      testApk.filesDir.getCanonicalFile().toPath().startsWith(testApk.dataDir.getCanonicalFile().toPath())
     )
     assertTrue(
-      "test APK code cache " + testApk.codeCacheDir.canonicalPath + " must be beneath data dir " + testApk.dataDir.canonicalPath,
-      testApk.codeCacheDir.canonicalFile.toPath().startsWith(testApk.dataDir.canonicalFile.toPath())
+      "test APK code cache " + testApk.codeCacheDir.getCanonicalPath() + " must be beneath data dir " + testApk.dataDir.getCanonicalPath(),
+      testApk.codeCacheDir.getCanonicalFile().toPath().startsWith(testApk.dataDir.getCanonicalFile().toPath())
     )
 
     val externalFiles = target.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
@@ -84,21 +85,21 @@ class TestApkContextTest {
     val testExternalFiles = testApk.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
     assertNotNull("test APK external files directory is mounted", testExternalFiles)
     assertNotEquals("test APK and target APK have separate external files directories",
-      externalFiles!!.canonicalFile, testExternalFiles!!.canonicalFile)
+      externalFiles!!.getCanonicalFile(), testExternalFiles!!.getCanonicalFile())
     assertTrue(
-      "test APK external files path " + testExternalFiles!!.canonicalPath + " must be scoped to " + testApk.packageName,
-      testExternalFiles!!.canonicalPath.contains("/Android/data/" + testApk.packageName + "/files")
+      "test APK external files path " + testExternalFiles!!.getCanonicalPath() + " must be scoped to " + testApk.packageName,
+      testExternalFiles!!.getCanonicalPath().contains("/Android/data/" + testApk.packageName + "/files")
     )
     assertNotNull("external files directory is mounted", externalFiles)
     assertNotNull("external cache directory is mounted", externalCache)
-    val externalRoot = Environment.getExternalStorageDirectory().canonicalFile.toPath()
+    val externalRoot = Environment.getExternalStorageDirectory().getCanonicalFile().toPath()
     assertTrue(
-      "target external files path " + externalFiles!!.canonicalPath + " is not beneath external root " + externalRoot,
-      externalFiles.canonicalFile.toPath().startsWith(externalRoot)
+      "target external files path " + externalFiles!!.getCanonicalPath() + " is not beneath external root " + externalRoot,
+      externalFiles.getCanonicalFile().toPath().startsWith(externalRoot)
     )
     assertTrue(
-      "target external cache path " + externalCache!!.canonicalPath + " is not beneath external root " + externalRoot,
-      externalCache.canonicalFile.toPath().startsWith(externalRoot)
+      "target external cache path " + externalCache!!.getCanonicalPath() + " is not beneath external root " + externalRoot,
+      externalCache.getCanonicalFile().toPath().startsWith(externalRoot)
     )
     assertTrue(
       "target external files path is not package scoped: " + externalFiles.path,
