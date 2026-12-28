@@ -7,8 +7,12 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Single-flight lifecycle coordinator for manifest-declared secondary APK processes.
@@ -56,6 +60,14 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   private final ProcessExecutionPlan plan;
   private final Starter starter;
   private final Map<String, Slot> slots = new ConcurrentHashMap<>();
+  private final ExecutorService startupExecutor = Executors.newCachedThreadPool(new ThreadFactory() {
+    private final AtomicInteger sequence = new AtomicInteger();
+    @Override public Thread newThread(Runnable task) {
+      Thread thread = new Thread(task, "apksim-provider-start-" + sequence.incrementAndGet());
+      thread.setDaemon(true);
+      return thread;
+    }
+  });
   private volatile boolean closed;
 
   public ProviderProcessCoordinator(ProcessExecutionPlan plan, Starter starter) {
@@ -77,11 +89,16 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     }
     if (closed) throw new IllegalStateException("provider process coordinator is closed");
 
+    long timeoutNanos = timeoutNanos(timeout);
+    long now = System.nanoTime();
+    long deadline = timeoutNanos == Long.MAX_VALUE || now > Long.MAX_VALUE - timeoutNanos
+        ? Long.MAX_VALUE : now + timeoutNanos;
     Slot slot = slots.get(processName);
     CompletableFuture<Status> waitFor;
     boolean owner = false;
     long generation = 0;
     synchronized (slot) {
+      if (closed) throw new IllegalStateException("provider process coordinator is closed");
       refreshDead(slot, processName);
       if (slot.state == State.READY && slot.process != null && slot.process.isAlive()) return snapshot(slot, processName);
       if (slot.state == State.STARTING) {
@@ -99,9 +116,13 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       }
     }
 
-    if (owner) startGeneration(slot, processName, generation, timeout, waitFor);
+    if (owner) {
+      long startupDeadline = deadline;
+      long startupGeneration = generation;
+      startupExecutor.execute(() -> startGeneration(slot, processName, startupGeneration, startupDeadline, waitFor));
+    }
     try {
-      return waitFor.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+      return waitFor.get(timeoutNanos, TimeUnit.NANOSECONDS);
     } catch (TimeoutException timeoutError) {
       throw new TimeoutException("timed out waiting for provider process " + processName
           + " to become ready; state=" + status(processName).state());
@@ -113,7 +134,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   }
 
   private void startGeneration(
-      Slot slot, String processName, long generation, Duration timeout, CompletableFuture<Status> completion) {
+      Slot slot, String processName, long generation, long deadlineNanos, CompletableFuture<Status> completion) {
     ChildProcess child = null;
     try {
       child = starter.start(processName);
@@ -127,7 +148,9 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
         slot.process = child;
       }
       if (!child.isAlive()) throw new IllegalStateException("child exited immediately after launch: " + processName);
-      starter.awaitReady(child, timeout);
+      long remaining = deadlineNanos - System.nanoTime();
+      if (remaining <= 0) throw new TimeoutException("provider process startup deadline expired before READY: " + processName);
+      starter.awaitReady(child, Duration.ofNanos(remaining));
       if (!child.isAlive()) throw new IllegalStateException("child exited before READY: " + processName);
       Status ready;
       synchronized (slot) {
@@ -209,6 +232,14 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     }
   }
 
+  private static long timeoutNanos(Duration timeout) {
+    try {
+      return timeout.toNanos();
+    } catch (ArithmeticException overflow) {
+      return Long.MAX_VALUE;
+    }
+  }
+
   private static String message(Throwable error) {
     String message = error.getMessage();
     return message == null || message.isBlank() ? error.getClass().getSimpleName() : message;
@@ -217,6 +248,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   @Override
   public void close() {
     closed = true;
+    startupExecutor.shutdownNow();
     for (Map.Entry<String, Slot> entry : slots.entrySet()) {
       Slot slot = entry.getValue();
       synchronized (slot) {
