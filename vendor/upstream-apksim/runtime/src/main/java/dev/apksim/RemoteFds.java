@@ -187,6 +187,20 @@ final class RemoteFds {
    * the receiving app has opened the descriptor.
    */
   private static Path sharedSnapshotDirectory() {
+    // Separate APKSIM containers cannot see each other's /opt/apksim/work tree. Operators may
+    // mount one shared directory into every app container and point APKSIM_SHARED_ROOT at it.
+    // The system property takes precedence for embedded/test deployments.
+    String configuredSharedRoot = System.getProperty("apksim.sharedRoot");
+    if (configuredSharedRoot == null || configuredSharedRoot.isBlank()) {
+      configuredSharedRoot = System.getenv("APKSIM_SHARED_ROOT");
+    }
+    if (configuredSharedRoot != null && !configuredSharedRoot.isBlank()) {
+      Path root = Path.of(configuredSharedRoot).toAbsolutePath().normalize();
+      if (root.getParent() == null || root.equals(root.getRoot())) {
+        throw new IllegalStateException("APKSIM shared root must be a dedicated directory, not a filesystem root");
+      }
+      return root.resolve("remote-pfd").normalize();
+    }
     String cacheRoot = System.getProperty("apksim.cacheRoot");
     Path workRoot;
     if (cacheRoot != null && !cacheRoot.isBlank()) {
