@@ -136,8 +136,17 @@ class ProviderProcessCoordinatorTest {
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
       while (h.starterCalls.get() == 0 && System.nanoTime() < deadline) Thread.sleep(5)
       assertEquals(1, h.starterCalls.get())
+      // Wait until Starter.start has returned and the coordinator has published its ChildProcess
+      // handle. Closing during the earlier start() call cannot stop a handle it has not received.
+      val statusMethod = h.coordinatorType.getMethod("status", String::class.java)
       val childDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-      while (!h.alive.get() && System.nanoTime() < childDeadline) Thread.sleep(5)
+      var publishedPid = -1L
+      while (publishedPid < 0 && System.nanoTime() < childDeadline) {
+        val status = statusMethod.invoke(h.coordinator, "com.example.app:remote")
+        publishedPid = status.javaClass.getMethod("pid").invoke(status) as Long
+        if (publishedPid < 0) Thread.sleep(5)
+      }
+      assertEquals("child handle must be published while startup is waiting for READY", 4242L, publishedPid)
       (h.coordinator as AutoCloseable).close()
       assertTrue("close must stop a child that has not reached READY", !h.alive.get())
       try {
