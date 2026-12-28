@@ -86,8 +86,8 @@ class TestApkContextTest {
     assertNotEquals("test APK and target APK have separate external files directories",
       externalFiles!!.canonicalFile, testExternalFiles!!.canonicalFile)
     assertTrue(
-      "test APK external files path " + testExternalFiles.canonicalPath + " must be scoped to " + testApk.packageName,
-      testExternalFiles.canonicalPath.contains("/Android/data/" + testApk.packageName + "/files")
+      "test APK external files path " + testExternalFiles!!.canonicalPath + " must be scoped to " + testApk.packageName,
+      testExternalFiles!!.canonicalPath.contains("/Android/data/" + testApk.packageName + "/files")
     )
     assertNotNull("external files directory is mounted", externalFiles)
     assertNotNull("external cache directory is mounted", externalCache)
