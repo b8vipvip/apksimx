@@ -62,6 +62,22 @@ class ActivityProcessRoutingTest {
   }
 
   @Test
+  fun manifestPlanWinsWhenPackageManagerProcessMetadataDisagrees() {
+    val info = ActivityInfo().apply {
+      name = "com.example.app.SecondaryActivity"
+      packageName = "com.example.app"
+      processName = "com.example.app"
+    }
+    try {
+      ensure(info, "com.example.app")
+      throw AssertionError("inconsistent PackageManager metadata must fail closed")
+    } catch (expected: IllegalStateException) {
+      assertTrue(expected.message!!.contains("manifest=com.example.app:remote"))
+      assertTrue(expected.message!!.contains("PackageManager=com.example.app"))
+    }
+  }
+
+  @Test
   fun processNameFromManifestIsComparedToCurrentProcessExactly() {
     val info = ActivityInfo().apply {
       name = "com.example.app.SecondaryActivity"
