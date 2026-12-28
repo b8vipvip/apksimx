@@ -110,7 +110,6 @@ final class RemoteBroadcasts {
     Map<String, Boolean> manifest = manifestReceivers(app);
     ProcessExecutionPlan processPlan = AppInfo.processExecutionPlan();
     String currentProcess = System.getProperty("apksim.processName", app.getPackageName());
-    if (currentProcess.startsWith(":")) currentProcess = app.getPackageName() + currentProcess;
     SystemLink.Peer from = SystemLink.peer(sender);
     boolean explicit = to != null;
     int n = 0;
@@ -129,7 +128,7 @@ final class RemoteBroadcasts {
         } catch (IllegalArgumentException | UnsupportedOperationException invalidOrIsolated) {
           continue;
         }
-        if (!owner.equals(currentProcess)) continue;
+        if (!processPlan.belongsToProcess("receiver", cls, currentProcess)) continue;
       }
       // A manifest receiver is exported as its <receiver> says (Robolectric registers it with no flags); a runtime one
       // as registerReceiver's flags say.

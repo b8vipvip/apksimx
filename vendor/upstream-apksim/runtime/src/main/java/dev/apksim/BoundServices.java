@@ -178,10 +178,9 @@ final class BoundServices {
     // another process. Until the same-APK Service Binder bridge is installed, fail explicitly
     // rather than silently violating the manifest process boundary.
     ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
-    String owner = plan.processFor("service", name.getClassName());
     String current = System.getProperty("apksim.processName", app.getPackageName());
-    if (current.startsWith(":")) current = app.getPackageName() + current;
-    if (!owner.equals(current)) {
+    if (!plan.belongsToProcess("service", name.getClassName(), current)) {
+      String owner = plan.processFor("service", name.getClassName());
       throw new UnsupportedOperationException("service " + name.flattenToShortString()
           + " belongs to process " + owner + "; cross-process same-APK Service dispatch is not available yet");
     }
