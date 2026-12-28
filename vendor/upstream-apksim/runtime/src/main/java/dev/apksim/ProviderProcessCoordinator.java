@@ -98,6 +98,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     boolean owner = false;
     long generation = 0;
     synchronized (slot) {
+      if (closed) throw new IllegalStateException("provider process coordinator is closed");
       refreshDead(slot, processName);
       if (slot.state == State.READY && slot.process != null && slot.process.isAlive()) return snapshot(slot, processName);
       if (slot.state == State.STARTING) {
@@ -117,7 +118,8 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
 
     if (owner) {
       long startupDeadline = deadline;
-      startupExecutor.execute(() -> startGeneration(slot, processName, generation, startupDeadline, waitFor));
+      long startupGeneration = generation;
+      startupExecutor.execute(() -> startGeneration(slot, processName, startupGeneration, startupDeadline, waitFor));
     }
     try {
       return waitFor.get(timeoutNanos, TimeUnit.NANOSECONDS);
