@@ -39,10 +39,12 @@ published as STARTING. Child bootstrap does not send the parent's launch broadca
 This is a first vertical slice, not full Android process semantics. Manifest-assigned
 ContentProviders are installed in their owning child process and exposed to the main process
 through same-APK Binder endpoints. Assigned Service and Receiver instances are not yet
-instantiated by the child bootstrap, Activity launches are not routed to child processes, and
-parent-death supervision and independent Android UID semantics are not implemented. The
-readiness marker confirms Application bootstrap and Provider endpoint publication; it does not
-claim that Service, Receiver or Activity components are ready.
+instantiated by the child bootstrap. A same-APK Activity assigned to another process is now
+rejected with an explicit unsupported-operation error before the simulator constructs it in the
+current JVM; cross-process Activity task/result routing is not implemented. Parent-death
+supervision and independent Android UID semantics are also not implemented. The readiness
+marker confirms Application bootstrap and Provider endpoint publication; it does not claim that
+Service, Receiver or Activity components are ready.
 
 ### Process-scoped Provider startup (implemented baseline)
 
