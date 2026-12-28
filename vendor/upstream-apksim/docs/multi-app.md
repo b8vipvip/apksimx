@@ -30,9 +30,11 @@ system broker, route Binder/ContentResolver calls, or reproduce Android UID/stor
 sets a PID-specific scratch directory, attaches to the existing shared data slot, and invokes
 the normal `Main` launch pipeline with `apksim.noActivity=true` and headless rendering.
 The host emits `APKSIM_CHILD_PROCESS_READY` only after the runtime has obtained the app
-`Application`; the launcher can wait for this marker with a bounded timeout and return the
-child's log if bootstrap exits or times out. Child bootstrap does not send the parent's
-launch broadcasts.
+`Application` and published the process-scoped Provider Binder endpoints; the launcher can wait
+for this marker with a bounded timeout and return the child's log if bootstrap exits or times out.
+Process startup runs off the resolver caller thread, so slow process creation cannot defeat the
+caller deadline. Closing the coordinator interrupts pending startup and stops any child already
+published as STARTING. Child bootstrap does not send the parent's launch broadcasts.
 
 This is the first runtime bootstrap slice, not full Android process semantics. It does not yet
 filter ContentProviders by declared process, instantiate the assigned Service/Receiver,
