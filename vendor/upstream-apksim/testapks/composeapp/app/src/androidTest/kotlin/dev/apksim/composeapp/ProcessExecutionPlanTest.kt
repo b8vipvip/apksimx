@@ -64,6 +64,18 @@ class ProcessExecutionPlanTest {
       throw AssertionError("unknown component must not silently map to the main process")
     } catch (e: java.lang.reflect.InvocationTargetException) { e.targetException }
     assertTrue(unknown is IllegalArgumentException)
+
+    val isolatedCtor = componentType.getConstructor(
+      String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+    )
+    val isolatedService = isolatedCtor.newInstance("service", "com.example.app.IsolatedService", null, true)
+    val isolatedPlan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+      .newInstance("com.example.app", null, listOf(isolatedService))
+    val isolated = try {
+      processFor.invoke(isolatedPlan, "service", "com.example.app.IsolatedService")
+      throw AssertionError("isolated service must not be mapped to an ordinary app process")
+    } catch (e: java.lang.reflect.InvocationTargetException) { e.targetException }
+    assertTrue(isolated is UnsupportedOperationException)
   }
 
   @Test
