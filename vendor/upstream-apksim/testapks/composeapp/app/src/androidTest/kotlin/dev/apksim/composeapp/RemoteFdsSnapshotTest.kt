@@ -21,6 +21,7 @@ class RemoteFdsSnapshotTest {
       seek(0)
     }
     val previousRoot = System.getProperty("apksim.cacheRoot")
+    val previousSharedRoot = System.getProperty("apksim.sharedRoot")
     val previousTmp = System.getProperty("java.io.tmpdir")
     val storageScratch = Class.forName("dev.apksim.Storage").getDeclaredField("scratch")
       .apply { isAccessible = true }
@@ -48,6 +49,15 @@ class RemoteFdsSnapshotTest {
       val sharedDirectory = remoteFds.getDeclaredMethod("sharedSnapshotDirectory")
         .apply { isAccessible = true }.invoke(null) as Path
       assertEquals(root.resolve("work/remote-pfd").toAbsolutePath().normalize(), sharedDirectory)
+
+      // Separate containers use a mounted directory, not their private /opt/apksim/work trees.
+      val mountedSharedRoot = root.resolve("mounted-shared")
+      System.setProperty("apksim.sharedRoot", mountedSharedRoot.toString())
+      val mountedDirectory = remoteFds.getDeclaredMethod("sharedSnapshotDirectory")
+        .apply { isAccessible = true }.invoke(null) as Path
+      assertEquals(mountedSharedRoot.resolve("remote-pfd").toAbsolutePath().normalize(), mountedDirectory)
+      System.clearProperty("apksim.sharedRoot")
+
       val fallbackSnapshot = snapshotFromHandle.invoke(null, sourceHandle) as Path
       assertEquals(sharedDirectory, fallbackSnapshot.parent)
       assertEquals("payload-from-sender", Files.readString(fallbackSnapshot))
@@ -114,6 +124,8 @@ class RemoteFdsSnapshotTest {
       storageScratch.set(null, previousScratch)
       if (previousRoot == null) System.clearProperty("apksim.cacheRoot")
       else System.setProperty("apksim.cacheRoot", previousRoot)
+      if (previousSharedRoot == null) System.clearProperty("apksim.sharedRoot")
+      else System.setProperty("apksim.sharedRoot", previousSharedRoot)
       if (previousTmp == null) System.clearProperty("java.io.tmpdir")
       else System.setProperty("java.io.tmpdir", previousTmp)
       root.toFile().deleteRecursively()
