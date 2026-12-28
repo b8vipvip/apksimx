@@ -506,3 +506,8 @@ the default stays one. A standby gives
 way when memory runs short (`Footprint.memoryShort`) and quits after an hour unused, as a lone one does. A pool fills one
 standby at a time (each starts the next once it is ready), so its first fill never boots two together. A refill after
 several launches taken together can: each instance starts one a second after its first frame.
+
+
+### Same-APK Service process-boundary regression
+
+The composeapp test APK declares `SecondaryProcessService` in `:apksim_remote_test`. The binding regression verifies that a request from the main process fails explicitly with the declared owner process in the diagnostic and does not deliver a callback or instantiate the Service in the caller JVM. This is intentionally a guard test: it does not claim that the remote Service is started or bound yet.
