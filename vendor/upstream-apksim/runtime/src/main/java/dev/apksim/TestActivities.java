@@ -1532,6 +1532,9 @@ public final class TestActivities {
    */
   private static void launch(Intent intent, ActivityInfo info, List<Activity> running) {
     Context app = RuntimeEnvironment.getApplication();
+    ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
+    String currentProcess = System.getProperty("apksim.processName", plan.mainProcess());
+    ensureActivityProcess(info, plan, currentProcess);
     try {
       // An activity-alias's name is the alias; the class to make is its targetActivity (the intent keeps the alias).
       String className = info.targetActivity != null ? info.targetActivity : info.name;
@@ -1552,6 +1555,25 @@ public final class TestActivities {
     }
     // An exception from the new activity's onCreate/onStart/onResume propagates to the app's startActivity call, as a
     // device's crash would end the test; a clear-task start then stops before destroying the old task (below).
+  }
+
+  /**
+   * Until Activity task routing across same-APK JVMs exists, never instantiate an Activity in the
+   * caller process when its manifest assigns it elsewhere. This check is shared with instrumentation
+   * tests so the unsupported boundary remains explicit instead of silently violating android:process.
+   */
+  static void ensureActivityProcess(ActivityInfo info, ProcessExecutionPlan plan, String currentProcess) {
+    if (info == null || plan == null || currentProcess == null || currentProcess.isBlank()) {
+      throw new IllegalArgumentException("activity process metadata is required");
+    }
+    String owner = info.processName;
+    if (owner == null || owner.isBlank()) {
+      owner = plan.processFor("activity", info.name);
+    }
+    if (!owner.equals(currentProcess)) {
+      throw new UnsupportedOperationException("activity " + info.name + " belongs to process " + owner
+          + "; cross-process same-APK Activity dispatch is not available yet");
+    }
   }
 
   /**
