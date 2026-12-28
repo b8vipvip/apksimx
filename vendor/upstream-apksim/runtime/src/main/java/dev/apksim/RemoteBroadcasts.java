@@ -120,22 +120,9 @@ final class RemoteBroadcasts {
       String cls = r.getClass().getName();
       Boolean manifestExported = manifest.get(cls);
       boolean fromManifest = manifestExported != null;
-      if (fromManifest) {
-        // Robolectric registers manifest receivers in each sandbox. Deliver only in the JVM that
-        // owns the receiver according to android:process; never run a secondary receiver in main.
-        String owner;
-        try {
-          owner = processPlan.processFor("receiver", cls);
-        } catch (IllegalArgumentException | UnsupportedOperationException invalidOrIsolated) {
-          continue;
-        }
-        if (!processPlan.belongsToProcess("receiver", cls, currentProcess)) {
-          // The child JVM is not yet connected to the system broadcast broker. Report this
-          // limitation instead of silently presenting a successful zero-delivery result.
-          if (!processPlan.processFor("receiver", cls).equals(processPlan.mainProcess())) deferredManifestReceivers++;
-          continue;
-        }
-      }
+      // First apply the same visibility and intent-resolution rules as the device. A receiver assigned
+      // to another process is deferred only if this broadcast could actually reach it; unrelated,
+      // non-exported and permission-protected receivers must not inflate the deferred count.
       // A manifest receiver is exported as its <receiver> says (Robolectric registers it with no flags); a runtime one
       // as registerReceiver's flags say.
       boolean exported = fromManifest ? manifestExported
@@ -148,12 +135,33 @@ final class RemoteBroadcasts {
         continue;
       }
       if (w.broadcastPermission != null && (from == null || !from.permissions().contains(w.broadcastPermission))) continue;
+      if (fromManifest) {
+        // Robolectric registers manifest receivers in each sandbox. Deliver only in the JVM that
+        // owns the receiver according to android:process; never run a secondary receiver in main.
+        if (deferredManifestReceiver(processPlan, cls, currentProcess)) {
+          // The child JVM is not yet connected to the system broadcast broker. Report this
+          // limitation instead of silently presenting a successful zero-delivery result.
+          deferredManifestReceivers++;
+          continue;
+        }
+        if (!processPlan.belongsToProcess("receiver", cls, currentProcess)) continue;
+      }
       deliver(w, new Intent(in), senderUid, sender);
       n++;
     }
     return deferredManifestReceivers == 0 ? "ok " + n
         : "ok " + n + " (deferred " + deferredManifestReceivers
             + " manifest receiver(s) assigned to secondary processes; cross-process dispatch is not available)";
+  }
+
+  /** True only for a valid manifest receiver owned by a different secondary app process. */
+  static boolean deferredManifestReceiver(ProcessExecutionPlan plan, String className, String currentProcess) {
+    try {
+      String owner = plan.processFor("receiver", className);
+      return !owner.equals(plan.mainProcess()) && !owner.equals(currentProcess);
+    } catch (IllegalArgumentException | UnsupportedOperationException invalidOrIsolated) {
+      return false;
+    }
   }
 
   private static void deliver(ShadowApplication.Wrapper w, Intent intent, int uid, String pkg) {
