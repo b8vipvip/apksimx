@@ -106,6 +106,14 @@ public final class ProcessExecutionPlan {
     throw new IllegalArgumentException("component is not declared by the APK: " + kind + " " + className);
   }
 
+  /** Whether a manifest component belongs to the currently booted APK process. */
+  public boolean belongsToProcess(String kind, String className, String currentProcess) {
+    if (currentProcess == null || currentProcess.isBlank()) {
+      throw new IllegalArgumentException("currentProcess must not be blank");
+    }
+    return processFor(kind, className).equals(normalize(packageName, currentProcess));
+  }
+
   private static String normalize(String pkg, String process) {
     if (process == null || process.isBlank()) return pkg;
     String value = process.trim();
