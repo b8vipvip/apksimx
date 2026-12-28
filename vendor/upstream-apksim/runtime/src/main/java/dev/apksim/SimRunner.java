@@ -461,6 +461,17 @@ public class SimRunner extends RobolectricTestRunner {
         android.content.Context ctx = new LiveInstrumentation.PackageContext(app, System.getProperty("apksim.testPackage"),
             app.getClassLoader(), testAssets, apk);
         TestActivities.testApkContext = ctx;
+        // InstrumentationRegistry holds Robolectric's Instrumentation instance. Its context was initialized with the
+        // target Application by AndroidTestEnvironment; publish the test APK's own context to that same instance too,
+        // as ActivityThread does for a separately installed instrumentation package on a device.
+        android.app.Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
+        Method init = android.app.Instrumentation.class.getDeclaredMethod("init", android.app.ActivityThread.class,
+            android.content.Context.class, android.content.Context.class, android.content.ComponentName.class,
+            Class.forName("android.app.IInstrumentationWatcher"), Class.forName("android.app.IUiAutomationConnection"));
+        init.setAccessible(true);
+        String runner = System.getProperty("apksim.runner", "androidx.test.runner.AndroidJUnitRunner");
+        init.invoke(instrumentation, RuntimeEnvironment.getActivityThread(), ctx, app,
+            new android.content.ComponentName(ctx.getPackageName(), runner), null, null);
       } catch (Exception e) {
         System.err.println("[apksim] test APK context: " + e);
       }
