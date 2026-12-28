@@ -28,6 +28,8 @@ class ProviderProcessCoordinatorTest {
   private fun harness(
     failStart: Boolean = false,
     startDelayMs: Long = 100L,
+    startEntered: CountDownLatch? = null,
+    releaseStart: CountDownLatch? = null,
     readyDelayMs: Long = 0L,
     readyEntered: CountDownLatch? = null,
     releaseReady: CountDownLatch? = null,
@@ -77,7 +79,12 @@ class ProviderProcessCoordinatorTest {
           calls.incrementAndGet()
           if (failStart) throw IllegalStateException("synthetic launch failure")
           alive.set(true)
-          Thread.sleep(startDelayMs)
+          startEntered?.countDown()
+          if (releaseStart != null) {
+            try { releaseStart.await(10, TimeUnit.SECONDS) }
+            catch (_: InterruptedException) { releaseStart.await(10, TimeUnit.SECONDS) }
+          }
+          if (startDelayMs > 0) Thread.sleep(startDelayMs)
           child
         }
         "awaitReady" -> {
@@ -441,4 +448,37 @@ class ProviderProcessCoordinatorTest {
       (h.coordinator as AutoCloseable).close()
     }
   }
+  @Test
+  fun closeRacingWithChildLaunchStopsTheLateReturnedHandle() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val h = harness(startDelayMs = 0, startEntered = entered, releaseStart = release)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val pending = CompletableFuture.supplyAsync({
+        try { ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(8)) }
+        catch (error: Exception) { throw RuntimeException(error) }
+      }, executor)
+      assertTrue("starter must enter its child launch", entered.await(2, TimeUnit.SECONDS))
+      assertTrue("child process exists before its handle is returned", h.alive.get())
+      (h.coordinator as AutoCloseable).close()
+      release.countDown()
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+      while (h.alive.get() && System.nanoTime() < deadline) Thread.sleep(5)
+      assertTrue("late child handle must be stopped after close", !h.alive.get())
+      try {
+        pending.get(2, TimeUnit.SECONDS)
+        throw AssertionError("a launch racing with close must never publish READY")
+      } catch (_: java.util.concurrent.ExecutionException) { }
+      val status = h.coordinatorType.getMethod("status", String::class.java)
+        .invoke(h.coordinator, "com.example.app:remote")
+      assertEquals("STOPPED", status.javaClass.getMethod("state").invoke(status).toString())
+    } finally {
+      release.countDown()
+      executor.shutdownNow()
+      (h.coordinator as AutoCloseable).close()
+    }
+  }
+
 }
