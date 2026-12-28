@@ -84,6 +84,30 @@ ContentResolver routing, and UID isolation are still incomplete; see the current
 See [One process per app](../website/pages/limitations.md#one-process-per-app). Same-APK process isolation remains
 open in [APKSIMX issue #4](https://github.com/b8vipvip/apksimx/issues/4).
 
+### ParcelFileDescriptor handoff across containers
+
+When two APKSIM app instances run in separate containers, their private
+`/opt/apksim/work` directories are not shared. Returned ParcelFileDescriptor
+snapshots therefore need a directory mounted into every participating
+container. Set `APKSIM_SHARED_ROOT` to the same dedicated writable mount path
+in each container; APKSIM stores handoff snapshots in its `remote-pfd/`
+subdirectory. Embedded deployments may instead set the JVM property
+`-Dapksim.sharedRoot=/path/to/shared`, which takes precedence over the
+environment variable. If neither is set, APKSIM keeps the existing
+single-host fallback under its work directory.
+
+For example, if all app containers mount the same host directory at
+`/shared/apksim`, start each with:
+
+```bash
+-e APKSIM_SHARED_ROOT=/shared/apksim
+```
+
+The mount must be writable by the APKSIM runtime and visible at the same path
+in every app container. Do not point it at a filesystem root or an app-private
+scratch directory. The receiving process removes a snapshot after it has
+opened and closed the transferred descriptor.
+
 ## Using it
 
 ```bash
