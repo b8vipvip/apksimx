@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.IntConsumer;
 
 /**
  * Starts a distinct host JVM for one declared app process.
@@ -76,8 +77,7 @@ public final class ChildJvmLauncher implements AutoCloseable {
     } catch (ArithmeticException overflow) {
       timeoutNanos = Long.MAX_VALUE;
     }
-    long started = System.nanoTime();
-    long deadline = timeoutNanos > 0 && started > Long.MAX_VALUE - timeoutNanos ? Long.MAX_VALUE : started + timeoutNanos;
+    long deadline = System.nanoTime() + timeoutNanos;
     for (ManagedProcess child : owned) child.destroy();
     for (ManagedProcess child : owned) {
       long remaining = Math.max(0L, deadline - System.nanoTime());
@@ -167,6 +167,11 @@ public final class ChildJvmLauncher implements AutoCloseable {
     public String processName() { return processName; }
     public long pid() { return process.pid(); }
     public boolean isAlive() { return process.isAlive(); }
+    /** Notify this process's exit code once, including registration after it has exited. */
+    public void onExit(IntConsumer listener) {
+      java.util.Objects.requireNonNull(listener, "exit listener");
+      process.onExit().thenAccept(exited -> listener.accept(exited.exitValue()));
+    }
     public int waitFor() throws InterruptedException { return process.waitFor(); }
     public boolean waitFor(long timeout, java.util.concurrent.TimeUnit unit) throws InterruptedException {
       return process.waitFor(timeout, unit);

@@ -14,6 +14,7 @@ import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * Single-flight lifecycle coordinator for manifest-declared secondary APK processes.
@@ -40,6 +41,8 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     long pid();
     boolean isAlive();
     void stop();
+    /** Register for actual child exit when supported; already exited children may notify immediately. */
+    default void onExit(Consumer<String> listener) {}
   }
 
   /** Startup adapter implemented by the APKSIM child-JVM launcher. */
@@ -56,6 +59,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     long readyAtNanos;
     String lastError;
     CompletableFuture<Status> starting;
+    boolean stoppingAfterFailure;
   }
 
   private final ProcessExecutionPlan plan;
@@ -101,6 +105,10 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     synchronized (slot) {
       if (closed) throw new IllegalStateException("provider process coordinator is closed");
       refreshDead(slot, processName);
+      if (slot.state == State.FAILED && slot.process != null) {
+        throw new IllegalStateException("previous failed provider child is still alive: " + processName
+            + "; " + slot.lastError);
+      }
       if (slot.state == State.READY && slot.process != null && slot.process.isAlive()) return snapshot(slot, processName);
       if (slot.state == State.STARTING) {
         waitFor = slot.starting;
@@ -111,6 +119,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
         slot.startedAtNanos = System.nanoTime();
         slot.readyAtNanos = 0;
         slot.lastError = null;
+        slot.stoppingAfterFailure = false;
         slot.starting = new CompletableFuture<>();
         waitFor = slot.starting;
         owner = true;
@@ -149,6 +158,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       Slot slot, String processName, long generation, long deadlineNanos, CompletableFuture<Status> completion) {
     ChildProcess child = null;
     try {
+      if (closed) throw new IllegalStateException("provider process coordinator is closed");
       child = starter.start(processName);
       if (child == null) throw new IllegalStateException("starter returned no process for " + processName);
       synchronized (slot) {
@@ -158,6 +168,9 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
         // Publish the handle while STARTING so close() can terminate a child that is still bootstrapping.
         slot.process = child;
       }
+      // Register against this exact generation after the handle is published. The real JVM
+      // can have already exited; registration must handle that case too.
+      child.onExit(reason -> processExited(processName, generation, reason));
       if (!child.isAlive()) throw new IllegalStateException("child exited immediately after launch: " + processName);
       long remaining = deadlineNanos - System.nanoTime();
       if (remaining <= 0) throw new TimeoutException("provider process startup deadline expired before READY: " + processName);
@@ -167,6 +180,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
         if (closed || slot.generation != generation || slot.state != State.STARTING) {
           throw new IllegalStateException("provider process generation was superseded: " + processName);
         }
+        if (!child.isAlive()) throw new IllegalStateException("child exited before READY: " + processName);
         // A Starter may return normally after its allotted READY wait. Never publish a late
         // generation as READY, including time spent waiting to reacquire the slot monitor.
         long readyAt = System.nanoTime();
@@ -178,13 +192,27 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
         completion.complete(snapshot(slot, processName));
       }
     } catch (Throwable error) {
-      if (child != null && child.isAlive()) child.stop();
+      synchronized (slot) {
+        if (slot.generation == generation && slot.state == State.STARTING) {
+          // An exit caused by our cleanup must not replace the original bootstrap error.
+          slot.stoppingAfterFailure = true;
+        }
+      }
+      try {
+        if (child != null && child.isAlive()) child.stop();
+      } catch (RuntimeException cleanupError) {
+        if (cleanupError != error) error.addSuppressed(cleanupError);
+      }
       Status failed;
       synchronized (slot) {
         if (slot.generation == generation && slot.state == State.STARTING) {
-          slot.process = null;
-          slot.state = child != null && !child.isAlive() ? State.CRASHED : State.FAILED;
+          boolean stillAlive = child != null && child.isAlive();
+          // A termination attempt can fail or time out. Retain ownership until the
+          // child actually exits (or a later close can attempt to stop it again).
+          slot.process = stillAlive ? child : null;
+          slot.state = child != null && !stillAlive ? State.CRASHED : State.FAILED;
           slot.lastError = message(error);
+          slot.stoppingAfterFailure = false;
         }
         failed = snapshot(slot, processName);
       }
@@ -207,11 +235,14 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     requireDeclared(processName);
     Slot slot = slots.get(processName);
     synchronized (slot) {
-      if (slot.generation != generation || (slot.state != State.STARTING && slot.state != State.READY)) return;
+      if (closed || slot.generation != generation || slot.stoppingAfterFailure
+          || (slot.state != State.STARTING && slot.state != State.READY
+              && !(slot.state == State.FAILED && slot.process != null))) return;
       boolean starting = slot.state == State.STARTING;
+      boolean failed = slot.state == State.FAILED;
       slot.process = null;
       slot.state = State.CRASHED;
-      slot.lastError = reason == null || reason.isBlank() ? "child process exited" : reason;
+      if (!failed) slot.lastError = reason == null || reason.isBlank() ? "child process exited" : reason;
       if (starting && slot.starting != null) {
         // The supervisor has observed the child's death: wake every startup waiter now,
         // rather than waiting for awaitReady to return or for their individual deadlines.
@@ -228,10 +259,12 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   }
 
   private void refreshDead(Slot slot, String processName) {
-    if (slot.state == State.READY && slot.process != null && !slot.process.isAlive()) {
+    if ((slot.state == State.READY || slot.state == State.FAILED)
+        && slot.process != null && !slot.process.isAlive()) {
+      boolean failed = slot.state == State.FAILED;
       slot.process = null;
       slot.state = State.CRASHED;
-      slot.lastError = "child process exited before the next request: " + processName;
+      if (!failed) slot.lastError = "child process exited before the next request: " + processName;
     }
   }
 
@@ -267,14 +300,13 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   }
 
   @Override
-  public void close() {
+  public synchronized void close() {
     closed = true;
-    startupExecutor.shutdownNow();
-    for (Map.Entry<String, Slot> entry : slots.entrySet()) {
-      Slot slot = entry.getValue();
+    List<ChildProcess> owned = new ArrayList<>();
+    for (Slot slot : slots.values()) {
       synchronized (slot) {
         if (slot.process != null) {
-          slot.process.stop();
+          owned.add(slot.process);
           slot.process = null;
         }
         if (slot.state != State.DECLARED) slot.state = State.STOPPED;
@@ -283,5 +315,18 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
         }
       }
     }
+    // Publish STOPPED and wake all waiters before interrupting or stopping a child. A slow
+    // or unresponsive child must not hold the slot monitor or block the other waiters.
+    startupExecutor.shutdownNow();
+    RuntimeException failure = null;
+    for (ChildProcess child : owned) {
+      try {
+        child.stop();
+      } catch (RuntimeException stopError) {
+        if (failure == null) failure = stopError;
+        else if (failure != stopError) failure.addSuppressed(stopError);
+      }
+    }
+    if (failure != null) throw failure;
   }
 }

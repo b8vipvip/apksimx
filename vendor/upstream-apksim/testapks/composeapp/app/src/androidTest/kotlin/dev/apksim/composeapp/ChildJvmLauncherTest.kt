@@ -3,7 +3,9 @@ package dev.apksim.composeapp
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import java.util.function.IntConsumer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -62,8 +64,15 @@ class ChildJvmLauncherTest {
       val managed = start.invoke(launcher, "com.example.app:remote", "dev.apksim.ChildJvmProbe", emptyList<String>(), log)
       val pid = managed.javaClass.getMethod("pid").invoke(managed) as Long
       assertNotEquals("child JVM must have a distinct OS PID", ProcessHandle.current().pid(), pid)
+      val onExit = managed.javaClass.getMethod("onExit", IntConsumer::class.java)
+      val exit = CompletableFuture<Int>()
+      onExit.invoke(managed, IntConsumer { code -> exit.complete(code) })
       val wait = managed.javaClass.getMethod("waitFor", Long::class.javaPrimitiveType, TimeUnit::class.java)
       assertTrue("child JVM should exit promptly", wait.invoke(managed, 10L, TimeUnit.SECONDS) as Boolean)
+      assertEquals("child exit callback must report its actual exit code", 0, exit.get(5, TimeUnit.SECONDS).toInt())
+      val lateExit = CompletableFuture<Int>()
+      onExit.invoke(managed, IntConsumer { code -> lateExit.complete(code) })
+      assertEquals("registration after exit must also observe the exit", 0, lateExit.get(5, TimeUnit.SECONDS).toInt())
       val output = Files.readString(log)
       assertTrue(output, output.contains("pid=$pid"))
       assertTrue(output, output.contains("processName=com.example.app:remote"))
