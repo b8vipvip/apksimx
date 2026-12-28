@@ -303,6 +303,15 @@ def main():
             else:
                 fail("the test app did not show the service unbound")
 
+        # A dedicated CI mode validates the complete cross-app service/Binder/PFD phase,
+        # without entering the independent ContentProvider/broadcast phase below. Unlike
+        # APKSIMX_IDENTITY_ONLY it never clears failures from the service/PFD checks.
+        if os.environ.get("APKSIMX_PFD_ONLY") == "1":
+            if failures:
+                return 1
+            print("crossapp-check: service, Binder and ParcelFileDescriptor handoff passed")
+            return 0
+
         # 6. Content providers and broadcasts: the system's part runs on a thread of its own here, as the shell's does,
         # since the instances wait on each other (a provider asked for from a main thread).
         identity_only = os.environ.get("APKSIMX_IDENTITY_ONLY") == "1"
