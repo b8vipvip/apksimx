@@ -4,6 +4,7 @@ import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -21,7 +22,13 @@ class ProviderProcessCoordinatorTest {
     val alive: AtomicBoolean,
   )
 
-  private fun harness(failStart: Boolean = false, startDelayMs: Long = 100L, readyDelayMs: Long = 0L): Harness {
+  private fun harness(
+    failStart: Boolean = false,
+    startDelayMs: Long = 100L,
+    readyDelayMs: Long = 0L,
+    readyEntered: CountDownLatch? = null,
+    releaseReady: CountDownLatch? = null,
+  ): Harness {
     val loader = javaClass.classLoader
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan", true, loader)
     val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component", true, loader)
@@ -53,7 +60,12 @@ class ProviderProcessCoordinatorTest {
           Thread.sleep(startDelayMs)
           child
         }
-        "awaitReady" -> { if (readyDelayMs > 0) Thread.sleep(readyDelayMs); null }
+        "awaitReady" -> {
+          readyEntered?.countDown()
+          releaseReady?.await(10, TimeUnit.SECONDS)
+          if (readyDelayMs > 0) Thread.sleep(readyDelayMs)
+          null
+        }
         "toString" -> "fake-provider-starter"
         else -> null
       }
@@ -89,6 +101,12 @@ class ProviderProcessCoordinatorTest {
       assertEquals("READY", restarted.javaClass.getMethod("state").invoke(restarted).toString())
       assertEquals("crashed process should be started again", 2, h.starterCalls.get())
       assertEquals(2L, restarted.javaClass.getMethod("generation").invoke(restarted))
+      // A delayed exit notification from generation one cannot invalidate generation two.
+      h.coordinatorType.getMethod("processExited", String::class.java, Long::class.javaPrimitiveType, String::class.java)
+        .invoke(h.coordinator, "com.example.app:remote", 1L, "stale exit")
+      val afterStaleExit = statusMethod.invoke(h.coordinator, "com.example.app:remote")
+      assertEquals("READY", afterStaleExit.javaClass.getMethod("state").invoke(afterStaleExit).toString())
+      assertEquals(2L, afterStaleExit.javaClass.getMethod("generation").invoke(afterStaleExit))
     } finally {
       executor.shutdownNow()
       (h.coordinator as AutoCloseable).close()
@@ -117,6 +135,77 @@ class ProviderProcessCoordinatorTest {
       assertTrue("late child must be stopped", !h.alive.get())
     } finally {
       (h.coordinator as AutoCloseable).close()
+    }
+  }
+
+  @Test
+  fun lateReadyReturnIsNotPublishedEvenWhenStarterIgnoresItsTimeout() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val h = harness(startDelayMs = 0, readyEntered = entered, releaseReady = release)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val pending = CompletableFuture.supplyAsync({
+        ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(1))
+      }, executor)
+      assertTrue("startup must enter awaitReady", entered.await(2, TimeUnit.SECONDS))
+      try {
+        pending.get(3, TimeUnit.SECONDS)
+        throw AssertionError("late READY must not satisfy the original request")
+      } catch (expected: java.util.concurrent.ExecutionException) {
+        assertTrue((expected.cause as? InvocationTargetException)?.cause is java.util.concurrent.TimeoutException)
+      }
+      release.countDown()
+      val statusMethod = h.coordinatorType.getMethod("status", String::class.java)
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+      var status = statusMethod.invoke(h.coordinator, "com.example.app:remote")
+      while (status.javaClass.getMethod("state").invoke(status).toString() == "STARTING" &&
+          System.nanoTime() < deadline) {
+        Thread.sleep(5)
+        status = statusMethod.invoke(h.coordinator, "com.example.app:remote")
+      }
+      assertEquals("CRASHED", status.javaClass.getMethod("state").invoke(status).toString())
+      assertEquals(-1L, status.javaClass.getMethod("pid").invoke(status))
+      assertTrue("late READY child must be stopped", !h.alive.get())
+    } finally {
+      release.countDown()
+      (h.coordinator as AutoCloseable).close()
+      executor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun observedExitDuringStartupFailsWaiterBeforeReadyWaitReturns() {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val h = harness(startDelayMs = 0, readyEntered = entered, releaseReady = release)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val pending = CompletableFuture.supplyAsync({
+        ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(8))
+      }, executor)
+      assertTrue(entered.await(2, TimeUnit.SECONDS))
+      h.alive.set(false)
+      h.coordinatorType.getMethod("processExited", String::class.java, Long::class.javaPrimitiveType, String::class.java)
+        .invoke(h.coordinator, "com.example.app:remote", 1L, "synthetic supervised exit")
+      try {
+        pending.get(2, TimeUnit.SECONDS)
+        throw AssertionError("an observed exit must wake the startup waiter")
+      } catch (expected: java.util.concurrent.ExecutionException) {
+        val failure = (expected.cause as? InvocationTargetException)?.cause
+        assertTrue(failure is IllegalStateException)
+        assertTrue(failure!!.message!!.contains("synthetic supervised exit"))
+      }
+      val status = h.coordinatorType.getMethod("status", String::class.java)
+        .invoke(h.coordinator, "com.example.app:remote")
+      assertEquals("CRASHED", status.javaClass.getMethod("state").invoke(status).toString())
+      assertEquals("synthetic supervised exit", status.javaClass.getMethod("lastError").invoke(status))
+    } finally {
+      release.countDown()
+      (h.coordinator as AutoCloseable).close()
+      executor.shutdownNow()
     }
   }
 
@@ -157,6 +246,32 @@ class ProviderProcessCoordinatorTest {
       }
     } finally {
       executor.shutdownNow()
+      (h.coordinator as AutoCloseable).close()
+    }
+  }
+
+  @Test
+  fun rejectedStartupSubmissionCompletesTheSharedAttempt() {
+    val h = harness()
+    try {
+      // Deterministically simulate the executor half of concurrent close(), before the
+      // coordinator's slot cleanup has run. No worker may be submitted to this executor.
+      val field = h.coordinatorType.getDeclaredField("startupExecutor")
+      field.isAccessible = true
+      (field.get(h.coordinator) as java.util.concurrent.ExecutorService).shutdownNow()
+      val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+      try {
+        ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(2))
+        throw AssertionError("rejected startup must fail explicitly")
+      } catch (expected: InvocationTargetException) {
+        assertTrue(expected.cause is IllegalStateException)
+        assertTrue(expected.cause!!.message!!.contains("coordinator closed"))
+      }
+      val status = h.coordinatorType.getMethod("status", String::class.java)
+        .invoke(h.coordinator, "com.example.app:remote")
+      assertEquals("STOPPED", status.javaClass.getMethod("state").invoke(status).toString())
+      assertEquals(0, h.starterCalls.get())
+    } finally {
       (h.coordinator as AutoCloseable).close()
     }
   }
