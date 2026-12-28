@@ -83,7 +83,9 @@ jobs:
               args+=("$arg")
             fi
           done
-          exec docker run --rm --network host -v "$PWD:/work" apksimx:ci "${args[@]}"
+          # Both app containers mount the same repository volume. Returned PFD snapshots
+          # must live there too; /opt/apksim/work is private to each container.
+          exec docker run --rm --network host -e APKSIM_SHARED_ROOT=/work/.apksimx-shared -v "$PWD:/work" apksimx:ci "${args[@]}"
           EOF
           chmod +x /tmp/apksimx-launcher
           # The check itself runs on the host, but the APK paths are consumed again by
