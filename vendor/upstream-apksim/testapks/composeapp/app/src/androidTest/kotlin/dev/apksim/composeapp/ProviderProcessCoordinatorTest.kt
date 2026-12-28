@@ -21,7 +21,7 @@ class ProviderProcessCoordinatorTest {
     val alive: AtomicBoolean,
   )
 
-  private fun harness(failStart: Boolean = false): Harness {
+  private fun harness(failStart: Boolean = false, startDelayMs: Long = 100L, readyDelayMs: Long = 0L): Harness {
     val loader = javaClass.classLoader
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan", true, loader)
     val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component", true, loader)
@@ -50,10 +50,10 @@ class ProviderProcessCoordinatorTest {
           calls.incrementAndGet()
           if (failStart) throw IllegalStateException("synthetic launch failure")
           alive.set(true)
-          Thread.sleep(100)
+          Thread.sleep(startDelayMs)
           child
         }
-        "awaitReady" -> null
+        "awaitReady" -> { if (readyDelayMs > 0) Thread.sleep(readyDelayMs); null }
         "toString" -> "fake-provider-starter"
         else -> null
       }
@@ -89,6 +89,63 @@ class ProviderProcessCoordinatorTest {
       assertEquals("READY", restarted.javaClass.getMethod("state").invoke(restarted).toString())
       assertEquals("crashed process should be started again", 2, h.starterCalls.get())
       assertEquals(2L, restarted.javaClass.getMethod("generation").invoke(restarted))
+    } finally {
+      executor.shutdownNow()
+      (h.coordinator as AutoCloseable).close()
+    }
+  }
+
+  @Test
+  fun startupTimeoutIncludesSlowProcessCreationAndStopsLateChild() {
+    val h = harness(startDelayMs = 500)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val started = System.nanoTime()
+    try {
+      try {
+        ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofMillis(50))
+        throw AssertionError("slow process creation must respect the caller's startup deadline")
+      } catch (expected: InvocationTargetException) {
+        assertTrue(expected.cause is java.util.concurrent.TimeoutException)
+      }
+      val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+      assertTrue("ensureReady must not block in Starter.start beyond its timeout (elapsed=${elapsedMs}ms)", elapsedMs < 300)
+      Thread.sleep(650)
+      val status = h.coordinatorType.getMethod("status", String::class.java)
+        .invoke(h.coordinator, "com.example.app:remote")
+      assertEquals("a child that becomes available after its startup deadline must not become READY",
+        "CRASHED", status.javaClass.getMethod("state").invoke(status).toString())
+      assertTrue("late child must be stopped", !h.alive.get())
+    } finally {
+      (h.coordinator as AutoCloseable).close()
+    }
+  }
+
+  @Test
+  fun closeStopsAChildThatIsStillWaitingForApplicationReady() {
+    val h = harness(readyDelayMs = 5_000)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val executor = Executors.newSingleThreadExecutor()
+    try {
+      val pending = CompletableFuture.supplyAsync({
+        try {
+          ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(10))
+        } catch (e: Exception) {
+          throw RuntimeException(e)
+        }
+      }, executor)
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+      while (h.starterCalls.get() == 0 && System.nanoTime() < deadline) Thread.sleep(5)
+      assertEquals(1, h.starterCalls.get())
+      val childDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+      while (!h.alive.get() && System.nanoTime() < childDeadline) Thread.sleep(5)
+      (h.coordinator as AutoCloseable).close()
+      assertTrue("close must stop a child that has not reached READY", !h.alive.get())
+      try {
+        pending.get(2, TimeUnit.SECONDS)
+        throw AssertionError("closing the coordinator must fail pending startup")
+      } catch (_: java.util.concurrent.ExecutionException) {
+        // Expected: close completes the shared startup future exceptionally.
+      }
     } finally {
       executor.shutdownNow()
       (h.coordinator as AutoCloseable).close()
