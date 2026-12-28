@@ -459,8 +459,11 @@ public class SimRunner extends RobolectricTestRunner {
         if (testAssets == null) testAssets = LiveInstrumentation.assets(java.nio.file.Path.of(apk));
         android.app.Application app = RuntimeEnvironment.getApplication();
         android.content.Context ctx = new LiveInstrumentation.PackageContext(app, System.getProperty("apksim.testPackage"),
-            app.getClassLoader(), testAssets);
+            app.getClassLoader(), testAssets, apk);
         TestActivities.testApkContext = ctx;
+        // Robolectric owns a process-wide monitoring Instrumentation whose getContext() remains the target app.
+        // Translated APK calls to Instrumentation.getContext() are routed through TestActivities.instrumentationContext;
+        // do not reinitialize Robolectric's monitor (which also owns lifecycle callbacks and test scheduling).
       } catch (Exception e) {
         System.err.println("[apksim] test APK context: " + e);
       }

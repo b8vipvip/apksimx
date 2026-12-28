@@ -41,6 +41,9 @@ class StorageManagerCompatibilityTest {
     val dataUuid = storage.getUuidForPath(context.dataDir)
     assertEquals(dataUuid, storage.getUuidForPath(context.cacheDir))
     assertEquals(dataUuid, storage.getUuidForPath(context.codeCacheDir))
+    assertEquals(dataUuid, storage.getUuidForPath(context.noBackupFilesDir))
+    assertEquals(dataUuid, storage.getUuidForPath(context.getExternalFilesDir(null)!!))
+    assertEquals(dataUuid, storage.getUuidForPath(context.externalCacheDir!!))
     assertEquals(dataUuid, storage.getUuidForPath(Environment.getExternalStorageDirectory()))
   }
 
