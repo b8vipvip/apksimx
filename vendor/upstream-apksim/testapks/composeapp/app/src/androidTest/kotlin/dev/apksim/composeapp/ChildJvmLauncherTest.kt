@@ -297,6 +297,8 @@ class ChildJvmLauncherTest {
     val dataDir = cacheRoot.resolve("data").resolve(packageName).resolve(slot)
     val ownerLog = Files.createTempFile("apksim-data-owner-", ".log")
     val childLog = Files.createTempFile("apksim-real-child-", ".log")
+    val processLogs = cacheRoot.resolve("work").resolve("provider-processes")
+      .resolve(packageName).resolve(slot)
     val ownerLauncherType = Class.forName("dev.apksim.ChildJvmLauncher")
     val ownerLauncher = ownerLauncherType.getDeclaredConstructor().newInstance() as AutoCloseable
     val ownerStart = ownerLauncherType.getMethod(
@@ -305,7 +307,8 @@ class ChildJvmLauncherTest {
     var owner: Any? = null
     val childLauncherType = Class.forName("dev.apksim.ChildApkProcessLauncher")
     val childLauncher = childLauncherType.getDeclaredConstructor().newInstance() as AutoCloseable
-    var child: Any? = null
+    var coordinator: AutoCloseable? = null
+    var childPid = -1L
     try {
       val ownerProcess = ownerStart.invoke(
         ownerLauncher, ownerName, "dev.apksim.DataSlotOwnerProbe",
@@ -321,14 +324,22 @@ class ChildJvmLauncherTest {
       }
       assertTrue("separate owner JVM must hold the slot lock", Files.readString(ownerLog).contains("DATA_SLOT_OWNER_READY"))
 
-      val start = childLauncherType.getMethod(
-        "start", planType, String::class.java, Path::class.java, Path::class.java, String::class.java, Path::class.java)
-      val childProcess = start.invoke(childLauncher, plan, processName, apk, cacheRoot, slot, childLog)
-      child = childProcess
-      val awaitReady = childLauncherType.getMethod(
-        "awaitReady", Class.forName("dev.apksim.ChildJvmLauncher\$ManagedProcess"),
-        Path::class.java, Duration::class.java)
-      awaitReady.invoke(childLauncher, childProcess, childLog, Duration.ofSeconds(60))
+      val coordinatorMethod = childLauncherType.getMethod(
+        "coordinator", planType, Path::class.java, Path::class.java, String::class.java, Path::class.java)
+      val processCoordinator = coordinatorMethod.invoke(childLauncher, plan, apk, cacheRoot, slot, processLogs)
+      coordinator = processCoordinator as AutoCloseable
+      val coordinatorType = Class.forName("dev.apksim.ProviderProcessCoordinator")
+      val ensureReady = coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+      val ready = ensureReady.invoke(processCoordinator, processName, Duration.ofSeconds(60))
+      assertEquals("READY", ready.javaClass.getMethod("state").invoke(ready).toString())
+      childPid = ready.javaClass.getMethod("pid").invoke(ready) as Long
+      val processHash = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(processName.toByteArray(Charsets.UTF_8)).take(8).joinToString("") { "%02x".format(it) }
+      val coordinatedLog = processLogs.resolve(processHash + ".log")
+      val logDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+      while (!Files.exists(coordinatedLog) && System.nanoTime() < logDeadline) Thread.sleep(10)
+      assertTrue("coordinator must route child output to its process log", Files.isRegularFile(coordinatedLog))
+      Files.copy(coordinatedLog, childLog, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
 
       val providerMarker = dataDir.resolve("files/other-process-provider-ready")
       val applicationMarker = dataDir.resolve("files/other-process-application-started")
@@ -345,15 +356,14 @@ class ChildJvmLauncherTest {
       val endpoint = published[authority] ?: throw AssertionError("provider Binder endpoint is missing")
       assertTrue("provider Binder handle must be positive",
         (endpoint.javaClass.getMethod("handle").invoke(endpoint) as Int) > 0)
-      assertTrue("provider must report the child OS PID: $provider", provider.endsWith("|" +
-        childProcess.javaClass.getMethod("pid").invoke(childProcess).toString()))
+      assertTrue("provider must report the child OS PID: $provider", provider.endsWith("|" + childPid.toString()))
       assertTrue("Application.onCreate must observe the provider already initialized",
         Files.isRegularFile(applicationMarker))
       val app = Files.readString(applicationMarker)
       assertTrue("provider must run before Application.onCreate: $app", app.contains("providerBeforeCreate=true"))
       assertTrue("Application must report the child process: $app", app.contains("process=$processName|"))
     } finally {
-      if (child != null) child.javaClass.getMethod("destroyForcibly").invoke(child)
+      coordinator?.close()
       if (owner != null) owner.javaClass.getMethod("destroyForcibly").invoke(owner)
       childLauncher.close()
       ownerLauncher.close()
