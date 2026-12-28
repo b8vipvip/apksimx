@@ -9,6 +9,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Consumer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +22,7 @@ class ProviderProcessCoordinatorTest {
     val coordinatorType: Class<*>,
     val starterCalls: AtomicInteger,
     val alive: AtomicBoolean,
+    val exitListener: AtomicReference<Consumer<String>?>,
   )
 
   private fun harness(
@@ -28,6 +31,8 @@ class ProviderProcessCoordinatorTest {
     readyDelayMs: Long = 0L,
     readyEntered: CountDownLatch? = null,
     releaseReady: CountDownLatch? = null,
+    stopEntered: CountDownLatch? = null,
+    releaseStop: CountDownLatch? = null,
   ): Harness {
     val loader = javaClass.classLoader
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan", true, loader)
@@ -42,11 +47,23 @@ class ProviderProcessCoordinatorTest {
     val starterType = Class.forName("dev.apksim.ProviderProcessCoordinator\$Starter", true, loader)
     val calls = AtomicInteger()
     val alive = AtomicBoolean(false)
-    val child = Proxy.newProxyInstance(loader, arrayOf(childType)) { _, method, _ ->
+    val exitListener = AtomicReference<Consumer<String>?>(null)
+    val child = Proxy.newProxyInstance(loader, arrayOf(childType)) { _, method, args ->
       when (method.name) {
         "pid" -> 4242L
         "isAlive" -> alive.get()
-        "stop" -> { alive.set(false); null }
+        "stop" -> {
+          stopEntered?.countDown()
+          releaseStop?.await(10, TimeUnit.SECONDS)
+          alive.set(false)
+          exitListener.get()?.accept("synthetic stop exit")
+          null
+        }
+        "onExit" -> {
+          @Suppress("UNCHECKED_CAST")
+          exitListener.set(args!![0] as Consumer<String>)
+          null
+        }
         "toString" -> "fake-child-process"
         else -> null
       }
@@ -71,7 +88,7 @@ class ProviderProcessCoordinatorTest {
       }
     }
     val coordinator = coordinatorType.getConstructor(planType, starterType).newInstance(plan, starter)
-    return Harness(coordinator, coordinatorType, calls, alive)
+    return Harness(coordinator, coordinatorType, calls, alive, exitListener)
   }
 
   @Test
@@ -166,6 +183,8 @@ class ProviderProcessCoordinatorTest {
         status = statusMethod.invoke(h.coordinator, "com.example.app:remote")
       }
       assertEquals("CRASHED", status.javaClass.getMethod("state").invoke(status).toString())
+      assertTrue("cleanup exit callback must not overwrite the startup deadline diagnostic",
+        (status.javaClass.getMethod("lastError").invoke(status) as String).contains("deadline expired"))
       assertEquals(-1L, status.javaClass.getMethod("pid").invoke(status))
       assertTrue("late READY child must be stopped", !h.alive.get())
     } finally {
@@ -188,8 +207,8 @@ class ProviderProcessCoordinatorTest {
       }, executor)
       assertTrue(entered.await(2, TimeUnit.SECONDS))
       h.alive.set(false)
-      h.coordinatorType.getMethod("processExited", String::class.java, Long::class.javaPrimitiveType, String::class.java)
-        .invoke(h.coordinator, "com.example.app:remote", 1L, "synthetic supervised exit")
+      val listener = h.exitListener.get() ?: throw AssertionError("startup did not register child exit callback")
+      listener.accept("synthetic supervised exit")
       try {
         pending.get(2, TimeUnit.SECONDS)
         throw AssertionError("an observed exit must wake the startup waiter")
@@ -247,6 +266,70 @@ class ProviderProcessCoordinatorTest {
     } finally {
       executor.shutdownNow()
       (h.coordinator as AutoCloseable).close()
+    }
+  }
+
+  @Test
+  fun closingSlowChildDoesNotHoldSlotMonitorOrDelayStoppedState() {
+    val stopEntered = CountDownLatch(1)
+    val releaseStop = CountDownLatch(1)
+    val h = harness(startDelayMs = 0, stopEntered = stopEntered, releaseStop = releaseStop)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val statusMethod = h.coordinatorType.getMethod("status", String::class.java)
+    val executor = Executors.newFixedThreadPool(2)
+    try {
+      ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(5))
+      val closing = CompletableFuture.runAsync({ (h.coordinator as AutoCloseable).close() }, executor)
+      assertTrue("close must attempt to stop the child", stopEntered.await(2, TimeUnit.SECONDS))
+      assertTrue("slow stop is still in progress", !closing.isDone)
+      val status = CompletableFuture.supplyAsync({
+        statusMethod.invoke(h.coordinator, "com.example.app:remote")
+      }, executor).get(2, TimeUnit.SECONDS)
+      assertEquals("STOPPED", status.javaClass.getMethod("state").invoke(status).toString())
+      assertEquals(-1L, status.javaClass.getMethod("pid").invoke(status))
+      releaseStop.countDown()
+      closing.get(2, TimeUnit.SECONDS)
+      assertTrue(!h.alive.get())
+    } finally {
+      releaseStop.countDown()
+      (h.coordinator as AutoCloseable).close()
+      executor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun closeFailsStartupWaiterBeforeSlowChildStopCompletes() {
+    val readyEntered = CountDownLatch(1)
+    val releaseReady = CountDownLatch(1)
+    val stopEntered = CountDownLatch(1)
+    val releaseStop = CountDownLatch(1)
+    val h = harness(startDelayMs = 0, readyEntered = readyEntered, releaseReady = releaseReady,
+      stopEntered = stopEntered, releaseStop = releaseStop)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val executor = Executors.newFixedThreadPool(2)
+    try {
+      val pending = CompletableFuture.supplyAsync({
+        ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(10))
+      }, executor)
+      assertTrue(readyEntered.await(2, TimeUnit.SECONDS))
+      val closing = CompletableFuture.runAsync({ (h.coordinator as AutoCloseable).close() }, executor)
+      assertTrue(stopEntered.await(2, TimeUnit.SECONDS))
+      assertTrue(!closing.isDone)
+      try {
+        pending.get(2, TimeUnit.SECONDS)
+        throw AssertionError("close must fail startup while child stop is still blocked")
+      } catch (expected: java.util.concurrent.ExecutionException) {
+        val cause = (expected.cause as? InvocationTargetException)?.cause
+        assertTrue(cause is IllegalStateException)
+        assertTrue(cause!!.message!!.contains("closed"))
+      }
+      releaseStop.countDown()
+      closing.get(2, TimeUnit.SECONDS)
+    } finally {
+      releaseReady.countDown()
+      releaseStop.countDown()
+      (h.coordinator as AutoCloseable).close()
+      executor.shutdownNow()
     }
   }
 
