@@ -105,6 +105,10 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     synchronized (slot) {
       if (closed) throw new IllegalStateException("provider process coordinator is closed");
       refreshDead(slot, processName);
+      if (slot.state == State.FAILED && slot.process != null) {
+        throw new IllegalStateException("previous failed provider child is still alive: " + processName
+            + "; " + slot.lastError);
+      }
       if (slot.state == State.READY && slot.process != null && slot.process.isAlive()) return snapshot(slot, processName);
       if (slot.state == State.STARTING) {
         waitFor = slot.starting;
@@ -202,8 +206,11 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       Status failed;
       synchronized (slot) {
         if (slot.generation == generation && slot.state == State.STARTING) {
-          slot.process = null;
-          slot.state = child != null && !child.isAlive() ? State.CRASHED : State.FAILED;
+          boolean stillAlive = child != null && child.isAlive();
+          // A termination attempt can fail or time out. Retain ownership until the
+          // child actually exits (or a later close can attempt to stop it again).
+          slot.process = stillAlive ? child : null;
+          slot.state = child != null && !stillAlive ? State.CRASHED : State.FAILED;
           slot.lastError = message(error);
           slot.stoppingAfterFailure = false;
         }
@@ -229,11 +236,13 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     Slot slot = slots.get(processName);
     synchronized (slot) {
       if (closed || slot.generation != generation || slot.stoppingAfterFailure
-          || (slot.state != State.STARTING && slot.state != State.READY)) return;
+          || (slot.state != State.STARTING && slot.state != State.READY
+              && !(slot.state == State.FAILED && slot.process != null))) return;
       boolean starting = slot.state == State.STARTING;
+      boolean failed = slot.state == State.FAILED;
       slot.process = null;
       slot.state = State.CRASHED;
-      slot.lastError = reason == null || reason.isBlank() ? "child process exited" : reason;
+      if (!failed) slot.lastError = reason == null || reason.isBlank() ? "child process exited" : reason;
       if (starting && slot.starting != null) {
         // The supervisor has observed the child's death: wake every startup waiter now,
         // rather than waiting for awaitReady to return or for their individual deadlines.
@@ -250,10 +259,12 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   }
 
   private void refreshDead(Slot slot, String processName) {
-    if (slot.state == State.READY && slot.process != null && !slot.process.isAlive()) {
+    if ((slot.state == State.READY || slot.state == State.FAILED)
+        && slot.process != null && !slot.process.isAlive()) {
+      boolean failed = slot.state == State.FAILED;
       slot.process = null;
       slot.state = State.CRASHED;
-      slot.lastError = "child process exited before the next request: " + processName;
+      if (!failed) slot.lastError = "child process exited before the next request: " + processName;
     }
   }
 
