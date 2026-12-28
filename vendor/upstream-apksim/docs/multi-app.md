@@ -64,10 +64,12 @@ request can start a new generation. Startup has a bounded monotonic deadline; a 
 result returned after that deadline is discarded and the late child is stopped. An observed
 exit during startup reported through the coordinator's `processExited` API releases the
 shared waiters immediately, and delayed exit notifications from an older generation cannot
-invalidate its replacement. The child JVM launcher still detects actual process exit through
-READY polling and subsequent acquisitions; it does not yet forward an asynchronous exit
-notification to this coordinator. Closing the coordinator rejects
-pending submissions and stops children that are still starting. The x86_64 and ARM64 QEMU CI
+invalidate its replacement. The child JVM registers a generation-scoped process exit callback
+when the coordinator receives its handle, including already-exited children. READY polling
+and acquisition-time liveness checks remain as fallbacks. Cleanup-triggered exit notifications
+do not overwrite the original startup failure. Closing the coordinator publishes STOPPED
+and fails pending waiters before stopping children outside the slot monitors; each owned
+child is still stopped before close returns. The x86_64 and ARM64 QEMU CI
 matrices exercise the process coordinator, endpoint publication, Binder routing and
 Provider instrumentation.
 
