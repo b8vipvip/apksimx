@@ -86,6 +86,12 @@ public final class ProcessExecutionPlan {
     return byProcess.getOrDefault(normalize(packageName, processName), List.of());
   }
 
+  /** Components of one manifest kind assigned to a normalized Android process. */
+  public List<Component> componentsOfKindForProcess(String kind, String processName) {
+    if (kind == null || kind.isBlank()) throw new IllegalArgumentException("component kind must not be blank");
+    return componentsFor(processName).stream().filter(component -> component.kind().equals(kind)).toList();
+  }
+
   /**
    * Return the normalized owning process for a manifest component. Isolated services are
    * intentionally rejected: their Android UID boundary cannot be represented by an ordinary
