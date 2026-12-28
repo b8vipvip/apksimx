@@ -34,7 +34,7 @@ class ProviderProcessCoordinatorTest {
     val childType = Class.forName("dev.apksim.ProviderProcessCoordinator\$ChildProcess", true, loader)
     val starterType = Class.forName("dev.apksim.ProviderProcessCoordinator\$Starter", true, loader)
     val calls = AtomicInteger()
-    val alive = AtomicBoolean(true)
+    val alive = AtomicBoolean(false)
     val child = Proxy.newProxyInstance(loader, arrayOf(childType)) { _, method, _ ->
       when (method.name) {
         "pid" -> 4242L
