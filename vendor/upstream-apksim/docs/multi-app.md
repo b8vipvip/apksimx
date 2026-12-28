@@ -44,22 +44,30 @@ parent-death supervision and independent Android UID semantics are not implement
 readiness marker confirms Application bootstrap and Provider endpoint publication; it does not
 claim that Service, Receiver or Activity components are ready.
 
-### Process-scoped Provider startup (in progress)
+### Process-scoped Provider startup (implemented baseline)
 
 The standalone simulator opts into Robolectric 4.18.1's manifest-provider startup hook;
 instrumentation test runs keep the default per-test behavior. Before PackageParser
 registers the launched APK, APKSIM preserves each component's manifest-declared process,
 sets the current APK's ApplicationInfo process name to the active JVM identity, and maps
-`android:multiprocess="true"` providers into that active process. The upstream installer
-then selects enabled providers whose process matches the current ApplicationInfo, orders
-them by descending `initOrder`, and calls `attachInfo` / `onCreate` before
+`android:multiprocess="true"` providers into that active process. The installer selects
+enabled providers whose process matches the current ApplicationInfo, orders them by
+descending `initOrder`, and calls `attachInfo` / `onCreate` before
 `Application.onCreate`.
 
-This is process-local provider installation, not yet automatic process creation or IPC:
-the parent does not yet launch every remote provider process on demand, and a parent
-ContentResolver request is not yet forwarded to a remote provider. Cross-process provider
-routing, permission enforcement and isolated-process UID semantics remain separate work.
-The current branch adds assignment tests; x86_64 and ARM64 runtime tests are pending.
+For a manifest-assigned secondary process, the main process creates a single-flight
+`ProviderProcessCoordinator`. The first ContentResolver request starts a child JVM,
+waits for its Application bootstrap and atomically published Provider Binder endpoints,
+then forwards the request over the same-APK Binder transport. Concurrent first requests
+share one startup attempt; child death is detected on the next acquisition and a later
+request can start a new generation. Startup has a bounded monotonic deadline, and closing
+the coordinator stops children that are still starting. The x86_64 and ARM64 QEMU CI
+matrices exercise the process coordinator, endpoint publication, Binder routing and
+Provider instrumentation.
+
+This does not implement full Android process semantics: Service/Receiver instantiation,
+Activity routing, independent Android UID isolation and parent-death supervision remain
+unsupported or incomplete.
 
 ### Shared app data for same-APK processes
 
@@ -79,14 +87,14 @@ services, receivers and providers. Relative process names such as `:remote` are 
 against the package name; components without an override inherit the application's process.
 Callers can query the process-name set and the components assigned to each process.
 
-This plan is now consumed by the child bootstrap and process-aware PackageParser path. A declared
-non-main process can be started as a separate JVM and its own Application can be initialized. Provider
-installation in a JVM is filtered to that process, with `android:multiprocess="true"` providers treated
-as local to each process. Automatic on-demand process launch, cross-process component dispatch, Binder /
-ContentResolver routing, and UID isolation are still incomplete; see the current checklist in
-[APKSIMX issue #4](https://github.com/b8vipvip/apksimx/issues/4).
-See [One process per app](../website/pages/limitations.md#one-process-per-app). Same-APK process isolation remains
-open in [APKSIMX issue #4](https://github.com/b8vipvip/apksimx/issues/4).
+This plan is consumed by the child bootstrap, process-aware PackageParser path and
+same-APK Provider router. A declared non-main process can be started on demand as a separate
+JVM; its Application and assigned Providers are initialized, published and reached through
+Binder-backed ContentResolver proxies. `android:multiprocess="true"` providers are treated as
+local to each app process. This is not full process isolation: Android UID separation,
+Service/Receiver dispatch, Activity routing and parent-death supervision remain incomplete.
+Track the remaining work in [APKSIMX issue #89](https://github.com/b8vipvip/apksimx/issues/89).
+See [One process per app](../website/pages/limitations.md#one-process-per-app).
 
 ### ParcelFileDescriptor handoff across containers
 
