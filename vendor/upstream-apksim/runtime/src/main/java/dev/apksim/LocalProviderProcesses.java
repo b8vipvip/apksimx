@@ -65,8 +65,16 @@ final class LocalProviderProcesses {
       RemoteProviders.installLocalProcessProviders(app, routes);
     } catch (Exception failure) {
       session = null;
-      coordinator.close();
-      launcher.close();
+      try {
+        coordinator.close();
+      } catch (RuntimeException cleanup) {
+        failure.addSuppressed(cleanup);
+      }
+      try {
+        launcher.close();
+      } catch (RuntimeException cleanup) {
+        failure.addSuppressed(cleanup);
+      }
       throw failure;
     }
   }
@@ -100,7 +108,10 @@ final class LocalProviderProcesses {
     Session current = session;
     session = null;
     if (current == null) return;
-    current.coordinator().close();
-    current.launcher().close();
+    try {
+      current.coordinator().close();
+    } finally {
+      current.launcher().close();
+    }
   }
 }
