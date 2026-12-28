@@ -3,7 +3,6 @@ package dev.apksim.composeapp
 import android.os.Environment
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.apksim.TestActivities
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -55,7 +54,7 @@ class TestApkContextTest {
 
     // Robolectric's process-wide monitor intentionally keeps its own getContext() bound to the target app.
     // APKSIM translates APK-side Instrumentation.getContext() calls through this compatibility bridge.
-    val testApk = TestActivities.instrumentationContext(instrumentation)
+    val testApk = instrumentation.context
     assertEquals("Instrumentation.getTargetContext() remains the target APK", target.packageName, instrumentation.targetContext.packageName)
     assertEquals("translated Instrumentation.getContext() is the test APK", target.packageName + ".test", testApk.packageName)
     assertNotEquals("test APK and target APK have separate data roots",
@@ -85,21 +84,21 @@ class TestApkContextTest {
     val testExternalFiles = testApk.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
     assertNotNull("test APK external files directory is mounted", testExternalFiles)
     assertNotEquals("test APK and target APK have separate external files directories",
-      externalFiles!!.getCanonicalFile(), testExternalFiles!!.getCanonicalFile())
+      externalFiles!!.absoluteFile, testExternalFiles!!.absoluteFile)
     assertTrue(
-      "test APK external files path " + testExternalFiles!!.getCanonicalPath() + " must be scoped to " + testApk.packageName,
+      "test APK external files path " + testExternalFiles!!.absolutePath + " must be scoped to " + testApk.packageName,
       testExternalFiles!!.getCanonicalPath().contains("/Android/data/" + testApk.packageName + "/files")
     )
     assertNotNull("external files directory is mounted", externalFiles)
     assertNotNull("external cache directory is mounted", externalCache)
     val externalRoot = Environment.getExternalStorageDirectory().getCanonicalFile().toPath()
     assertTrue(
-      "target external files path " + externalFiles!!.getCanonicalPath() + " is not beneath external root " + externalRoot,
-      externalFiles.getCanonicalFile().toPath().startsWith(externalRoot)
+      "target external files path " + externalFiles!!.absolutePath + " is not beneath external root " + externalRoot,
+      externalFiles.absoluteFile.toPath().startsWith(externalRoot)
     )
     assertTrue(
-      "target external cache path " + externalCache!!.getCanonicalPath() + " is not beneath external root " + externalRoot,
-      externalCache.getCanonicalFile().toPath().startsWith(externalRoot)
+      "target external cache path " + externalCache!!.absolutePath + " is not beneath external root " + externalRoot,
+      externalCache.absoluteFile.toPath().startsWith(externalRoot)
     )
     assertTrue(
       "target external files path is not package scoped: " + externalFiles.path,
