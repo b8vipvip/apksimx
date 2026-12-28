@@ -110,6 +110,27 @@ class BindServiceTest {
   }
 
   @Test
+  fun bindingSameApkServiceInAnotherManifestProcessFailsExplicitly() {
+    val connection = Recording()
+    var failure: Throwable? = null
+    instrumentation.runOnMainSync {
+      try {
+        context.bindService(
+          Intent(context, SecondaryProcessService::class.java),
+          connection,
+          Context.BIND_AUTO_CREATE,
+        )
+      } catch (error: Throwable) {
+        failure = error
+      }
+    }
+    assertTrue(failure is UnsupportedOperationException)
+    assertTrue(failure!!.message!!.contains("SecondaryProcessService"))
+    assertTrue(failure!!.message!!.contains("dev.apksim.composeapp:apksim_remote_test"))
+    assertEquals(0, connection.calls)
+  }
+
+  @Test
   fun bindingThisAppsOwnServiceStillWorks() {
     // Nullable parameters: whether a null binding reaches onNullBinding is not what this checks.
     val connection = object : ServiceConnection {
