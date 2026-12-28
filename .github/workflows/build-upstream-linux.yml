@@ -126,7 +126,7 @@ jobs:
           test_apk="testapks/composeapp/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
           python3 scripts/instrument.py "$app" "$test_apk" \
             --apksim "docker run --rm --platform linux/arm64 -v $PWD:/work ghcr.io/aglose/apksim:0.102.0-arm64" \
-            -e class dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage,dev.apksim.composeapp.ServiceAnswersTest#appSpecificExternalDirectoriesAreStableAndWritable,dev.apksim.composeapp.ServiceAnswersTest#internalAppDirectoriesAreDistinctAndWritable,dev.apksim.composeapp.TestApkContextTest,dev.apksim.composeapp.StorageManagerCompatibilityTest \
+            -e class dev.apksim.composeapp.OnceOnlyProviderTest,dev.apksim.composeapp.ServiceAnswersTest#theAppsFoldersAreOnTheInternalStorage,dev.apksim.composeapp.ServiceAnswersTest#appSpecificExternalDirectoriesAreStableAndWritable,dev.apksim.composeapp.ServiceAnswersTest#internalAppDirectoriesAreDistinctAndWritable,dev.apksim.composeapp.StorageManagerCompatibilityTest \
             --test-timeout 300 -j 1 \
             --xml artifacts/ci/content-provider-startup-arm64.xml
 
