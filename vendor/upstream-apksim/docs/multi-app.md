@@ -68,8 +68,10 @@ invalidate its replacement. The child JVM registers a generation-scoped process 
 when the coordinator receives its handle, including already-exited children. READY polling
 and acquisition-time liveness checks remain as fallbacks. Cleanup-triggered exit notifications
 do not overwrite the original startup failure. Closing the coordinator publishes STOPPED
-and fails pending waiters before stopping children outside the slot monitors; each owned
-child is still stopped before close returns. The x86_64 and ARM64 QEMU CI
+and fails pending waiters before attempting bounded termination outside the slot monitors.
+If startup cleanup cannot stop a live child, its handle is retained and another generation
+is rejected until it exits or is closed. Host OS termination is not guaranteed when a
+process fails to exit within the stop budget. The x86_64 and ARM64 QEMU CI
 matrices exercise the process coordinator, endpoint publication, Binder routing and
 Provider instrumentation.
 
