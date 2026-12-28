@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 /**
  * Starts the APKSIM runtime for one non-main process declared by the same APK.
@@ -30,8 +31,11 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
 
     @Override public long pid() { return process.pid(); }
     @Override public boolean isAlive() { return process.isAlive(); }
+    @Override public void onExit(Consumer<String> listener) {
+      process.onExit(code -> listener.accept("child JVM exited (exit code " + code + ")"));
+    }
     @Override
-    public void stop() {
+    public synchronized void stop() {
       if (!process.isAlive()) return;
       process.destroy();
       try {
@@ -111,8 +115,7 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
     } catch (ArithmeticException overflow) {
       budget = Long.MAX_VALUE;
     }
-    long started = System.nanoTime();
-    long deadline = budget > 0 && started > Long.MAX_VALUE - budget ? Long.MAX_VALUE : started + budget;
+    long deadline = System.nanoTime() + budget;
     String marker = READY_PREFIX + "pid=" + child.pid() + " process=" + child.processName() + " ";
     while (true) {
       String log = Files.exists(outputLog) ? Files.readString(outputLog, StandardCharsets.UTF_8) : "";
