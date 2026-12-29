@@ -20,10 +20,12 @@ class LocalSecondaryProcessSessionTest {
 
   private fun hasSecondary(plan: Any): Boolean {
     val type = Class.forName("dev.apksim.LocalProviderProcesses")
-    return type.getDeclaredMethod(
+    val method = type.getDeclaredMethod(
       "hasSecondaryProcess",
       Class.forName("dev.apksim.ProcessExecutionPlan"),
-    ).invoke(null, plan) as Boolean
+    )
+    method.isAccessible = true
+    return method.invoke(null, plan) as Boolean
   }
 
   @Test
