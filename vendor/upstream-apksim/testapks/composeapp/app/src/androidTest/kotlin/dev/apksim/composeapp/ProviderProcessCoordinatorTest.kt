@@ -9,6 +9,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.function.Consumer
 import org.junit.Assert.assertEquals
@@ -21,6 +22,7 @@ class ProviderProcessCoordinatorTest {
     val coordinator: Any,
     val coordinatorType: Class<*>,
     val starterCalls: AtomicInteger,
+    val lastStartedGeneration: AtomicLong,
     val alive: AtomicBoolean,
     val exitListener: AtomicReference<Consumer<String>?>,
   )
@@ -51,6 +53,7 @@ class ProviderProcessCoordinatorTest {
     val childType = Class.forName("dev.apksim.ProviderProcessCoordinator\$ChildProcess", true, loader)
     val starterType = Class.forName("dev.apksim.ProviderProcessCoordinator\$Starter", true, loader)
     val calls = AtomicInteger()
+    val lastStartedGeneration = AtomicLong()
     val alive = AtomicBoolean(false)
     val exitListener = AtomicReference<Consumer<String>?>(null)
     val child = Proxy.newProxyInstance(loader, arrayOf(childType)) { _, method, args ->
@@ -78,6 +81,7 @@ class ProviderProcessCoordinatorTest {
       when (method.name) {
         "start" -> {
           calls.incrementAndGet()
+          if (args != null && args.size > 1 && args[1] is Long) lastStartedGeneration.set(args[1] as Long)
           if (failStart) throw IllegalStateException("synthetic launch failure")
           alive.set(true)
           startEntered?.countDown()
@@ -100,7 +104,7 @@ class ProviderProcessCoordinatorTest {
       }
     }
     val coordinator = coordinatorType.getConstructor(planType, starterType).newInstance(plan, starter)
-    return Harness(coordinator, coordinatorType, calls, alive, exitListener)
+    return Harness(coordinator, coordinatorType, calls, lastStartedGeneration, alive, exitListener)
   }
 
   @Test
@@ -491,6 +495,24 @@ class ProviderProcessCoordinatorTest {
     } finally {
       release.countDown()
       executor.shutdownNow()
+      (h.coordinator as AutoCloseable).close()
+    }
+  }
+
+
+  @Test
+  fun coordinatorPassesEachMonotonicGenerationToTheChildStarter() {
+    val h = harness(startDelayMs = 0)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val process = "com.example.app:remote"
+    try {
+      ensure.invoke(h.coordinator, process, Duration.ofSeconds(5))
+      assertEquals(1L, h.lastStartedGeneration.get())
+      h.alive.set(false)
+      h.coordinatorType.getMethod("status", String::class.java).invoke(h.coordinator, process)
+      ensure.invoke(h.coordinator, process, Duration.ofSeconds(5))
+      assertEquals(2L, h.lastStartedGeneration.get())
+    } finally {
       (h.coordinator as AutoCloseable).close()
     }
   }
