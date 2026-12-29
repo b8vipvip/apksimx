@@ -38,8 +38,9 @@ published as STARTING. Child bootstrap does not send the parent's launch broadca
 
 This is a first vertical slice, not full Android process semantics. Manifest-assigned
 ContentProviders are installed in their owning child process and exposed to the main process
-through same-APK Binder endpoints. Assigned Service and Receiver instances are not yet
-instantiated by the child bootstrap. A same-APK Activity assigned to another process is now
+through same-APK Binder endpoints. The parent now prepares the shared child-process
+coordinator for secondary processes containing any ordinary component kind, but assigned
+Service and Receiver instances are not yet instantiated or dispatched by the child bootstrap. A same-APK Activity assigned to another process is now
 rejected with an explicit unsupported-operation error before the simulator constructs it in the
 current JVM; cross-process Activity task/result routing is not implemented. Parent-death
 supervision and independent Android UID semantics are also not implemented. The readiness
@@ -57,10 +58,15 @@ enabled providers whose process matches the current ApplicationInfo, orders them
 descending `initOrder`, and calls `attachInfo` / `onCreate` before
 `Application.onCreate`.
 
-For a manifest-assigned secondary process, the main process creates a single-flight
-`ProviderProcessCoordinator`. The first ContentResolver request starts a child JVM,
-waits for its Application bootstrap and atomically published Provider Binder endpoints,
-then forwards the request over the same-APK Binder transport. Concurrent first requests
+For any ordinary manifest-assigned secondary process (whether it owns a Service,
+Receiver, Activity or Provider), the main process prepares one single-flight
+`ProviderProcessCoordinator` for the APK session. The first ContentResolver request
+currently starts a child JVM, waits for its Application bootstrap and atomically
+published Provider Binder endpoints, then forwards the request over the same-APK
+Binder transport. The shared session now exposes a bounded `ensureReady(processName)`
+entry point so upcoming Service/Receiver/Activity dispatchers can reuse the same
+process generation rather than launching duplicate child JVMs. This is lifecycle
+plumbing only: it does not itself instantiate or dispatch those components. Concurrent first requests
 share one startup attempt; child death is detected on the next acquisition and a later
 request can start a new generation. Startup has a bounded monotonic deadline; a READY
 result returned after that deadline is discarded and the late child is stopped. An observed
