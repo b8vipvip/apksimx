@@ -1,0 +1,86 @@
+package dev.apksim;
+
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import java.io.IOException;
+import java.nio.file.Path;
+
+/**
+ * Child-owned control endpoint for same-APK Service dispatch.
+ *
+ * <p>The first transaction is intentionally a health/identity handshake. Service lifecycle
+ * commands will be added to this stable, generation-bound channel; callers must never create
+ * the remote Service in the parent JVM as a fallback.
+ */
+public final class ChildServiceControlBinder extends Binder {
+  private static final String DESCRIPTOR = "dev.apksim.IChildServiceControl";
+  private static final int TRANSACTION_PING = IBinder.FIRST_CALL_TRANSACTION;
+
+  public record Identity(String packageName, String processName, long pid, long generation) {}
+
+  private final Identity identity;
+
+  private ChildServiceControlBinder(Identity identity) {
+    this.identity = identity;
+    attachInterface(null, DESCRIPTOR);
+  }
+
+  /** Export and atomically publish this process's control Binder after Application bootstrap. */
+  public static ChildServiceEndpointManifest.Descriptor publish(
+      String packageName, String processName, Path endpointDirectory, long generation) throws IOException {
+    if (packageName == null || processName == null || endpointDirectory == null || generation <= 0) {
+      throw new IllegalArgumentException("complete child Service control identity is required");
+    }
+    long pid = ProcessHandle.current().pid();
+    ChildServiceControlBinder binder =
+        new ChildServiceControlBinder(new Identity(packageName, processName, pid, generation));
+    String endpoint = RemoteBinders.endpoint();
+    int handle = RemoteBinders.export(binder);
+    ChildServiceEndpointManifest.Descriptor descriptor =
+        new ChildServiceEndpointManifest.Descriptor(packageName, processName, pid, generation, endpoint, handle);
+    ChildServiceEndpointManifest.publish(endpointDirectory, descriptor);
+    return descriptor;
+  }
+
+  /** Validate that the published remote Binder is still the expected child generation. */
+  public static Identity ping(IBinder remote) throws RemoteException {
+    if (remote == null || !remote.isBinderAlive()) throw new android.os.DeadObjectException("child Service control Binder is dead");
+    Parcel data = Parcel.obtain();
+    Parcel reply = Parcel.obtain();
+    try {
+      data.writeInterfaceToken(DESCRIPTOR);
+      if (!remote.transact(TRANSACTION_PING, data, reply, 0)) {
+        throw new RemoteException("child Service control Binder does not support PING");
+      }
+      reply.readException();
+      String packageName = reply.readString();
+      String processName = reply.readString();
+      long pid = reply.readLong();
+      long generation = reply.readLong();
+      if (packageName == null || processName == null || pid <= 0 || generation <= 0) {
+        throw new RemoteException("child Service control Binder returned an invalid identity");
+      }
+      return new Identity(packageName, processName, pid, generation);
+    } finally {
+      reply.recycle();
+      data.recycle();
+    }
+  }
+
+  @Override
+  protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+    if (code == TRANSACTION_PING) {
+      data.enforceInterface(DESCRIPTOR);
+      if (reply == null) throw new RemoteException("PING requires a reply Parcel");
+      reply.writeNoException();
+      reply.writeString(identity.packageName());
+      reply.writeString(identity.processName());
+      reply.writeLong(identity.pid());
+      reply.writeLong(identity.generation());
+      return true;
+    }
+    return super.onTransact(code, data, reply, flags);
+  }
+}
