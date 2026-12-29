@@ -376,6 +376,18 @@ class ChildJvmLauncherTest {
         identity.javaClass.getMethod("pid").invoke(identity))
       assertEquals("control Binder must report the active generation", 1L,
         identity.javaClass.getMethod("generation").invoke(identity))
+      val serviceIntent = android.content.Intent().setComponent(
+        android.content.ComponentName(packageName, "$packageName.SecondaryProcessService")
+      ).putExtra("marker", "started-through-child-binder")
+      val startService = controlType.getMethod(
+        "startService", android.os.IBinder::class.java, android.content.Intent::class.java)
+      val started = startService.invoke(null, controlBinder, serviceIntent) as android.content.ComponentName
+      assertEquals("$packageName.SecondaryProcessService", started.className)
+      val serviceMarker = dataDir.resolve("files/secondary-process-service-started")
+      val serviceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+      while (!Files.isRegularFile(serviceMarker) && System.nanoTime() < serviceDeadline) Thread.sleep(20)
+      assertTrue("child process must execute the started Service command", Files.isRegularFile(serviceMarker))
+      assertEquals("started-through-child-binder|1", Files.readString(serviceMarker))
       val endpoint = published[authority] ?: throw AssertionError("provider Binder endpoint is missing")
       assertTrue("provider Binder handle must be positive",
         (endpoint.javaClass.getMethod("handle").invoke(endpoint) as Int) > 0)
