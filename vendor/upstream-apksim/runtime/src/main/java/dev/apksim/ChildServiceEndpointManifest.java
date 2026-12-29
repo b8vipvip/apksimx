@@ -23,13 +23,14 @@ public final class ChildServiceEndpointManifest {
   private static final String FILE_NAME = "service-endpoint.properties";
 
   public record Descriptor(
-      String packageName, String processName, long pid, long generation, String binderEndpoint) {
+      String packageName, String processName, long pid, long generation, String binderEndpoint, int binderHandle) {
     public Descriptor {
       requirePackage(packageName);
       requireProcess(processName);
       if (pid <= 0) throw new IllegalArgumentException("child pid must be positive");
       if (generation <= 0) throw new IllegalArgumentException("child generation must be positive");
       if (!validEndpoint(binderEndpoint)) throw new IllegalArgumentException("invalid Binder endpoint");
+      if (binderHandle <= 0) throw new IllegalArgumentException("Binder handle must be positive");
     }
   }
 
@@ -47,12 +48,13 @@ public final class ChildServiceEndpointManifest {
       Path target = root.resolve(FILE_NAME);
       Path temporary = Files.createTempFile(root, ".service-endpoint-", ".tmp");
       Properties properties = new Properties();
-      properties.setProperty("version", "1");
+      properties.setProperty("version", "2");
       properties.setProperty("package", descriptor.packageName());
       properties.setProperty("process", descriptor.processName());
       properties.setProperty("pid", Long.toString(descriptor.pid()));
       properties.setProperty("generation", Long.toString(descriptor.generation()));
       properties.setProperty("binderEndpoint", descriptor.binderEndpoint());
+      properties.setProperty("binderHandle", Integer.toString(descriptor.binderHandle()));
       boolean moved = false;
       try {
         try (OutputStream output = Files.newOutputStream(temporary)) {
@@ -87,7 +89,7 @@ public final class ChildServiceEndpointManifest {
     try (InputStream input = Files.newInputStream(file)) {
       properties.load(input);
     }
-    if (!"1".equals(properties.getProperty("version"))) {
+    if (!"2".equals(properties.getProperty("version"))) {
       throw new IOException("unsupported child Service endpoint manifest version");
     }
     try {
@@ -96,7 +98,8 @@ public final class ChildServiceEndpointManifest {
           properties.getProperty("process"),
           Long.parseLong(properties.getProperty("pid", "")),
           Long.parseLong(properties.getProperty("generation", "")),
-          properties.getProperty("binderEndpoint"));
+          properties.getProperty("binderEndpoint"),
+          Integer.parseInt(properties.getProperty("binderHandle", "")));
       if (!expectedPackage.equals(descriptor.packageName())
           || !expectedProcess.equals(descriptor.processName())
           || expectedPid != descriptor.pid()
