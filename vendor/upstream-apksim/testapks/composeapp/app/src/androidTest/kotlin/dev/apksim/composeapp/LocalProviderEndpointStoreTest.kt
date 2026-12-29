@@ -82,4 +82,6 @@ class LocalProviderEndpointStoreTest {
     val actual = method.invoke(null, android.os.Process.myUid()) as String
     assertEquals(System.getProperty("apksim.package"), actual)
   }
+
+
 }

@@ -69,6 +69,16 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
       }
 
       @Override
+      public ProviderProcessCoordinator.ChildProcess start(String processName, long generation) throws Exception {
+        String file = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(processName.getBytes(java.nio.charset.StandardCharsets.UTF_8))).substring(0, 16);
+        Path log = logRoot.resolve(file + ".log");
+        return new CoordinatedChild(ChildApkProcessLauncher.this.start(
+            plan, processName, apk, cacheRoot, dataSlot, generation, log), log);
+      }
+
+      @Override
       public void awaitReady(ProviderProcessCoordinator.ChildProcess child, Duration timeout) throws Exception {
         if (!(child instanceof CoordinatedChild coordinated)) {
           throw new IllegalArgumentException("child was not created by this APKSIM launcher");
@@ -81,6 +91,12 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
   public ChildJvmLauncher.ManagedProcess start(
       ProcessExecutionPlan plan, String processName, Path apk, Path cacheRoot, String dataSlot, Path outputLog)
       throws IOException {
+    return start(plan, processName, apk, cacheRoot, dataSlot, 1L, outputLog);
+  }
+
+  public ChildJvmLauncher.ManagedProcess start(
+      ProcessExecutionPlan plan, String processName, Path apk, Path cacheRoot, String dataSlot,
+      long generation, Path outputLog) throws IOException {
     if (plan == null) throw new IllegalArgumentException("process plan must not be null");
     if (processName == null || processName.isBlank()) throw new IllegalArgumentException("process name must not be blank");
     // Never silently emulate android:isolatedProcess with the app's ordinary UID.
@@ -96,10 +112,12 @@ public final class ChildApkProcessLauncher implements AutoCloseable {
     if (dataSlot == null || !dataSlot.matches("[a-z][a-z0-9-]{0,63}")) {
       throw new IllegalArgumentException("invalid shared data slot: " + dataSlot);
     }
+    if (generation <= 0) throw new IllegalArgumentException("child process generation must be positive");
     if (outputLog == null) throw new IllegalArgumentException("child process output log is required");
     return jvms.start(processName, ChildApkProcessMain.class.getName(),
         List.of(cacheRoot.toAbsolutePath().normalize().toString(),
-            apk.toAbsolutePath().normalize().toString(), plan.packageName(), processName, dataSlot),
+            apk.toAbsolutePath().normalize().toString(), plan.packageName(), processName, dataSlot,
+            Long.toString(generation)),
         outputLog);
   }
 

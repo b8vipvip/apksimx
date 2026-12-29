@@ -207,6 +207,12 @@ public class Host {
         throw new IllegalStateException("child process is missing its shared provider endpoint directory");
       }
       LocalProviderEndpointStore.publishCurrentProcess(app, Path.of(endpointDir), AppInfo.providerRouteRegistry());
+      String serviceEndpointDir = System.getProperty("apksim.serviceEndpointDir");
+      long childGeneration = Long.parseLong(System.getProperty("apksim.childGeneration", "0"));
+      if (serviceEndpointDir == null || serviceEndpointDir.isBlank() || childGeneration <= 0) {
+        throw new IllegalStateException("child process is missing its Service control endpoint identity");
+      }
+      ChildServiceControlBinder.publish(app.getPackageName(), processName, Path.of(serviceEndpointDir), childGeneration);
       System.out.println("APKSIM_CHILD_PROCESS_READY pid=" + ProcessHandle.current().pid()
           + " process=" + processName + " package=" + app.getPackageName()
           + " application=" + app.getClass().getName());

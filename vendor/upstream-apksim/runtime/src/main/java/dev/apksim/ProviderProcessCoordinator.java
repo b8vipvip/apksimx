@@ -48,6 +48,10 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   /** Startup adapter implemented by the APKSIM child-JVM launcher. */
   public interface Starter {
     ChildProcess start(String processName) throws Exception;
+    /** Generation-aware hook; legacy starters remain source-compatible. */
+    default ChildProcess start(String processName, long generation) throws Exception {
+      return start(processName);
+    }
     void awaitReady(ChildProcess process, Duration timeout) throws Exception;
   }
 
@@ -159,7 +163,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     ChildProcess child = null;
     try {
       if (closed) throw new IllegalStateException("provider process coordinator is closed");
-      child = starter.start(processName);
+      child = starter.start(processName, generation);
       if (child == null) throw new IllegalStateException("starter returned no process for " + processName);
       synchronized (slot) {
         if (closed || slot.generation != generation || slot.state != State.STARTING) {
