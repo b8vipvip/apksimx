@@ -105,9 +105,9 @@ class ChildServiceEndpointManifestTest {
       }
       publish.invoke(null, directory, descriptor)
       listOf(
-        arrayOf("com.other.app", "com.example.app:remote", 1234L, 7L),
-        arrayOf("com.example.app", "com.example.app:other", 1234L, 7L),
-        arrayOf("com.example.app", "com.example.app:remote", 4321L, 7L),
+        arrayOf<Any>("com.other.app", "com.example.app:remote", 1234L, 7L),
+        arrayOf<Any>("com.example.app", "com.example.app:other", 1234L, 7L),
+        arrayOf<Any>("com.example.app", "com.example.app:remote", 4321L, 7L),
       ).forEach { args ->
         assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
           read.invoke(null, directory, args[0], args[1], args[2], args[3])
