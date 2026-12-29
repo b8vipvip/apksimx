@@ -25,6 +25,7 @@ final class LocalProviderProcesses {
       String mainProcess,
       String dataSlot,
       Path endpointRoot,
+      Path serviceEndpointRoot,
       ProviderProcessCoordinator coordinator,
       ChildApkProcessLauncher launcher) {}
 
@@ -55,10 +56,11 @@ final class LocalProviderProcesses {
     }
     String slot = dataDir.getFileName().toString();
     Path endpointRoot = cacheRoot.resolve("work").resolve("provider-endpoints").resolve(slot);
+    Path serviceEndpointRoot = cacheRoot.resolve("work").resolve("service-endpoints").resolve(slot);
     Path logs = cacheRoot.resolve("work").resolve("provider-processes").resolve(app.getPackageName()).resolve(slot);
     ChildApkProcessLauncher launcher = new ChildApkProcessLauncher();
     ProviderProcessCoordinator coordinator = launcher.coordinator(plan, apk, cacheRoot, slot, logs);
-    session = new Session(app.getPackageName(), plan.mainProcess(), slot, endpointRoot, coordinator, launcher);
+    session = new Session(app.getPackageName(), plan.mainProcess(), slot, endpointRoot, serviceEndpointRoot, coordinator, launcher);
     try {
       RemoteProviders.installLocalProcessProviders(app, routes);
     } catch (Exception failure) {
@@ -93,6 +95,34 @@ final class LocalProviderProcesses {
       throw new IllegalArgumentException("the APK main process is not a secondary process");
     }
     return current.coordinator().ensureReady(processName, STARTUP_TIMEOUT);
+  }
+
+  /**
+   * Acquire the child-owned Service control Binder for the currently supervised generation.
+   * A stale manifest, dead Binder, or identity mismatch fails closed; no local Service fallback exists.
+   */
+  static IBinder acquireServiceControl(String processName) {
+    Session current = session;
+    if (current == null) throw new IllegalStateException("same-APK secondary process lifecycle is not initialized");
+    if (current.mainProcess().equals(processName)) {
+      throw new IllegalArgumentException("the APK main process does not use a child Service control Binder");
+    }
+    try {
+      ProviderProcessCoordinator.Status status = ensureReady(processName);
+      ChildServiceEndpointManifest.Descriptor descriptor = ChildServiceEndpointManifest.read(
+          current.serviceEndpointRoot(), current.packageName(), processName, status.pid(), status.generation());
+      IBinder binder = RemoteBinders.get(descriptor.binderEndpoint(), descriptor.binderHandle());
+      ChildServiceControlBinder.Identity identity = ChildServiceControlBinder.ping(binder);
+      if (!current.packageName().equals(identity.packageName())
+          || !processName.equals(identity.processName())
+          || status.pid() != identity.pid()
+          || status.generation() != identity.generation()) {
+        throw new SecurityException("child Service control Binder identity does not match the active generation");
+      }
+      return binder;
+    } catch (Exception failure) {
+      throw new IllegalStateException("cannot acquire child Service control Binder for " + processName, failure);
+    }
   }
 
   static IBinder acquire(ProviderRouteRegistry.Route route) {
