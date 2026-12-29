@@ -41,7 +41,18 @@ public final class ProcessExecutionPlan {
     }
     this.packageName = packageName;
     this.mainProcess = normalize(packageName, applicationProcess);
-    List<Component> copy = List.copyOf(components == null ? List.of() : components);
+    List<Component> source = components == null ? List.of() : components;
+    Map<String, Component> identities = new LinkedHashMap<>();
+    for (Component component : source) {
+      if (component == null) throw new IllegalArgumentException("component entries must not be null");
+      String identity = component.kind() + "\n" + component.className();
+      Component previous = identities.putIfAbsent(identity, component);
+      if (previous != null) {
+        throw new IllegalArgumentException("duplicate manifest component: "
+            + component.kind() + " " + component.className());
+      }
+    }
+    List<Component> copy = List.copyOf(source);
     Map<String, List<Component>> grouped = new LinkedHashMap<>();
     List<Component> isolated = new ArrayList<>();
     grouped.put(mainProcess, new ArrayList<>());
