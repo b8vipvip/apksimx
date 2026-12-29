@@ -6,7 +6,7 @@ import org.junit.Test
 /** Started, bound and JobService execution must never cross an APK manifest process boundary. */
 class BackgroundWorkProcessRoutingTest {
   private fun plan(): Any {
-    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\\$Component")
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
     val components = listOf(
       componentType.getConstructor(
         String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType!!,
