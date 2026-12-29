@@ -353,6 +353,29 @@ class ChildJvmLauncherTest {
         .invoke(null, endpointRoot, packageName, processName) as Map<*, *>
       val authority = "$packageName.otherprocess"
       assertTrue("child must publish the manifest-declared provider authority", published.containsKey(authority))
+      val serviceEndpointRoot = cacheRoot.resolve("work").resolve("service-endpoints").resolve(slot)
+      val serviceManifest = Class.forName("dev.apksim.ChildServiceEndpointManifest")
+      val descriptor = serviceManifest.getMethod(
+        "read", Path::class.java, String::class.java, String::class.java, Long::class.javaPrimitiveType,
+        Long::class.javaPrimitiveType
+      ).invoke(null, serviceEndpointRoot, packageName, processName, childPid, 1L)
+      val binderEndpoint = descriptor.javaClass.getMethod("binderEndpoint").invoke(descriptor) as String
+      val binderHandle = descriptor.javaClass.getMethod("binderHandle").invoke(descriptor) as Int
+      assertTrue("child Service control Binder handle must be positive", binderHandle > 0)
+      val remoteBinders = Class.forName("dev.apksim.RemoteBinders")
+      val getBinder = remoteBinders.getDeclaredMethod("get", String::class.java, Int::class.javaPrimitiveType)
+        .apply { isAccessible = true }
+      val controlBinder = getBinder.invoke(null, binderEndpoint, binderHandle) as android.os.IBinder
+      val controlType = Class.forName("dev.apksim.ChildServiceControlBinder")
+      val identity = controlType.getMethod("ping", android.os.IBinder::class.java).invoke(null, controlBinder)
+      assertEquals("control Binder must report the APK package", packageName,
+        identity.javaClass.getMethod("packageName").invoke(identity))
+      assertEquals("control Binder must report the declared child process", processName,
+        identity.javaClass.getMethod("processName").invoke(identity))
+      assertEquals("control Binder must report the supervised OS PID", childPid,
+        identity.javaClass.getMethod("pid").invoke(identity))
+      assertEquals("control Binder must report the active generation", 1L,
+        identity.javaClass.getMethod("generation").invoke(identity))
       val endpoint = published[authority] ?: throw AssertionError("provider Binder endpoint is missing")
       assertTrue("provider Binder handle must be positive",
         (endpoint.javaClass.getMethod("handle").invoke(endpoint) as Int) > 0)
