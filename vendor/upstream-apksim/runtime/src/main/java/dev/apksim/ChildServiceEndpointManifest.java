@@ -4,9 +4,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Properties;
 
 /**
@@ -38,29 +41,33 @@ public final class ChildServiceEndpointManifest {
     if (descriptor == null) throw new IllegalArgumentException("endpoint descriptor is required");
     Path root = directory.toAbsolutePath().normalize();
     Files.createDirectories(root);
-    Path target = root.resolve(FILE_NAME);
-    Path temporary = Files.createTempFile(root, ".service-endpoint-", ".tmp");
-    Properties properties = new Properties();
-    properties.setProperty("version", "1");
-    properties.setProperty("package", descriptor.packageName());
-    properties.setProperty("process", descriptor.processName());
-    properties.setProperty("pid", Long.toString(descriptor.pid()));
-    properties.setProperty("generation", Long.toString(descriptor.generation()));
-    properties.setProperty("binderEndpoint", descriptor.binderEndpoint());
-    boolean moved = false;
-    try {
-      try (OutputStream output = Files.newOutputStream(temporary)) {
-        properties.store(output, "APKSIM child Service endpoint; generation-bound");
-      }
+    try (FileChannel channel = FileChannel.open(root.resolve(".service-endpoint.lock"),
+             StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+         FileLock ignored = channel.lock()) {
+      Path target = root.resolve(FILE_NAME);
+      Path temporary = Files.createTempFile(root, ".service-endpoint-", ".tmp");
+      Properties properties = new Properties();
+      properties.setProperty("version", "1");
+      properties.setProperty("package", descriptor.packageName());
+      properties.setProperty("process", descriptor.processName());
+      properties.setProperty("pid", Long.toString(descriptor.pid()));
+      properties.setProperty("generation", Long.toString(descriptor.generation()));
+      properties.setProperty("binderEndpoint", descriptor.binderEndpoint());
+      boolean moved = false;
       try {
-        Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-      } catch (AtomicMoveNotSupportedException unsupported) {
-        Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+        try (OutputStream output = Files.newOutputStream(temporary)) {
+          properties.store(output, "APKSIM child Service endpoint; generation-bound");
+        }
+        try {
+          Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException unsupported) {
+          Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+        }
+        moved = true;
+        return target;
+      } finally {
+        if (!moved) Files.deleteIfExists(temporary);
       }
-      moved = true;
-      return target;
-    } finally {
-      if (!moved) Files.deleteIfExists(temporary);
     }
   }
 
@@ -106,12 +113,15 @@ public final class ChildServiceEndpointManifest {
   public static boolean deleteIfOwned(
       Path directory, String expectedPackage, String expectedProcess, long expectedPid, long expectedGeneration)
       throws IOException {
-    Descriptor descriptor = read(directory, expectedPackage, expectedProcess, expectedPid, expectedGeneration);
-    Path file = directory.toAbsolutePath().normalize().resolve(FILE_NAME);
-    // Re-read immediately before deletion so a replacement generation is not removed.
-    Descriptor current = read(directory, expectedPackage, expectedProcess, expectedPid, expectedGeneration);
-    if (!descriptor.equals(current)) return false;
-    return Files.deleteIfExists(file);
+    Path root = directory.toAbsolutePath().normalize();
+    try (FileChannel channel = FileChannel.open(root.resolve(".service-endpoint.lock"),
+             StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+         FileLock ignored = channel.lock()) {
+      // Publication and deletion share this lock, so a replacement generation cannot be
+      // installed between the ownership check and unlink.
+      read(root, expectedPackage, expectedProcess, expectedPid, expectedGeneration);
+      return Files.deleteIfExists(root.resolve(FILE_NAME));
+    }
   }
 
   private static void requirePackage(String value) {
