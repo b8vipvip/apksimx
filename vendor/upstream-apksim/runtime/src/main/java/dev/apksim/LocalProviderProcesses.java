@@ -42,12 +42,8 @@ final class LocalProviderProcesses {
       // Some framework-only and isolated test launches have no installed APK process plan.
       return;
     }
-    ProviderRouteRegistry routes = null;
-    try {
-      routes = AppInfo.providerRouteRegistry();
-    } catch (IllegalStateException providersNotReady) {
-      // A secondary Service/Receiver/Activity process can exist even when no Provider route is published.
-    }
+    // AppInfo publishes an empty registry too, so service-only/receiver-only APKs follow the same setup path.
+    ProviderRouteRegistry routes = AppInfo.providerRouteRegistry();
     String current = System.getProperty("apksim.processName", app.getPackageName());
     if (!plan.mainProcess().equals(current) || !hasSecondaryProcess(plan)) return;
 
@@ -64,7 +60,7 @@ final class LocalProviderProcesses {
     ProviderProcessCoordinator coordinator = launcher.coordinator(plan, apk, cacheRoot, slot, logs);
     session = new Session(app.getPackageName(), plan.mainProcess(), slot, endpointRoot, coordinator, launcher);
     try {
-      if (routes != null) RemoteProviders.installLocalProcessProviders(app, routes);
+      RemoteProviders.installLocalProcessProviders(app, routes);
     } catch (Exception failure) {
       session = null;
       try {
