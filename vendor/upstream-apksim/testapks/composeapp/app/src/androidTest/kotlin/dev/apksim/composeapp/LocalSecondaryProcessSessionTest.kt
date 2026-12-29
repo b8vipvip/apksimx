@@ -13,7 +13,7 @@ class LocalSecondaryProcessSessionTest {
   }
 
   private fun component(kind: String, name: String, process: String? = null): Any {
-    val type = Class.forName("dev.apksim.ProcessExecutionPlan\\$Component")
+    val type = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
     return type.getConstructor(String::class.java, String::class.java, String::class.java)
       .newInstance(kind, name, process)
   }
@@ -44,9 +44,9 @@ class LocalSecondaryProcessSessionTest {
   @Test
   fun mainOnlyAndIsolatedOnlyPlansDoNotCreateOrdinaryChildSessions() {
     assertFalse(hasSecondary(plan(component("service", "com.example.app.MainService"))))
-    val type = Class.forName("dev.apksim.ProcessExecutionPlan\\$Component")
+    val type = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
     val isolated = type.getConstructor(
-      String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+      String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType!!,
     ).newInstance("service", "com.example.app.IsolatedService", ":isolated", true)
     assertFalse(hasSecondary(plan(isolated)))
   }
