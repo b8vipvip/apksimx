@@ -47,7 +47,7 @@ class ChildServiceEndpointManifestTest {
       )
       val manifest = Class.forName("dev.apksim.ChildServiceEndpointManifest")
       val publish = manifest.getMethod("publish", java.nio.file.Path::class.java, descriptorType)
-      val old = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef")
+      val old = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef", 41)
       val replacement = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 8L, "43211:fedcba9876543210", 42)
       publish.invoke(null, directory, old)
       publish.invoke(null, directory, replacement)
