@@ -175,11 +175,11 @@ final class RemoteBroadcasts {
     }));
   }
 
-  private static Map<String, Boolean> manifest;
-
   /** This app's manifest receivers (Robolectric registers them as receivers of the Application). */
-  private static synchronized Map<String, Boolean> manifestReceivers(Application app) {
-    if (manifest != null) return manifest;
+  private static Map<String, Boolean> manifestReceivers(Application app) {
+    // Do not cache this statically: a test JVM can load more than one APK/Application over its
+    // lifetime, and a process-global manifest map would then apply the previous APK's exported
+    // receiver declarations to the next one.
     Map<String, Boolean> names = new HashMap<>();
     try {
       PackageInfo pi = app.getPackageManager().getPackageInfo(app.getPackageName(), PackageManager.GET_RECEIVERS);
@@ -187,6 +187,6 @@ final class RemoteBroadcasts {
     } catch (PackageManager.NameNotFoundException e) {
       // None.
     }
-    return manifest = names;
+    return names;
   }
 }
