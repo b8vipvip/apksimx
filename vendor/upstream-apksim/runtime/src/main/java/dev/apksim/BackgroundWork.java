@@ -51,6 +51,8 @@ final class BackgroundWork {
    */
   void bindable(Intent intent, ComponentName c) {
     if (bound.containsKey(c.getClassName())) return;
+    ensureServiceProcess(AppInfo.processExecutionPlan(), c.getClassName(),
+        System.getProperty("apksim.processName", app.getPackageName()));
     try {
       Class<? extends Service> cls = Class.forName(c.getClassName(), true, app.getClassLoader()).asSubclass(Service.class);
       ServiceController<? extends Service> s = Robolectric.buildService(cls, intent).create();
@@ -84,6 +86,8 @@ final class BackgroundWork {
         continue;
       }
       try {
+        ensureServiceProcess(AppInfo.processExecutionPlan(), c.getClassName(),
+            System.getProperty("apksim.processName", app.getPackageName()));
         ServiceController<? extends Service> s = services.get(c.getClassName());
         if (s == null) {
           Class<? extends Service> cls = Class.forName(c.getClassName(), true, app.getClassLoader()).asSubclass(Service.class);
@@ -103,6 +107,17 @@ final class BackgroundWork {
       System.err.println("[apksim] service stopped: " + e.getKey());
       return true;
     });
+  }
+
+  /** Never instantiate a manifest service or JobService outside its declared app process. */
+  static void ensureServiceProcess(ProcessExecutionPlan plan, String className, String currentProcess) {
+    if (plan == null) throw new IllegalArgumentException("APK process plan is required");
+    if (className == null || className.isBlank()) throw new IllegalArgumentException("service class name is required");
+    String owner = plan.processFor("service", className); // isolatedProcess fails closed here (separate UID required).
+    if (!owner.equals(currentProcess)) {
+      throw new UnsupportedOperationException("service " + className + " belongs to process " + owner
+          + "; cross-process same-APK Service dispatch is not available yet");
+    }
   }
 
   /** Runs due jobs, or with force >= 0 that job now whatever its constraints. */
@@ -128,6 +143,8 @@ final class BackgroundWork {
 
   private String run(JobScheduler js, JobInfo j) {
     try {
+      ensureServiceProcess(AppInfo.processExecutionPlan(), j.getService().getClassName(),
+          System.getProperty("apksim.processName", app.getPackageName()));
       Class<? extends Service> cls = Class.forName(j.getService().getClassName(), true, app.getClassLoader()).asSubclass(Service.class);
       ServiceController<? extends Service> c = Robolectric.buildService(cls).create();
       JobParameters p = new JobParameters(null, null, j.getId(), j.getExtras(), j.getTransientExtras(), j.getClipData(), 0, false,
