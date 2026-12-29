@@ -44,6 +44,21 @@ class BackgroundWorkProcessRoutingTest {
   }
 
   @Test
+  fun secondaryServiceIsAllowedInsideItsDeclaredChildProcess() {
+    ensure("com.example.app.SecondaryService", "com.example.app:remote")
+  }
+
+  @Test
+  fun undeclaredServiceFailsClosedInsteadOfDefaultingToMainProcess() {
+    try {
+      ensure("com.example.app.UnknownService", "com.example.app")
+      throw AssertionError("unknown service must not be treated as a main-process component")
+    } catch (expected: IllegalArgumentException) {
+      assertTrue(expected.message!!.contains("not declared by the APK"))
+    }
+  }
+
+  @Test
   fun startedServiceAssignedToAnotherProcessFailsClosed() {
     try {
       ensure("com.example.app.SecondaryService", "com.example.app")
