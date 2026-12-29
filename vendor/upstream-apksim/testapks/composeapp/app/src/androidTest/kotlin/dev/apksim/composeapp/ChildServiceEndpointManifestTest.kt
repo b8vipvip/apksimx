@@ -84,4 +84,55 @@ class ChildServiceEndpointManifestTest {
       constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "0:not-a-key", 41)
     }
   }
+
+  @Test
+  fun rejectsWrongPackageProcessPidAndMissingManifest() {
+    val directory = Files.createTempDirectory("apksim-service-endpoint-identity")
+    try {
+      val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\\$Descriptor")
+      val descriptor = descriptorType.getConstructor(
+        String::class.java, String::class.java, Long::class.javaPrimitiveType,
+        Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
+      ).newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef", 41)
+      val manifest = Class.forName("dev.apksim.ChildServiceEndpointManifest")
+      val publish = manifest.getMethod("publish", java.nio.file.Path::class.java, descriptorType)
+      val read = manifest.getMethod(
+        "read", java.nio.file.Path::class.java, String::class.java, String::class.java,
+        Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+      )
+      assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
+        read.invoke(null, directory, "com.example.app", "com.example.app:remote", 1234L, 7L)
+      }
+      publish.invoke(null, directory, descriptor)
+      listOf(
+        arrayOf("com.other.app", "com.example.app:remote", 1234L, 7L),
+        arrayOf("com.example.app", "com.example.app:other", 1234L, 7L),
+        arrayOf("com.example.app", "com.example.app:remote", 4321L, 7L),
+      ).forEach { args ->
+        assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
+          read.invoke(null, directory, args[0], args[1], args[2], args[3])
+        }
+      }
+    } finally {
+      Files.deleteIfExists(directory.resolve("service-endpoint.properties"))
+      Files.deleteIfExists(directory.resolve(".service-endpoint.lock"))
+      Files.deleteIfExists(directory)
+    }
+  }
+
+  @Test
+  fun rejectsNonPositiveBinderHandles() {
+    val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\\$Descriptor")
+    val constructor = descriptorType.getConstructor(
+      String::class.java, String::class.java, Long::class.javaPrimitiveType,
+      Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
+    )
+    assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
+      constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef", 0)
+    }
+    assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
+      constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef", -1)
+    }
+  }
+
 }
