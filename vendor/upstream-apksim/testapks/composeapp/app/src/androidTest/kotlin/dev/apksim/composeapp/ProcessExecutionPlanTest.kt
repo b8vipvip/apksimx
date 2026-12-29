@@ -9,7 +9,7 @@ class ProcessExecutionPlanTest {
   @Test
   fun rejectsDuplicateComponentIdentityInsteadOfChoosingAnArbitraryProcess() {
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
-    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\\$Component")
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
     val ctor = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
     val first = ctor.newInstance("service", "com.example.app.SyncService", ":one")
     val duplicate = ctor.newInstance("service", "com.example.app.SyncService", ":two")
