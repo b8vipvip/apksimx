@@ -388,6 +388,25 @@ class ChildJvmLauncherTest {
       while (!Files.isRegularFile(serviceMarker) && System.nanoTime() < serviceDeadline) Thread.sleep(20)
       assertTrue("child process must execute the started Service command", Files.isRegularFile(serviceMarker))
       assertEquals("started-through-child-binder|1", Files.readString(serviceMarker))
+      fun assertRejected(intent: android.content.Intent, expectedReason: String) {
+        try {
+          startService.invoke(null, controlBinder, intent)
+          throw AssertionError("child control Binder accepted an invalid Service owner")
+        } catch (rejected: java.lang.reflect.InvocationTargetException) {
+          val cause = rejected.cause
+          assertTrue("expected remote ownership rejection, got $cause",
+            cause is android.os.RemoteException && cause.message!!.contains(expectedReason))
+        }
+      }
+      assertRejected(
+        android.content.Intent().setComponent(android.content.ComponentName("com.example.foreign", "com.example.foreign.ForeignService")),
+        "SecurityException"
+      )
+      assertRejected(
+        android.content.Intent().setComponent(
+          android.content.ComponentName(packageName, "$packageName.SecondaryProcessService")),
+        "SecurityException"
+      )
       val endpoint = published[authority] ?: throw AssertionError("provider Binder endpoint is missing")
       assertTrue("provider Binder handle must be positive",
         (endpoint.javaClass.getMethod("handle").invoke(endpoint) as Int) > 0)
