@@ -25,14 +25,21 @@ public final class ChildApkProcessMain {
   }
 
   public static void main(String[] args) throws Exception {
-    if (args == null || args.length != 5) {
-      throw new IllegalArgumentException("expected cache root, APK path, package name, process name and data slot");
+    if (args == null || args.length != 6) {
+      throw new IllegalArgumentException("expected cache root, APK path, package name, process name, data slot and generation");
     }
     Path cacheRoot = Path.of(args[0]).toAbsolutePath().normalize();
     Path apk = Path.of(args[1]).toAbsolutePath().normalize();
     String packageName = args[2];
     String processName = args[3];
     String dataSlot = args[4];
+    long generation;
+    try {
+      generation = Long.parseLong(args[5]);
+    } catch (NumberFormatException invalid) {
+      throw new IllegalArgumentException("invalid child process generation", invalid);
+    }
+    if (generation <= 0) throw new IllegalArgumentException("child process generation must be positive");
 
     if (!Files.isDirectory(cacheRoot)) throw new IllegalArgumentException("cache root does not exist: " + cacheRoot);
     if (!Files.isRegularFile(apk) || !Files.isReadable(apk)) throw new IllegalArgumentException("APK is not readable: " + apk);
@@ -69,6 +76,9 @@ public final class ChildApkProcessMain {
     System.setProperty("apksim.providerEndpointDir",
         cacheRoot.resolve("work").resolve("provider-endpoints").resolve(dataSlot).toString());
     System.setProperty("apksim.processName", processName);
+    System.setProperty("apksim.childGeneration", Long.toString(generation));
+    System.setProperty("apksim.serviceEndpointDir",
+        cacheRoot.resolve("work").resolve("service-endpoints").resolve(dataSlot).toString());
     System.setProperty("apksim.childProcess", "true");
     System.setProperty("apksim.childBootstrap", "true");
     System.setProperty("apksim.noActivity", "true");
