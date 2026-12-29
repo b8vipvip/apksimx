@@ -1,0 +1,18 @@
+package dev.apksim.composeapp
+
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import java.io.File
+
+/** Started-Service fixture sharing the real :other child JVM used by provider bootstrap tests. */
+class OtherProcessStartedService : Service() {
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    File(filesDir, "other-process-service-started").writeText(
+      "${intent?.getStringExtra("marker") ?: "missing"}|$startId"
+    )
+    return START_NOT_STICKY
+  }
+}
