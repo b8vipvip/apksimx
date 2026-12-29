@@ -82,4 +82,30 @@ class LocalProviderEndpointStoreTest {
     val actual = method.invoke(null, android.os.Process.myUid()) as String
     assertEquals(System.getProperty("apksim.package"), actual)
   }
+
+  @Test
+  fun childServiceControlBinderIsOwnedByTheActiveSecondaryProcessGeneration() {
+    val packageName = System.getProperty("apksim.package")
+      ?: throw AssertionError("APKSIM package identity is unavailable")
+    val processName = "$packageName:apksim_remote_test"
+    val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+    val acquire = processes.getDeclaredMethod("acquireServiceControl", String::class.java).apply {
+      isAccessible = true
+    }
+    val remote = acquire.invoke(null, processName) as android.os.IBinder
+    val control = Class.forName("dev.apksim.ChildServiceControlBinder")
+    val ping = control.getMethod("ping", android.os.IBinder::class.java)
+    val identity = ping.invoke(null, remote)
+    assertEquals(packageName, identity.javaClass.getMethod("packageName").invoke(identity))
+    assertEquals(processName, identity.javaClass.getMethod("processName").invoke(identity))
+    assertEquals(true, (identity.javaClass.getMethod("pid").invoke(identity) as Long) != android.os.Process.myPid().toLong())
+    val coordinator = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)
+    val status = coordinator.javaClass.getDeclaredMethod("status", String::class.java)
+      .invoke(coordinator, processName)
+    assertEquals(identity.javaClass.getMethod("pid").invoke(identity),
+      status.javaClass.getMethod("pid").invoke(status))
+    assertEquals(identity.javaClass.getMethod("generation").invoke(identity),
+      status.javaClass.getMethod("generation").invoke(status))
+  }
+
 }
