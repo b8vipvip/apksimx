@@ -77,7 +77,7 @@ class ProviderProcessCoordinatorTest {
         else -> null
       }
     }
-    val starter = Proxy.newProxyInstance(loader, arrayOf(starterType)) { _, method, _ ->
+    val starter = Proxy.newProxyInstance(loader, arrayOf(starterType)) { _, method, args ->
       when (method.name) {
         "start" -> {
           calls.incrementAndGet()
