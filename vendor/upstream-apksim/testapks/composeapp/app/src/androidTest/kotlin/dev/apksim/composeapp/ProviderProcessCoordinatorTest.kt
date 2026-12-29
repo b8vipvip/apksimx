@@ -26,6 +26,7 @@ class ProviderProcessCoordinatorTest {
   )
 
   private fun harness(
+    componentKind: String = "provider",
     failStart: Boolean = false,
     startDelayMs: Long = 100L,
     startEntered: CountDownLatch? = null,
@@ -42,7 +43,7 @@ class ProviderProcessCoordinatorTest {
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan", true, loader)
     val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component", true, loader)
     val component = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
-      .newInstance("provider", "com.example.app.RemoteProvider", ":remote")
+      .newInstance(componentKind, "com.example.app.Remote${componentKind.replaceFirstChar { it.uppercase() }}", ":remote")
     val plan = planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
       .newInstance("com.example.app", "com.example.app", listOf(component))
 
@@ -100,6 +101,19 @@ class ProviderProcessCoordinatorTest {
     }
     val coordinator = coordinatorType.getConstructor(planType, starterType).newInstance(plan, starter)
     return Harness(coordinator, coordinatorType, calls, alive, exitListener)
+  }
+
+  @Test
+  fun coordinatorStartsASecondaryServiceProcessWithoutProviderMetadata() {
+    val h = harness(componentKind = "service")
+    try {
+      val status = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+        .invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(5))
+      assertEquals("READY", status.javaClass.getMethod("state").invoke(status).toString())
+      assertEquals(1, h.starterCalls.get())
+    } finally {
+      (h.coordinator as AutoCloseable).close()
+    }
   }
 
   @Test

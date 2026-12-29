@@ -8,12 +8,13 @@ import java.time.Duration;
 import java.util.Map;
 
 /**
- * Parent-side ContentProvider routing for secondary processes of the same APK.
+ * Parent-side lifecycle for secondary processes of the same APK, currently used by ContentProviders.
  *
- * <p>The parent owns one coordinator for the APK session. A resolver proxy asks it to start the
- * declared process on first use, waits for the child's Application + endpoint publication, then
- * obtains the child's exported Binder. Provider calls themselves travel through RemoteBinders,
- * not the multi-app system broker.
+ * <p>The process coordinator is created for every ordinary secondary manifest process, not just
+ * provider-owned processes, so Service, Receiver and Activity dispatchers can share one supervised
+ * child generation. Only provider routing currently consumes that process; the other component
+ * bridges remain explicit follow-up work. Provider calls travel through RemoteBinders, not the
+ * multi-app system broker.
  */
 final class LocalProviderProcesses {
   private static final Duration STARTUP_TIMEOUT = Duration.ofSeconds(30);
@@ -35,25 +36,22 @@ final class LocalProviderProcesses {
     if (session != null) return;
 
     ProcessExecutionPlan plan;
-    ProviderRouteRegistry routes;
     try {
       plan = AppInfo.processExecutionPlan();
-      routes = AppInfo.providerRouteRegistry();
     } catch (IllegalStateException manifestNotReady) {
       // Some framework-only and isolated test launches have no installed APK process plan.
       return;
     }
+    // AppInfo publishes an empty registry too, so service-only/receiver-only APKs follow the same setup path.
+    ProviderRouteRegistry routes = AppInfo.providerRouteRegistry();
     String current = System.getProperty("apksim.processName", app.getPackageName());
-    if (!plan.mainProcess().equals(current)) return;
-    boolean hasSecondaryProvider = routes.routes().values().stream()
-        .anyMatch(route -> !route.multiprocess() && !route.processName().equals(plan.mainProcess()));
-    if (!hasSecondaryProvider) return;
+    if (!plan.mainProcess().equals(current) || !hasSecondaryProcess(plan)) return;
 
     Path cacheRoot = Path.of(System.getProperty("apksim.cacheRoot")).toAbsolutePath().normalize();
     Path apk = Path.of(System.getProperty("apksim.apk")).toAbsolutePath().normalize();
     Path dataDir = Host.dataDir();
     if (dataDir == null || dataDir.getFileName() == null) {
-      throw new IllegalStateException("main APK data slot is not initialized before provider routing");
+      throw new IllegalStateException("main APK data slot is not initialized before secondary process routing");
     }
     String slot = dataDir.getFileName().toString();
     Path endpointRoot = cacheRoot.resolve("work").resolve("provider-endpoints").resolve(slot);
@@ -79,6 +77,24 @@ final class LocalProviderProcesses {
     }
   }
 
+  /** True when an ordinary (non-isolated) secondary process is declared for any component kind. */
+  static boolean hasSecondaryProcess(ProcessExecutionPlan plan) {
+    if (plan == null) throw new IllegalArgumentException("process plan is required");
+    return plan.processNames().stream().anyMatch(name -> !name.equals(plan.mainProcess()));
+  }
+
+  /** Ensure a declared secondary process has completed its Application bootstrap. */
+  static ProviderProcessCoordinator.Status ensureReady(String processName) throws Exception {
+    Session current = session;
+    if (current == null) {
+      throw new IllegalStateException("same-APK secondary process lifecycle is not initialized");
+    }
+    if (current.mainProcess().equals(processName)) {
+      throw new IllegalArgumentException("the APK main process is not a secondary process");
+    }
+    return current.coordinator().ensureReady(processName, STARTUP_TIMEOUT);
+  }
+
   static IBinder acquire(ProviderRouteRegistry.Route route) {
     if (route == null) throw new IllegalArgumentException("provider route is required");
     Session current = session;
@@ -90,7 +106,7 @@ final class LocalProviderProcesses {
       throw new SecurityException("provider route is not a secondary process of this APK");
     }
     try {
-      current.coordinator().ensureReady(route.processName(), STARTUP_TIMEOUT);
+      ensureReady(route.processName());
       Map<String, LocalProviderEndpointStore.Endpoint> endpoints =
           LocalProviderEndpointStore.read(current.endpointRoot(), current.packageName(), route.processName());
       LocalProviderEndpointStore.Endpoint endpoint = endpoints.get(route.authority());
