@@ -89,7 +89,7 @@ class ChildServiceEndpointManifestTest {
   fun rejectsWrongPackageProcessPidAndMissingManifest() {
     val directory = Files.createTempDirectory("apksim-service-endpoint-identity")
     try {
-      val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\\$Descriptor")
+      val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\$Descriptor")
       val descriptor = descriptorType.getConstructor(
         String::class.java, String::class.java, Long::class.javaPrimitiveType,
         Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
@@ -122,7 +122,7 @@ class ChildServiceEndpointManifestTest {
 
   @Test
   fun rejectsNonPositiveBinderHandles() {
-    val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\\$Descriptor")
+    val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\$Descriptor")
     val constructor = descriptorType.getConstructor(
       String::class.java, String::class.java, Long::class.javaPrimitiveType,
       Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
