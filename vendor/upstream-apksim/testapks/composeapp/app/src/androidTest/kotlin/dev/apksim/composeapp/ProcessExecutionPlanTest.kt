@@ -7,6 +7,39 @@ import org.junit.Test
 /** Contract tests for APK component-to-process planning; this does not launch Android components. */
 class ProcessExecutionPlanTest {
   @Test
+  fun rejectsDuplicateComponentIdentityInsteadOfChoosingAnArbitraryProcess() {
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\\$Component")
+    val ctor = componentType.getConstructor(String::class.java, String::class.java, String::class.java)
+    val first = ctor.newInstance("service", "com.example.app.SyncService", ":one")
+    val duplicate = ctor.newInstance("service", "com.example.app.SyncService", ":two")
+    val failure = try {
+      planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+        .newInstance("com.example.app", null, listOf(first, duplicate))
+      throw AssertionError("duplicate component identity must be rejected")
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+      e.targetException
+    }
+    assertTrue(failure is IllegalArgumentException)
+    assertTrue(failure.message!!.contains("duplicate manifest component"))
+    assertTrue(failure.message!!.contains("SyncService"))
+  }
+
+  @Test
+  fun rejectsNullComponentEntriesWithAnActionableError() {
+    val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
+    val failure = try {
+      planType.getConstructor(String::class.java, String::class.java, java.util.List::class.java)
+        .newInstance("com.example.app", null, listOf(null))
+      throw AssertionError("null component entries must be rejected")
+    } catch (e: java.lang.reflect.InvocationTargetException) {
+      e.targetException
+    }
+    assertTrue(failure is IllegalArgumentException)
+    assertTrue(failure.message!!.contains("must not be null"))
+  }
+
+  @Test
   fun groupsDefaultAndNamedComponentsByNormalizedAndroidProcess() {
     val planType = Class.forName("dev.apksim.ProcessExecutionPlan")
     val componentType = Class.forName("dev.apksim.ProcessExecutionPlan\$Component")
