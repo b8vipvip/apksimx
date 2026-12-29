@@ -14,8 +14,8 @@ class ChildServiceEndpointManifestTest {
       val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\$Descriptor")
       val descriptor = descriptorType.getConstructor(
         String::class.java, String::class.java, Long::class.javaPrimitiveType,
-        Long::class.javaPrimitiveType, String::class.java,
-      ).newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef")
+        Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
+      ).newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef", 41)
       val manifest = Class.forName("dev.apksim.ChildServiceEndpointManifest")
       manifest.getMethod("publish", java.nio.file.Path::class.java, descriptorType)
         .invoke(null, directory, descriptor)
@@ -43,12 +43,12 @@ class ChildServiceEndpointManifestTest {
       val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\$Descriptor")
       val constructor = descriptorType.getConstructor(
         String::class.java, String::class.java, Long::class.javaPrimitiveType,
-        Long::class.javaPrimitiveType, String::class.java,
+        Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
       )
       val manifest = Class.forName("dev.apksim.ChildServiceEndpointManifest")
       val publish = manifest.getMethod("publish", java.nio.file.Path::class.java, descriptorType)
-      val old = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef")
-      val replacement = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 8L, "43211:fedcba9876543210")
+      val old = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef", 41)
+      val replacement = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 8L, "43211:fedcba9876543210", 42)
       publish.invoke(null, directory, old)
       publish.invoke(null, directory, replacement)
       val delete = manifest.getMethod(
@@ -75,13 +75,13 @@ class ChildServiceEndpointManifestTest {
     val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\$Descriptor")
     val constructor = descriptorType.getConstructor(
       String::class.java, String::class.java, Long::class.javaPrimitiveType,
-      Long::class.javaPrimitiveType, String::class.java,
+      Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
     )
     assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
-      constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 0L, "43210:0123456789abcdef")
+      constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 0L, "43210:0123456789abcdef", 41)
     }
     assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
-      constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "0:not-a-key")
+      constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "0:not-a-key", 41)
     }
   }
 }
