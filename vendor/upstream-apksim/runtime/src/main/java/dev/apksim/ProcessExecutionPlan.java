@@ -45,7 +45,7 @@ public final class ProcessExecutionPlan {
     Map<String, Component> identities = new LinkedHashMap<>();
     for (Component component : source) {
       if (component == null) throw new IllegalArgumentException("component entries must not be null");
-      String identity = component.kind() + "\\0" + component.className();
+      String identity = component.kind() + "\n" + component.className();
       Component previous = identities.putIfAbsent(identity, component);
       if (previous != null) {
         throw new IllegalArgumentException("duplicate manifest component: "
