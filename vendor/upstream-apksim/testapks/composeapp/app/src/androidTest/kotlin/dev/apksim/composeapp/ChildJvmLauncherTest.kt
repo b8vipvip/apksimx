@@ -377,7 +377,7 @@ class ChildJvmLauncherTest {
       assertEquals("control Binder must report the active generation", 1L,
         identity.javaClass.getMethod("generation").invoke(identity))
       val serviceIntent = android.content.Intent().setComponent(
-        android.content.ComponentName(packageName, "$packageName.SecondaryProcessService")
+        android.content.ComponentName(packageName, "$packageName.OtherProcessStartedService")
       ).putExtra("marker", "started-through-child-binder")
       val startService = controlType.getMethod(
         "startService", android.os.IBinder::class.java, android.content.Intent::class.java)
