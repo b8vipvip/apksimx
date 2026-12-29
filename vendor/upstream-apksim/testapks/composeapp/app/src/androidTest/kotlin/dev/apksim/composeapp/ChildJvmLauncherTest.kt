@@ -382,8 +382,8 @@ class ChildJvmLauncherTest {
       val startService = controlType.getMethod(
         "startService", android.os.IBinder::class.java, android.content.Intent::class.java)
       val started = startService.invoke(null, controlBinder, serviceIntent) as android.content.ComponentName
-      assertEquals("$packageName.SecondaryProcessService", started.className)
-      val serviceMarker = dataDir.resolve("files/secondary-process-service-started")
+      assertEquals("$packageName.OtherProcessStartedService", started.className)
+      val serviceMarker = dataDir.resolve("files/other-process-service-started")
       val serviceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       while (!Files.isRegularFile(serviceMarker) && System.nanoTime() < serviceDeadline) Thread.sleep(20)
       assertTrue("child process must execute the started Service command", Files.isRegularFile(serviceMarker))
