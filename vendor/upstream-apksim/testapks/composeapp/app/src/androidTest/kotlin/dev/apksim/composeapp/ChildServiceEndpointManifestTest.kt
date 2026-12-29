@@ -31,6 +31,41 @@ class ChildServiceEndpointManifestTest {
       }
     } finally {
       Files.deleteIfExists(directory.resolve("service-endpoint.properties"))
+      Files.deleteIfExists(directory.resolve(".service-endpoint.lock"))
+      Files.deleteIfExists(directory)
+    }
+  }
+
+  @Test
+  fun staleGenerationCannotDeleteReplacementEndpoint() {
+    val directory = Files.createTempDirectory("apksim-service-endpoint-owner")
+    try {
+      val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\$Descriptor")
+      val constructor = descriptorType.getConstructor(
+        String::class.java, String::class.java, Long::class.javaPrimitiveType,
+        Long::class.javaPrimitiveType, String::class.java,
+      )
+      val manifest = Class.forName("dev.apksim.ChildServiceEndpointManifest")
+      val publish = manifest.getMethod("publish", java.nio.file.Path::class.java, descriptorType)
+      val old = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef")
+      val replacement = constructor.newInstance("com.example.app", "com.example.app:remote", 1234L, 8L, "43211:fedcba9876543210")
+      publish.invoke(null, directory, old)
+      publish.invoke(null, directory, replacement)
+      val delete = manifest.getMethod(
+        "deleteIfOwned", java.nio.file.Path::class.java, String::class.java, String::class.java,
+        Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+      )
+      assertThrows(java.lang.reflect.InvocationTargetException::class.java) {
+        delete.invoke(null, directory, "com.example.app", "com.example.app:remote", 1234L, 7L)
+      }
+      val read = manifest.getMethod(
+        "read", java.nio.file.Path::class.java, String::class.java, String::class.java,
+        Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+      )
+      assertEquals(replacement, read.invoke(null, directory, "com.example.app", "com.example.app:remote", 1234L, 8L))
+    } finally {
+      Files.deleteIfExists(directory.resolve("service-endpoint.properties"))
+      Files.deleteIfExists(directory.resolve(".service-endpoint.lock"))
       Files.deleteIfExists(directory)
     }
   }
