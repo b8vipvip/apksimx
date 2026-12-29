@@ -42,7 +42,7 @@ through same-APK Binder endpoints. The parent now prepares the shared child-proc
 coordinator for secondary processes containing any ordinary component kind, but assigned
 Service and Receiver instances are not yet instantiated or dispatched by the child bootstrap. A same-APK Activity assigned to another process is now
 rejected with an explicit unsupported-operation error before the simulator constructs it in the
-current JVM; cross-process Activity task/result routing is not implemented. Parent-death
+current JVM; cross-process Activity task/result routing is not implemented. Started services, bound services and JobService implementations are also kept fail-closed when their manifest assigns them to another process: they are not instantiated in the caller JVM. The shared child-process coordinator is lifecycle plumbing only; service command/Binder dispatch and receiver delivery still require their own bridges. Parent-death
 supervision and independent Android UID semantics are also not implemented. The readiness
 marker confirms Application bootstrap and Provider endpoint publication; it does not claim that
 Service, Receiver or Activity components are ready.
