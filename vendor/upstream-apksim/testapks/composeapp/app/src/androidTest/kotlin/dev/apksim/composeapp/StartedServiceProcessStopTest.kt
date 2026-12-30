@@ -8,7 +8,6 @@ import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.RuntimeEnvironment
 
 /** stopService must be delivered to the child JVM that owns the started Service instance. */
 @RunWith(AndroidJUnit4::class)
@@ -33,7 +32,7 @@ class StartedServiceProcessStopTest {
   @Test
   fun stopServiceDestroysTheServiceInItsDeclaredChildProcess() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
-    val app = RuntimeEnvironment.getApplication()
+    val app = context.applicationContext as Application
     val work = startBackgroundWork(app)
     try {
       val started = File(context.filesDir, "other-process-service-started")
@@ -55,7 +54,7 @@ class StartedServiceProcessStopTest {
   @Test
   fun startIdsIncreasePerServiceAndStopTargetsTheOwningChild() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
-    val app = RuntimeEnvironment.getApplication()
+    val app = context.applicationContext as Application
     val work = startBackgroundWork(app)
     try {
       val started = File(context.filesDir, "other-process-service-started")
