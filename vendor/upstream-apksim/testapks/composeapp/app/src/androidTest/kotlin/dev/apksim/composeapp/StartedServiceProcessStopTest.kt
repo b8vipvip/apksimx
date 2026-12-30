@@ -51,8 +51,10 @@ class StartedServiceProcessStopTest {
     val work = startBackgroundWork(app)
     try {
       ensureOtherProcessReady()
-      val started = File(context.filesDir, "other-process-service-started")
-      val stopped = File(context.filesDir, "other-process-service-stopped")
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val started = hostDataDir.resolve("files/other-process-service-started").toFile()
+      val stopped = hostDataDir.resolve("files/other-process-service-stopped").toFile()
       started.delete()
       stopped.delete()
       val first = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "first")
@@ -60,7 +62,7 @@ class StartedServiceProcessStopTest {
       assertTrue(context.startService(first) != null)
       assertTrue(context.startService(second) != null)
       tick(work)
-      waitFor("both child start callbacks", { "started=${describe(started)}; childLogs=${childProcessLogs()}" }) {
+      waitFor("both child start callbacks", { "started=${describe(started)}; targetFilesDir=${context.filesDir.absolutePath}; hostDataDir=${hostDataDir}; childLogs=${childProcessLogs()}" }) {
         started.isFile && started.readLines().containsAll(listOf("first|1", "second|2"))
       }
       // Robolectric removes the consumed start request from its startedServices list, so its
