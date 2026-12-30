@@ -14,9 +14,9 @@ import org.robolectric.RuntimeEnvironment;
 /**
  * Child-owned control endpoint for same-APK Service dispatch.
  *
- * <p>The first transaction is intentionally a health/identity handshake. Service lifecycle
- * commands will be added to this stable, generation-bound channel; callers must never create
- * the remote Service in the parent JVM as a fallback.
+ * <p>The generation-bound channel provides a health/identity handshake and routes started-Service
+ * start/stop requests to the owning child Application. Callers must never create or destroy a
+ * remote Service in the parent JVM as a fallback.
  */
 public final class ChildServiceControlBinder extends Binder {
   private static final String DESCRIPTOR = "dev.apksim.IChildServiceControl";
