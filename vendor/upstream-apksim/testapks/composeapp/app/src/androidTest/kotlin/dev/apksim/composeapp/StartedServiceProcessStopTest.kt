@@ -1,5 +1,6 @@
 package dev.apksim.composeapp
 
+import android.app.Application
 import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -7,41 +8,74 @@ import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
 
 /** stopService must be delivered to the child JVM that owns the started Service instance. */
 @RunWith(AndroidJUnit4::class)
 class StartedServiceProcessStopTest {
+  private fun startBackgroundWork(app: Application): Any {
+    val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+    processes.getDeclaredMethod("install", Application::class.java).apply { isAccessible = true }
+      .invoke(null, app)
+    val type = Class.forName("dev.apksim.BackgroundWork")
+    return type.getDeclaredConstructor(Application::class.java).apply { isAccessible = true }.newInstance(app)
+  }
+
+  private fun tick(work: Any) {
+    work.javaClass.getDeclaredMethod("tick").apply { isAccessible = true }.invoke(work)
+  }
+
+  private fun closeBackgroundWork() {
+    Class.forName("dev.apksim.LocalProviderProcesses")
+      .getDeclaredMethod("close").apply { isAccessible = true }.invoke(null)
+  }
+
   @Test
   fun stopServiceDestroysTheServiceInItsDeclaredChildProcess() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
-    val started = File(context.filesDir, "other-process-service-started")
-    val stopped = File(context.filesDir, "other-process-service-stopped")
-    started.delete()
-    stopped.delete()
-    val intent = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "stop-test")
-    assertTrue(context.startService(intent) != null)
-    waitFor { started.isFile && started.readText().startsWith("stop-test|") }
-    assertTrue(context.stopService(intent))
-    waitFor { stopped.isFile && stopped.readText() == "destroyed" }
+    val app = RuntimeEnvironment.getApplication()
+    val work = startBackgroundWork(app)
+    try {
+      val started = File(context.filesDir, "other-process-service-started")
+      val stopped = File(context.filesDir, "other-process-service-stopped")
+      started.delete()
+      stopped.delete()
+      val intent = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "stop-test")
+      assertTrue(context.startService(intent) != null)
+      tick(work)
+      waitFor { started.isFile && started.readText().startsWith("stop-test|") }
+      assertTrue(context.stopService(intent))
+      tick(work)
+      waitFor { stopped.isFile && stopped.readText() == "destroyed" }
+    } finally {
+      closeBackgroundWork()
+    }
   }
-
 
   @Test
   fun startIdsIncreasePerServiceAndStopTargetsTheOwningChild() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
-    val started = File(context.filesDir, "other-process-service-started")
-    val stopped = File(context.filesDir, "other-process-service-stopped")
-    started.delete()
-    stopped.delete()
-    val first = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "first")
-    val second = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "second")
-    assertTrue(context.startService(first) != null)
-    assertTrue(context.startService(second) != null)
-    waitFor {
-      started.isFile && started.readLines().containsAll(listOf("first|1", "second|2"))
+    val app = RuntimeEnvironment.getApplication()
+    val work = startBackgroundWork(app)
+    try {
+      val started = File(context.filesDir, "other-process-service-started")
+      val stopped = File(context.filesDir, "other-process-service-stopped")
+      started.delete()
+      stopped.delete()
+      val first = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "first")
+      val second = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "second")
+      assertTrue(context.startService(first) != null)
+      assertTrue(context.startService(second) != null)
+      tick(work)
+      waitFor {
+        started.isFile && started.readLines().containsAll(listOf("first|1", "second|2"))
+      }
+      assertTrue(context.stopService(first))
+      tick(work)
+      waitFor { stopped.isFile && stopped.readText() == "destroyed" }
+    } finally {
+      closeBackgroundWork()
     }
-    assertTrue(context.stopService(first))
-    waitFor { stopped.isFile && stopped.readText() == "destroyed" }
   }
 
   private fun waitFor(condition: () -> Boolean) {
