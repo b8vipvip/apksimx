@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.WeakHashMap;
 import org.robolectric.Robolectric;
 import org.robolectric.android.controller.ServiceController;
 import org.robolectric.shadows.ShadowAlarmManager;
@@ -27,6 +28,22 @@ import org.robolectric.shadows.ShadowAlarmManager;
  * delay has passed; network and battery constraints count as met, charging and idle ones wait for `jobs run ID`.
  */
 final class BackgroundWork {
+  /** Latest system-assigned startId for each live Service instance; used by stopSelfResult semantics. */
+  private static final Map<Service, Integer> LATEST_START_IDS = new WeakHashMap<>();
+
+  static synchronized void recordStartId(Service service, int startId) {
+    LATEST_START_IDS.put(service, startId);
+  }
+
+  static synchronized int latestStartId(Service service) {
+    Integer value = LATEST_START_IDS.get(service);
+    return value == null ? 0 : value;
+  }
+
+  static synchronized void forgetStartId(Service service) {
+    LATEST_START_IDS.remove(service);
+  }
+
   private final Application app;
   private final Map<String, ServiceController<? extends Service>> services = new HashMap<>();
   private final Map<Integer, Long> firstSeen = new HashMap<>();  // job id -> uptime it was first seen
@@ -107,6 +124,7 @@ final class BackgroundWork {
           System.err.println("[apksim] service started: " + c.getShortClassName());
         }
         int nextStartId = startIds.merge(c.getClassName(), 1, Integer::sum);
+        recordStartId(s.get(), nextStartId);
         s.withIntent(si).startCommand(0, nextStartId);
       } catch (ReflectiveOperationException | RuntimeException e) {
         System.err.println("[apksim] service " + c.getShortClassName() + " failed to start: " + e);
@@ -114,6 +132,7 @@ final class BackgroundWork {
     }
     services.entrySet().removeIf(e -> {
       if (!shadowOf(e.getValue().get()).isStoppedBySelf()) return false;
+      forgetStartId(e.getValue().get());
       e.getValue().destroy();
       SystemLimits.destroyed(e.getValue().get());
       startIds.remove(e.getKey());
@@ -146,6 +165,7 @@ final class BackgroundWork {
         }
         ServiceController<? extends Service> controller = services.remove(component.getClassName());
         if (controller != null && !bound.containsKey(component.getClassName())) {
+          forgetStartId(controller.get());
           controller.destroy();
           SystemLimits.destroyed(controller.get());
           startIds.remove(component.getClassName());
