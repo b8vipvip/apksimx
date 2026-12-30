@@ -27,20 +27,20 @@ import org.robolectric.shadows.ShadowAlarmManager;
  * alarms (fired by Robolectric itself once {@link #enableAlarms} is on, as the clock reaches them). Jobs run when their
  * delay has passed; network and battery constraints count as met, charging and idle ones wait for `jobs run ID`.
  */
-final class BackgroundWork {
+public final class BackgroundWork {
   /** Latest system-assigned startId for each live Service instance; used by stopSelfResult semantics. */
   private static final Map<Service, Integer> LATEST_START_IDS = new WeakHashMap<>();
 
-  static synchronized void recordStartId(Service service, int startId) {
+  public static synchronized void recordStartId(Service service, int startId) {
     LATEST_START_IDS.put(service, startId);
   }
 
-  static synchronized int latestStartId(Service service) {
+  public static synchronized int latestStartId(Service service) {
     Integer value = LATEST_START_IDS.get(service);
     return value == null ? 0 : value;
   }
 
-  static synchronized void forgetStartId(Service service) {
+  public static synchronized void forgetStartId(Service service) {
     LATEST_START_IDS.remove(service);
   }
 
