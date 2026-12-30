@@ -8,7 +8,7 @@ import java.time.Duration;
 import java.util.Map;
 
 /**
- * Parent-side lifecycle for secondary processes of the same APK, currently used by ContentProviders.
+ * Parent-side lifecycle for secondary processes of the same APK, used by ContentProviders and started Services.
  *
  * <p>The process coordinator is created for every ordinary secondary manifest process, not just
  * provider-owned processes, so Service, Receiver and Activity dispatchers can share one supervised

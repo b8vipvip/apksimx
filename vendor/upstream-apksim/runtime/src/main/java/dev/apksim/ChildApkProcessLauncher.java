@@ -13,8 +13,8 @@ import java.util.function.Consumer;
  * Starts the APKSIM runtime for one non-main process declared by the same APK.
  *
  * <p>The child follows Main's normal manifest, translation and Application bootstrap path,
- * attaches to the parent's data slot, and starts with no Activity. Component dispatch and
- * process-specific Provider filtering are deliberately separate follow-up work.
+ * attaches to the parent's data slot, and starts with no Activity. Provider and started-Service
+ * endpoints are published after Application bootstrap; Receiver and Activity dispatch remain follow-up work.
  */
 public final class ChildApkProcessLauncher implements AutoCloseable {
   private static final String READY_PREFIX = "APKSIM_CHILD_PROCESS_READY ";

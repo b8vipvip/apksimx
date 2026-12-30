@@ -30,9 +30,7 @@ class ChildServiceEndpointManifestTest {
         read.invoke(null, directory, "com.example.app", "com.example.app:remote", 1234L, 6L)
       }
     } finally {
-      Files.deleteIfExists(directory.resolve("service-endpoint.properties"))
-      Files.deleteIfExists(directory.resolve(".service-endpoint.lock"))
-      Files.deleteIfExists(directory)
+      deleteDirectory(directory)
     }
   }
 
@@ -64,9 +62,7 @@ class ChildServiceEndpointManifestTest {
       )
       assertEquals(replacement, read.invoke(null, directory, "com.example.app", "com.example.app:remote", 1234L, 8L))
     } finally {
-      Files.deleteIfExists(directory.resolve("service-endpoint.properties"))
-      Files.deleteIfExists(directory.resolve(".service-endpoint.lock"))
-      Files.deleteIfExists(directory)
+      deleteDirectory(directory)
     }
   }
 
@@ -114,10 +110,43 @@ class ChildServiceEndpointManifestTest {
         }
       }
     } finally {
-      Files.deleteIfExists(directory.resolve("service-endpoint.properties"))
-      Files.deleteIfExists(directory.resolve(".service-endpoint.lock"))
-      Files.deleteIfExists(directory)
+      deleteDirectory(directory)
     }
+  }
+
+
+  @Test
+  fun differentSecondaryProcessesKeepIndependentEndpointManifests() {
+    val directory = Files.createTempDirectory("apksim-service-endpoint-multiple")
+    try {
+      val descriptorType = Class.forName("dev.apksim.ChildServiceEndpointManifest\$Descriptor")
+      val constructor = descriptorType.getConstructor(
+        String::class.java, String::class.java, Long::class.javaPrimitiveType,
+        Long::class.javaPrimitiveType, String::class.java, Int::class.javaPrimitiveType,
+      )
+      val remote = constructor.newInstance(
+        "com.example.app", "com.example.app:remote", 1234L, 7L, "43210:0123456789abcdef", 41)
+      val worker = constructor.newInstance(
+        "com.example.app", "com.example.app:worker", 5678L, 3L, "43211:fedcba9876543210", 42)
+      val manifest = Class.forName("dev.apksim.ChildServiceEndpointManifest")
+      val publish = manifest.getMethod("publish", java.nio.file.Path::class.java, descriptorType)
+      val read = manifest.getMethod(
+        "read", java.nio.file.Path::class.java, String::class.java, String::class.java,
+        Long::class.javaPrimitiveType, Long::class.javaPrimitiveType,
+      )
+      publish.invoke(null, directory, remote)
+      publish.invoke(null, directory, worker)
+      assertEquals(remote, read.invoke(null, directory, "com.example.app", "com.example.app:remote", 1234L, 7L))
+      assertEquals(worker, read.invoke(null, directory, "com.example.app", "com.example.app:worker", 5678L, 3L))
+      assertEquals("each process owns a separate manifest and lock", 4L, Files.list(directory).use { it.count() })
+    } finally {
+      deleteDirectory(directory)
+    }
+  }
+
+  private fun deleteDirectory(directory: java.nio.file.Path) {
+    Files.list(directory).use { entries -> entries.forEach { Files.deleteIfExists(it) } }
+    Files.deleteIfExists(directory)
   }
 
   @Test

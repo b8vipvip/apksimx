@@ -20,7 +20,6 @@ import java.util.Properties;
  * A stale record must never be treated as a live Service process.
  */
 public final class ChildServiceEndpointManifest {
-  private static final String FILE_NAME = "service-endpoint.properties";
 
   public record Descriptor(
       String packageName, String processName, long pid, long generation, String binderEndpoint, int binderHandle) {
@@ -42,10 +41,10 @@ public final class ChildServiceEndpointManifest {
     if (descriptor == null) throw new IllegalArgumentException("endpoint descriptor is required");
     Path root = directory.toAbsolutePath().normalize();
     Files.createDirectories(root);
-    try (FileChannel channel = FileChannel.open(root.resolve(".service-endpoint.lock"),
+    try (FileChannel channel = FileChannel.open(lockFile(root, descriptor.packageName(), descriptor.processName()),
              StandardOpenOption.CREATE, StandardOpenOption.WRITE);
          FileLock ignored = channel.lock()) {
-      Path target = root.resolve(FILE_NAME);
+      Path target = manifestFile(root, descriptor.packageName(), descriptor.processName());
       Path temporary = Files.createTempFile(root, ".service-endpoint-", ".tmp");
       Properties properties = new Properties();
       properties.setProperty("version", "2");
@@ -83,7 +82,7 @@ public final class ChildServiceEndpointManifest {
     if (expectedPid <= 0 || expectedGeneration <= 0) {
       throw new IllegalArgumentException("expected pid and generation must be positive");
     }
-    Path file = directory.toAbsolutePath().normalize().resolve(FILE_NAME);
+    Path file = manifestFile(directory.toAbsolutePath().normalize(), expectedPackage, expectedProcess);
     if (!Files.isRegularFile(file)) throw new IOException("child Service endpoint manifest is missing");
     Properties properties = new Properties();
     try (InputStream input = Files.newInputStream(file)) {
@@ -117,13 +116,33 @@ public final class ChildServiceEndpointManifest {
       Path directory, String expectedPackage, String expectedProcess, long expectedPid, long expectedGeneration)
       throws IOException {
     Path root = directory.toAbsolutePath().normalize();
-    try (FileChannel channel = FileChannel.open(root.resolve(".service-endpoint.lock"),
+    try (FileChannel channel = FileChannel.open(lockFile(root, expectedPackage, expectedProcess),
              StandardOpenOption.CREATE, StandardOpenOption.WRITE);
          FileLock ignored = channel.lock()) {
       // Publication and deletion share this lock, so a replacement generation cannot be
       // installed between the ownership check and unlink.
       read(root, expectedPackage, expectedProcess, expectedPid, expectedGeneration);
-      return Files.deleteIfExists(root.resolve(FILE_NAME));
+      return Files.deleteIfExists(manifestFile(root, expectedPackage, expectedProcess));
+    }
+  }
+
+
+  /** Each declared process needs its own rendezvous file and lock in the shared app data slot. */
+  private static Path manifestFile(Path root, String packageName, String processName) {
+    return root.resolve("service-endpoint-" + processKey(packageName, processName) + ".properties");
+  }
+
+  private static Path lockFile(Path root, String packageName, String processName) {
+    return root.resolve(".service-endpoint-" + processKey(packageName, processName) + ".lock");
+  }
+
+  private static String processKey(String packageName, String processName) {
+    try {
+      byte[] identity = (packageName + "\n" + processName).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(identity);
+      return java.util.HexFormat.of().formatHex(digest, 0, 12);
+    } catch (java.security.NoSuchAlgorithmException impossible) {
+      throw new AssertionError("SHA-256 is required by the Java runtime", impossible);
     }
   }
 

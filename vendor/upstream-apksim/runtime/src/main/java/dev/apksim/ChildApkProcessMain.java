@@ -8,7 +8,8 @@ import java.nio.file.Path;
  *
  * <p>It deliberately reuses the normal APKSIM Main launch pipeline so manifest parsing,
  * class translation, ShadowSimProcess identity and Application creation stay consistent.
- * This bootstrap does not yet dispatch Service, Receiver or Activity instances.
+ * Started Services are dispatched to this process through the generation-bound control Binder after bootstrap.
+ * Receiver and Activity dispatch remain separate follow-up work.
  */
 public final class ChildApkProcessMain {
   private ChildApkProcessMain() {}

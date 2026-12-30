@@ -395,7 +395,7 @@ class ChildJvmLauncherTest {
         }
         Thread.sleep(20)
       }
-      assertEquals("child process must execute the started Service command", expectedMarker, observedMarker)
+      assertEquals("child process must execute the started Service command", expectedMarker, observedMarker?.trimEnd())
       fun assertRejected(intent: android.content.Intent, expectedType: Class<out Throwable>, expectedReason: String) {
         try {
           startService.invoke(null, controlBinder, intent)

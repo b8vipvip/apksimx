@@ -199,6 +199,7 @@ public class Host {
     DeviceControls.applySystemUi(Device.current());
     Timing.detail("host-setup");
     app = RuntimeEnvironment.getApplication();
+    BackgroundWork backgroundWork = new BackgroundWork(app);
     Timing.detail("got-application");
     if (Boolean.getBoolean("apksim.childBootstrap")) {
       String processName = System.getProperty("apksim.processName", app.getPackageName());
@@ -366,6 +367,7 @@ public class Host {
         controls.tick();
         recorder.tick(!firstFrame, frames + dev.apksim.video.VideoSurfaces.publishedCount());
         SlotDevice.tick();
+        backgroundWork.tick();
         TimeTick.tick(app);
         Control.Pending cmd;
         while ((cmd = Control.QUEUE.poll()) != null) {
