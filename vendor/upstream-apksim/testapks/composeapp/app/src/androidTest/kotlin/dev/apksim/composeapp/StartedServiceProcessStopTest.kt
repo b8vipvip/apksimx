@@ -81,7 +81,9 @@ class StartedServiceProcessStopTest {
 
   private fun childProcessLogs(): String = try {
     val cacheRoot = File(System.getProperty("apksim.cacheRoot"))
-    val slot = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir.absolutePath).name
+    val host = Class.forName("dev.apksim.Host")
+    val dataDir = host.getDeclaredMethod("dataDir").apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+    val slot = dataDir.fileName.toString()
     val logs = File(cacheRoot, "work/provider-processes/dev.apksim.composeapp/$slot")
     logs.listFiles()?.filter { it.isFile && it.extension == "log" }
       ?.joinToString("\\n") { "${it.name}: ${it.readText().takeLast(4000)}" }
@@ -92,7 +94,9 @@ class StartedServiceProcessStopTest {
 
   private fun waitFor(description: String, diagnostics: () -> String, condition: () -> Boolean) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
-    repeat(150) {
+    // ARM64 QEMU is substantially slower than the native x86_64 runner; child process
+    // bootstrap and Binder-to-main-loop dispatch must have a realistic but bounded budget.
+    repeat(1000) {
       instrumentation.waitForIdleSync()
       if (condition()) return
       Thread.sleep(20)
