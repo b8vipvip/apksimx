@@ -385,28 +385,47 @@ class ChildJvmLauncherTest {
       assertEquals("$packageName.OtherProcessStartedService", started.className)
       val serviceMarker = dataDir.resolve("files/other-process-service-started")
       val serviceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-      while (!Files.isRegularFile(serviceMarker) && System.nanoTime() < serviceDeadline) Thread.sleep(20)
-      assertTrue("child process must execute the started Service command", Files.isRegularFile(serviceMarker))
-      assertEquals("started-through-child-binder|1", Files.readString(serviceMarker))
-      fun assertRejected(intent: android.content.Intent, expectedReason: String) {
+      // The child may create the file before finishing its write.
+      val expectedMarker = "started-through-child-binder|1"
+      var observedMarker: String? = null
+      while (System.nanoTime() < serviceDeadline) {
+        if (Files.isRegularFile(serviceMarker)) {
+          observedMarker = Files.readString(serviceMarker)
+          if (observedMarker == expectedMarker) break
+        }
+        Thread.sleep(20)
+      }
+      assertEquals("child process must execute the started Service command", expectedMarker, observedMarker)
+      fun assertRejected(intent: android.content.Intent, expectedType: Class<out Throwable>, expectedReason: String) {
         try {
           startService.invoke(null, controlBinder, intent)
           throw AssertionError("child control Binder accepted an invalid Service owner")
         } catch (rejected: java.lang.reflect.InvocationTargetException) {
+          // Parcel.readException() restores Android's typed exceptions from the child.
           val cause = rejected.cause
-          assertTrue("expected remote ownership rejection, got $cause",
-            cause is android.os.RemoteException && cause.message!!.contains(expectedReason))
+          assertTrue("expected ${expectedType.simpleName}, got $cause", expectedType.isInstance(cause))
+          assertTrue("expected remote ownership rejection: $expectedReason, got $cause",
+            cause?.message?.contains(expectedReason) == true)
         }
       }
       assertRejected(
         android.content.Intent().setComponent(android.content.ComponentName("com.example.foreign", "com.example.foreign.ForeignService")),
-        "SecurityException"
+        SecurityException::class.java, "cannot start another APK's Service"
       )
       assertRejected(
         android.content.Intent().setComponent(
           android.content.ComponentName(packageName, "$packageName.SecondaryProcessService")),
-        "SecurityException"
+        SecurityException::class.java, "not child process $processName"
       )
+      assertRejected(
+        android.content.Intent().setComponent(
+          android.content.ComponentName(packageName, "$packageName.UndeclaredStartedService")),
+        IllegalArgumentException::class.java, "component is not declared by the APK"
+      )
+      // A rejected command must not render the control endpoint unusable.
+      val identityAfterRejection = controlType.getMethod("ping", android.os.IBinder::class.java)
+        .invoke(null, controlBinder)
+      assertEquals("ownership rejection must preserve the active generation", identity, identityAfterRejection)
       val endpoint = published[authority] ?: throw AssertionError("provider Binder endpoint is missing")
       assertTrue("provider Binder handle must be positive",
         (endpoint.javaClass.getMethod("handle").invoke(endpoint) as Int) > 0)
