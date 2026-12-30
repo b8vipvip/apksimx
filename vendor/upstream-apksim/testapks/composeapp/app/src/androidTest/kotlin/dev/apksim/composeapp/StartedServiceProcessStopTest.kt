@@ -13,6 +13,12 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class StartedServiceProcessStopTest {
   private fun startBackgroundWork(app: Application): Any {
+    // Match Host.run's startup ordering: establish the persistent app data slot before
+    // LocalProviderProcesses derives the shared slot name and creates child endpoints.
+    Class.forName("dev.apksim.Host")
+      .getDeclaredMethod("usePersistentDataDir", Application::class.java)
+      .apply { isAccessible = true }
+      .invoke(null, app)
     val processes = Class.forName("dev.apksim.LocalProviderProcesses")
     processes.getDeclaredMethod("install", Application::class.java).apply { isAccessible = true }
       .invoke(null, app)
