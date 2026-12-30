@@ -5,9 +5,15 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
 import java.io.IOException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.nio.file.Path;
 import org.robolectric.RuntimeEnvironment;
 
@@ -131,7 +137,10 @@ public final class ChildServiceControlBinder extends Binder {
       throw new SecurityException("Service belongs to " + owner + ", not child process " + identity.processName());
     }
     Application app = RuntimeEnvironment.getApplication();
-    return app.startService(intent);
+    // Binder transport dispatches on its own worker thread. Robolectric's simulated
+    // Application/ShadowApplication queues are owned by the child Host main thread,
+    // so enqueue lifecycle mutations there just as Android's system server does.
+    return callOnMainThread(() -> app.startService(intent));
   }
 
   private boolean stopOwnedService(Intent intent) {
@@ -149,7 +158,33 @@ public final class ChildServiceControlBinder extends Binder {
     if (!identity.processName().equals(owner)) {
       throw new SecurityException("Service belongs to " + owner + ", not child process " + identity.processName());
     }
-    return RuntimeEnvironment.getApplication().stopService(intent);
+    Application app = RuntimeEnvironment.getApplication();
+    return callOnMainThread(() -> app.stopService(intent));
+  }
+
+  private static <T> T callOnMainThread(java.util.concurrent.Callable<T> action) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      try {
+        return action.call();
+      } catch (Exception failure) {
+        throw new IllegalStateException("child Service lifecycle operation failed", failure);
+      }
+    }
+    FutureTask<T> task = new FutureTask<>(action);
+    Handler main = new Handler(Looper.getMainLooper());
+    if (!main.post(task)) {
+      throw new IllegalStateException("child Host main looper rejected Service lifecycle operation");
+    }
+    try {
+      return task.get(10, TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted waiting for child Host main thread", interrupted);
+    } catch (ExecutionException failed) {
+      throw new IllegalStateException("child Service lifecycle operation failed", failed.getCause());
+    } catch (TimeoutException timeout) {
+      throw new IllegalStateException("child Host main thread did not process Service lifecycle operation within 10 seconds", timeout);
+    }
   }
 
   @Override
