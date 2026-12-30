@@ -85,9 +85,18 @@ final class BackgroundWork {
         System.err.println("[apksim] service outside the app, ignored: " + c.flattenToShortString());
         continue;
       }
+      si.setComponent(c);
       try {
-        ensureServiceProcess(AppInfo.processExecutionPlan(), c.getClassName(),
-            System.getProperty("apksim.processName", app.getPackageName()));
+        ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
+        String currentProcess = System.getProperty("apksim.processName", app.getPackageName());
+        String ownerProcess = plan.processFor("service", c.getClassName());
+        if (!ownerProcess.equals(currentProcess)) {
+          LocalProviderProcesses.startService(ownerProcess, si);
+          System.err.println("[apksim] service start dispatched to child process "
+              + ownerProcess + ": " + c.getShortClassName());
+          continue;
+        }
+        ensureServiceProcess(plan, c.getClassName(), currentProcess);
         ServiceController<? extends Service> s = services.get(c.getClassName());
         if (s == null) {
           Class<? extends Service> cls = Class.forName(c.getClassName(), true, app.getClassLoader()).asSubclass(Service.class);

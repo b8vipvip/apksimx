@@ -125,6 +125,17 @@ final class LocalProviderProcesses {
     }
   }
 
+  /** Route a started Service to the child process declared by the APK manifest. */
+  static android.content.ComponentName startService(String processName, android.content.Intent intent) {
+    if (intent == null) throw new IllegalArgumentException("Service intent is required");
+    try {
+      IBinder control = acquireServiceControl(processName);
+      return ChildServiceControlBinder.startService(control, intent);
+    } catch (Exception failure) {
+      throw new IllegalStateException("cannot dispatch Service start to process " + processName, failure);
+    }
+  }
+
   static IBinder acquire(ProviderRouteRegistry.Route route) {
     if (route == null) throw new IllegalArgumentException("provider route is required");
     Session current = session;
