@@ -1,7 +1,5 @@
 package org.robolectric.shadows;
 
-import static android.os.Build.VERSION_CODES.N;
-import static android.os.Build.VERSION_CODES.Q;
 
 import android.app.Notification;
 import android.app.NotificationManager;
@@ -71,7 +69,7 @@ public class ShadowService extends ShadowContextWrapper {
     foregroundServiceType = 0;
   }
 
-  @Implementation(minSdk = Q)
+  @Implementation(minSdk = 29)
   protected void startForeground(int id, Notification notification, int foregroundServiceType) throws Exception {
     startForeground(id, notification);
     this.foregroundServiceType = foregroundServiceType;
@@ -89,7 +87,7 @@ public class ShadowService extends ShadowContextWrapper {
     return foregroundServiceType;
   }
 
-  @Implementation(minSdk = N)
+  @Implementation(minSdk = 24)
   protected void stopForeground(int flags) {
     if ((flags & Service.STOP_FOREGROUND_DETACH) != 0) lastForegroundNotificationAttached = false;
     stopForeground((flags & Service.STOP_FOREGROUND_REMOVE) != 0);
