@@ -82,7 +82,7 @@ public class ShadowService extends ShadowContextWrapper {
     if (removeNotification) removeForegroundNotification();
   }
 
-  @Implementation(minSdk = Q)
+  @Implementation(minSdk = 29)
   protected int getForegroundServiceType() {
     return foregroundServiceType;
   }
