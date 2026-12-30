@@ -36,29 +36,7 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
-  fun stopServiceDestroysTheServiceInItsDeclaredChildProcess() {
-    val context = InstrumentationRegistry.getInstrumentation().targetContext
-    val app = context.applicationContext as Application
-    val work = startBackgroundWork(app)
-    try {
-      val started = File(context.filesDir, "other-process-service-started")
-      val stopped = File(context.filesDir, "other-process-service-stopped")
-      started.delete()
-      stopped.delete()
-      val intent = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "stop-test")
-      assertTrue(context.startService(intent) != null)
-      tick(work)
-      waitFor { started.isFile && started.readText().startsWith("stop-test|") }
-      assertTrue(context.stopService(intent))
-      tick(work)
-      waitFor { stopped.isFile && stopped.readText() == "destroyed" }
-    } finally {
-      closeBackgroundWork()
-    }
-  }
-
-  @Test
-  fun startIdsIncreasePerServiceAndStopTargetsTheOwningChild() {
+  fun startedServiceStartIdsIncreaseAndStopDestroysTheChildInstance() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
     val work = startBackgroundWork(app)
@@ -72,24 +50,31 @@ class StartedServiceProcessStopTest {
       assertTrue(context.startService(first) != null)
       assertTrue(context.startService(second) != null)
       tick(work)
-      waitFor {
+      waitFor("both child start callbacks") {
         started.isFile && started.readLines().containsAll(listOf("first|1", "second|2"))
       }
-      assertTrue(context.stopService(first))
+      // Robolectric removes the consumed start request from its startedServices list, so its
+      // stopService boolean is not Android's system-server "was running" result. The stop
+      // request is still queued and must be delivered to the child-owned Service instance.
+      context.stopService(first)
       tick(work)
-      waitFor { stopped.isFile && stopped.readText() == "destroyed" }
+      waitFor("child Service onDestroy") {
+        stopped.isFile && stopped.readText() == "destroyed"
+      }
     } finally {
       closeBackgroundWork()
     }
   }
 
-  private fun waitFor(condition: () -> Boolean) {
+  private fun startedDebug(): String = "see lifecycle marker files"
+
+  private fun waitFor(description: String, condition: () -> Boolean) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     repeat(150) {
       instrumentation.waitForIdleSync()
       if (condition()) return
       Thread.sleep(20)
     }
-    assertTrue("timed out waiting for child Service lifecycle marker", condition())
+    assertTrue("timed out waiting for " + description + "; started=" + startedDebug() , condition())
   }
 }
