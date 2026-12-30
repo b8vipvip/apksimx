@@ -32,7 +32,8 @@ final class BackgroundWork {
   private final Map<Integer, Long> firstSeen = new HashMap<>();  // job id -> uptime it was first seen
   private final Map<Integer, Long> lastRun = new HashMap<>();
   private final Map<Integer, ServiceController<? extends Service>> runningJobs = new HashMap<>();
-  private int startId;
+  /** Android startId is monotonic per Service instance, not shared across components. */
+  private final Map<String, Integer> startIds = new HashMap<>();
 
   BackgroundWork(Application app) {
     this.app = app;
@@ -105,7 +106,8 @@ final class BackgroundWork {
           services.put(c.getClassName(), s);
           System.err.println("[apksim] service started: " + c.getShortClassName());
         }
-        s.withIntent(si).startCommand(0, ++startId);
+        int nextStartId = startIds.merge(c.getClassName(), 1, Integer::sum);
+        s.withIntent(si).startCommand(0, nextStartId);
       } catch (ReflectiveOperationException | RuntimeException e) {
         System.err.println("[apksim] service " + c.getShortClassName() + " failed to start: " + e);
       }
@@ -114,6 +116,7 @@ final class BackgroundWork {
       if (!shadowOf(e.getValue().get()).isStoppedBySelf()) return false;
       e.getValue().destroy();
       SystemLimits.destroyed(e.getValue().get());
+      startIds.remove(e.getKey());
       System.err.println("[apksim] service stopped: " + e.getKey());
       return true;
     });
@@ -145,6 +148,7 @@ final class BackgroundWork {
         if (controller != null && !bound.containsKey(component.getClassName())) {
           controller.destroy();
           SystemLimits.destroyed(controller.get());
+          startIds.remove(component.getClassName());
           System.err.println("[apksim] service stopped: " + component.getShortClassName());
         } else if (controller != null) {
           // A live binding owns the instance until unbind support performs its lifecycle transition.

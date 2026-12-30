@@ -25,6 +25,25 @@ class StartedServiceProcessStopTest {
     waitFor { stopped.isFile && stopped.readText() == "destroyed" }
   }
 
+
+  @Test
+  fun startIdsIncreasePerServiceAndStopTargetsTheOwningChild() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val started = File(context.filesDir, "other-process-service-started")
+    val stopped = File(context.filesDir, "other-process-service-stopped")
+    started.delete()
+    stopped.delete()
+    val first = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "first")
+    val second = Intent(context, OtherProcessStartedService::class.java).putExtra("marker", "second")
+    assertTrue(context.startService(first) != null)
+    assertTrue(context.startService(second) != null)
+    waitFor {
+      started.isFile && started.readLines().containsAll(listOf("first|1", "second|2"))
+    }
+    assertTrue(context.stopService(first))
+    waitFor { stopped.isFile && stopped.readText() == "destroyed" }
+  }
+
   private fun waitFor(condition: () -> Boolean) {
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     repeat(150) {
