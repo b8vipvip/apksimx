@@ -9,6 +9,11 @@ import java.io.File
 class OtherProcessStartedService : Service() {
   override fun onBind(intent: Intent?): IBinder? = null
 
+  override fun onDestroy() {
+    File(filesDir, "other-process-service-stopped").writeText("destroyed")
+    super.onDestroy()
+  }
+
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     File(filesDir, "other-process-service-started").writeText(
       "${intent?.getStringExtra("marker") ?: "missing"}|$startId"

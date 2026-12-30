@@ -136,6 +136,16 @@ final class LocalProviderProcesses {
     }
   }
 
+  /** Route stopService to the exact manifest-declared child generation. */
+  static boolean stopService(String processName, android.content.Intent intent) {
+    if (intent == null) throw new IllegalArgumentException("Service intent is required");
+    try {
+      return ChildServiceControlBinder.stopService(acquireServiceControl(processName), intent);
+    } catch (Exception failure) {
+      throw new IllegalStateException("cannot dispatch Service stop to process " + processName, failure);
+    }
+  }
+
   static IBinder acquire(ProviderRouteRegistry.Route route) {
     if (route == null) throw new IllegalArgumentException("provider route is required");
     Session current = session;

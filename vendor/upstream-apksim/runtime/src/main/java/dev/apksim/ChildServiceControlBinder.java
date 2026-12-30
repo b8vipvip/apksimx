@@ -22,6 +22,7 @@ public final class ChildServiceControlBinder extends Binder {
   private static final String DESCRIPTOR = "dev.apksim.IChildServiceControl";
   private static final int TRANSACTION_PING = IBinder.FIRST_CALL_TRANSACTION;
   private static final int TRANSACTION_START_SERVICE = IBinder.FIRST_CALL_TRANSACTION + 1;
+  private static final int TRANSACTION_STOP_SERVICE = IBinder.FIRST_CALL_TRANSACTION + 2;
 
   public record Identity(String packageName, String processName, long pid, long generation) {}
 
@@ -94,6 +95,25 @@ public final class ChildServiceControlBinder extends Binder {
     }
   }
 
+  /** Ask the owning child process to enqueue a stop for a manifest-declared Service. */
+  public static boolean stopService(IBinder remote, Intent intent) throws RemoteException {
+    if (remote == null || intent == null) throw new IllegalArgumentException("remote Binder and Service intent are required");
+    Parcel data = Parcel.obtain();
+    Parcel reply = Parcel.obtain();
+    try {
+      data.writeInterfaceToken(DESCRIPTOR);
+      intent.writeToParcel(data, 0);
+      if (!remote.transact(TRANSACTION_STOP_SERVICE, data, reply, 0)) {
+        throw new RemoteException("child Service control Binder does not support STOP_SERVICE");
+      }
+      reply.readException();
+      return reply.readInt() != 0;
+    } finally {
+      reply.recycle();
+      data.recycle();
+    }
+  }
+
   private ComponentName startOwnedService(Intent intent) {
     ComponentName component = intent.getComponent();
     if (component == null) {
@@ -114,6 +134,24 @@ public final class ChildServiceControlBinder extends Binder {
     return app.startService(intent);
   }
 
+  private boolean stopOwnedService(Intent intent) {
+    ComponentName component = intent.getComponent();
+    if (component == null) {
+      android.content.pm.ResolveInfo resolved = RuntimeEnvironment.getApplication().getPackageManager().resolveService(intent, 0);
+      if (resolved == null || resolved.serviceInfo == null) return false;
+      component = new ComponentName(resolved.serviceInfo.packageName, resolved.serviceInfo.name);
+      intent.setComponent(component);
+    }
+    if (!identity.packageName().equals(component.getPackageName())) {
+      throw new SecurityException("child Service control cannot stop another APK's Service");
+    }
+    String owner = AppInfo.processExecutionPlan().processFor("service", component.getClassName());
+    if (!identity.processName().equals(owner)) {
+      throw new SecurityException("Service belongs to " + owner + ", not child process " + identity.processName());
+    }
+    return RuntimeEnvironment.getApplication().stopService(intent);
+  }
+
   @Override
   protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
     if (code == TRANSACTION_START_SERVICE) {
@@ -123,6 +161,15 @@ public final class ChildServiceControlBinder extends Binder {
       ComponentName started = startOwnedService(intent);
       reply.writeNoException();
       reply.writeString(started == null ? null : started.flattenToString());
+      return true;
+    }
+    if (code == TRANSACTION_STOP_SERVICE) {
+      data.enforceInterface(DESCRIPTOR);
+      if (reply == null) throw new RemoteException("STOP_SERVICE requires a reply Parcel");
+      Intent intent = Intent.CREATOR.createFromParcel(data);
+      boolean stopped = stopOwnedService(intent);
+      reply.writeNoException();
+      reply.writeInt(stopped ? 1 : 0);
       return true;
     }
     if (code == TRANSACTION_PING) {
