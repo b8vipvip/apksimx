@@ -66,6 +66,7 @@ final class BackgroundWork {
 
   void tick() {
     startServices();
+    stopServices();
     if (LazySystemServices.isLoaded("jobscheduler")) runJobs(-1);
   }
 
@@ -116,6 +117,44 @@ final class BackgroundWork {
       System.err.println("[apksim] service stopped: " + e.getKey());
       return true;
     });
+  }
+
+  /** Drain stopService requests in the owning process; remote Services are never destroyed in the parent JVM. */
+  private void stopServices() {
+    Intent stopped;
+    while ((stopped = shadowOf(app).getNextStoppedService()) != null) {
+      ComponentName component = stopped.getComponent();
+      if (component == null) {
+        ResolveInfo resolved = app.getPackageManager().resolveService(stopped, 0);
+        if (resolved == null || resolved.serviceInfo == null) continue;
+        component = new ComponentName(resolved.serviceInfo.packageName, resolved.serviceInfo.name);
+      }
+      if (!app.getPackageName().equals(component.getPackageName())) continue;
+      stopped.setComponent(component);
+      try {
+        ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
+        String current = System.getProperty("apksim.processName", app.getPackageName());
+        String owner = plan.processFor("service", component.getClassName());
+        if (!owner.equals(current)) {
+          LocalProviderProcesses.stopService(owner, stopped);
+          System.err.println("[apksim] service stop dispatched to child process " + owner
+              + ": " + component.getShortClassName());
+          continue;
+        }
+        ServiceController<? extends Service> controller = services.remove(component.getClassName());
+        if (controller != null && !bound.containsKey(component.getClassName())) {
+          controller.destroy();
+          SystemLimits.destroyed(controller.get());
+          System.err.println("[apksim] service stopped: " + component.getShortClassName());
+        } else if (controller != null) {
+          // A live binding owns the instance until unbind support performs its lifecycle transition.
+          services.put(component.getClassName(), controller);
+        }
+      } catch (RuntimeException failure) {
+        System.err.println("[apksim] service " + component.getShortClassName()
+            + " failed to stop: " + failure);
+      }
+    }
   }
 
   /** Never instantiate a manifest service or JobService outside its declared app process. */
