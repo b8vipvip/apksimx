@@ -16,7 +16,7 @@ class OtherProcessStartedService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     File(filesDir, "other-process-service-started").appendText(
-      "${intent?.getStringExtra("marker") ?: "missing"}|$startId\\n"
+      "${intent?.getStringExtra("marker") ?: "missing"}|$startId\n"
     )
     return START_NOT_STICKY
   }
