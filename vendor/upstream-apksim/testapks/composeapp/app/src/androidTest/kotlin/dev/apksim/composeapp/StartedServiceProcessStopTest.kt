@@ -113,6 +113,48 @@ class StartedServiceProcessStopTest {
     }
   }
 
+  @Test
+  fun stopSelfResultIgnoresStaleStartIdAndStopsAtCurrentStartId() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val starts = hostDataDir.resolve("files/other-process-stopself-starts").toFile()
+      val results = hostDataDir.resolve("files/other-process-stopself-results").toFile()
+      val destroyed = hostDataDir.resolve("files/other-process-stopself-destroyed").toFile()
+      starts.delete(); results.delete(); destroyed.delete()
+
+      // The second start attempts to stop using the first startId. Android must reject it
+      // because a newer start request (id 2) has already been delivered.
+      assertTrue(context.startService(Intent(context, OtherProcessStopSelfService::class.java)
+        .putExtra("action", "keep")) != null)
+      assertTrue(context.startService(Intent(context, OtherProcessStopSelfService::class.java)
+        .putExtra("action", "stop-stale")) != null)
+      tick(work)
+      waitFor("stale stopSelfResult to be evaluated", {
+        "starts=${describe(starts)}; results=${describe(results)}; destroyed=${describe(destroyed)}; childLogs=${childProcessLogs()}"
+      }) { starts.isFile && starts.readLines().containsAll(listOf("1", "2")) && results.isFile }
+      assertEquals("a stale startId must not stop the running Service", "false", results.readLines().last())
+      assertTrue("the Service must remain alive after a stale stopSelfResult", !destroyed.exists())
+
+      // A later start uses its current startId and is allowed to stop the Service.
+      assertTrue(context.startService(Intent(context, OtherProcessStopSelfService::class.java)
+        .putExtra("action", "stop-current")) != null)
+      tick(work)
+      waitFor("current stopSelfResult to destroy the Service", {
+        "starts=${describe(starts)}; results=${describe(results)}; destroyed=${describe(destroyed)}; childLogs=${childProcessLogs()}"
+      }) {
+        starts.readLines().contains("3") && results.readLines().last() == "true" && destroyed.isFile
+      }
+      assertEquals("destroyed", destroyed.readText())
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
   private fun describe(file: File): String =
     if (file.isFile) file.readText() else "<missing>"
 
