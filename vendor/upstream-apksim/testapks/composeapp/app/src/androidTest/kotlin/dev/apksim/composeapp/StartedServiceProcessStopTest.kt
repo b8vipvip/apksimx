@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -73,6 +74,40 @@ class StartedServiceProcessStopTest {
       waitFor("child Service onDestroy", { "stopped=${describe(stopped)}; childLogs=${childProcessLogs()}" }) {
         stopped.isFile && stopped.readText() == "destroyed"
       }
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
+  fun startIdsAreIndependentForDifferentServiceInstancesInTheSameChildProcess() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val firstMarker = hostDataDir.resolve("files/other-process-service-started").toFile()
+      val secondMarker = hostDataDir.resolve("files/other-process-second-service-started").toFile()
+      firstMarker.delete()
+      secondMarker.delete()
+
+      assertTrue(context.startService(Intent(context, OtherProcessStartedService::class.java)
+        .putExtra("marker", "first-instance")) != null)
+      assertTrue(context.startService(Intent(context, OtherProcessSecondStartedService::class.java)) != null)
+      tick(work)
+
+      waitFor("both child Service instances to receive their first start", {
+        "first=${describe(firstMarker)}; second=${describe(secondMarker)}; childLogs=${childProcessLogs()}"
+      }) {
+        firstMarker.isFile && firstMarker.readLines().contains("first-instance|1")
+          && secondMarker.isFile && secondMarker.readText().trim() == "1"
+      }
+      assertEquals("each Service instance must begin with startId 1",
+        "first-instance|1", firstMarker.readLines().last())
+      assertEquals("a different Service instance must have its own startId sequence",
+        "1", secondMarker.readText().trim())
     } finally {
       closeBackgroundWork()
     }
