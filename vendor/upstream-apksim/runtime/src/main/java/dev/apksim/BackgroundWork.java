@@ -150,7 +150,7 @@ final class BackgroundWork {
           // A live binding owns the instance until unbind support performs its lifecycle transition.
           services.put(component.getClassName(), controller);
         }
-      } catch (ReflectiveOperationException | RuntimeException failure) {
+      } catch (RuntimeException failure) {
         System.err.println("[apksim] service " + component.getShortClassName()
             + " failed to stop: " + failure);
       }
