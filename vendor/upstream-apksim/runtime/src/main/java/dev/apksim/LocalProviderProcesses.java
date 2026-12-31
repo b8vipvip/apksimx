@@ -2,6 +2,20 @@ package dev.apksim;
 
 import android.app.Application;
 import android.os.IBinder;
+import android.os.Binder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.content.Intent;
+import android.content.ComponentName;
+import android.content.ServiceConnection;
+import android.content.pm.ResolveInfo;
+import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.concurrent.Executor;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -19,6 +33,13 @@ import java.util.Map;
 final class LocalProviderProcesses {
   private static final Duration STARTUP_TIMEOUT = Duration.ofSeconds(30);
   private static volatile Session session;
+  private static final Map<ServiceConnection, List<RemoteServiceBinding>> REMOTE_SERVICE_BINDINGS = new HashMap<>();
+  private static int nextRemoteServiceBinding = 1;
+  private static final Handler CALLBACK_MAIN = new Handler(Looper.getMainLooper());
+  private static final String SERVICE_CALLBACK_DESCRIPTOR = "dev.apksim.IChildServiceControl";
+  private static final int CALLBACK_CONNECTED = 1, CALLBACK_NULL_BINDING = 2, CALLBACK_DISCONNECTED = 3, CALLBACK_BINDING_DIED = 4;
+
+  private record RemoteServiceBinding(int token, String processName, IBinder control, IBinder callback) {}
 
   private record Session(
       String packageName,
@@ -144,6 +165,87 @@ final class LocalProviderProcesses {
     } catch (Exception failure) {
       throw new IllegalStateException("cannot dispatch Service stop to process " + processName, failure);
     }
+  }
+
+
+  /**
+   * Bind a manifest-declared service in another process of this APK. Returns false when the
+   * component belongs to this process or is not an installed same-APK service.
+   */
+  static boolean bindService(Intent intent, int flags, Executor executor, ServiceConnection connection) {
+    if (intent == null || connection == null) throw new IllegalArgumentException("intent and ServiceConnection are required");
+    Application app = RuntimeEnvironment.getApplication();
+    ComponentName component = intent.getComponent();
+    if (component == null) {
+      ResolveInfo resolved = app.getPackageManager().resolveService(intent, 0);
+      if (resolved == null || resolved.serviceInfo == null) return false;
+      component = new ComponentName(resolved.serviceInfo.packageName, resolved.serviceInfo.name);
+    }
+    if (!app.getPackageName().equals(component.getPackageName())) return false;
+    try {
+      app.getPackageManager().getServiceInfo(component, 0);
+      String owner = AppInfo.processExecutionPlan().processFor("service", component.getClassName());
+      String current = System.getProperty("apksim.processName", app.getPackageName());
+      if (owner.equals(current)) return false;
+      IBinder control = acquireServiceControl(owner);
+      final int token;
+      synchronized (REMOTE_SERVICE_BINDINGS) { token = nextRemoteServiceBinding++; }
+      Binder callback = new Binder() {
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int transactionFlags)
+            throws RemoteException {
+          if (code != IBinder.FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, transactionFlags);
+          data.enforceInterface(SERVICE_CALLBACK_DESCRIPTOR);
+          int event = data.readInt();
+          String flattened = data.readString();
+          IBinder service = data.readStrongBinder();
+          ComponentName name = flattened == null ? component : ComponentName.unflattenFromString(flattened);
+          Runnable deliver = () -> {
+            switch (event) {
+              case CALLBACK_CONNECTED -> connection.onServiceConnected(name, service);
+              case CALLBACK_NULL_BINDING -> connection.onNullBinding(name);
+              case CALLBACK_DISCONNECTED -> connection.onServiceDisconnected(name);
+              case CALLBACK_BINDING_DIED -> connection.onBindingDied(name);
+              default -> System.err.println("[apksim] unknown child ServiceConnection callback " + event);
+            }
+          };
+          if (executor != null) executor.execute(deliver);
+          else CALLBACK_MAIN.post(deliver);
+          return true;
+        }
+      };
+      boolean bound = ChildServiceControlBinder.bindService(control, new Intent(intent).setComponent(component),
+          flags, token, callback);
+      if (bound) {
+        synchronized (REMOTE_SERVICE_BINDINGS) {
+          REMOTE_SERVICE_BINDINGS.computeIfAbsent(connection, ignored -> new ArrayList<>())
+              .add(new RemoteServiceBinding(token, owner, control, callback));
+        }
+      }
+      return bound;
+    } catch (PackageManager.NameNotFoundException missing) {
+      return false;
+    } catch (Exception failure) {
+      throw new IllegalStateException("cannot bind same-APK Service " + component.flattenToShortString()
+          + " in process " + AppInfo.processExecutionPlan().processFor("service", component.getClassName()), failure);
+    }
+  }
+
+  /** Unbind every child-process binding owned by this ServiceConnection. */
+  static boolean unbindService(ServiceConnection connection) {
+    List<RemoteServiceBinding> bindings;
+    synchronized (REMOTE_SERVICE_BINDINGS) { bindings = REMOTE_SERVICE_BINDINGS.remove(connection); }
+    if (bindings == null || bindings.isEmpty()) return false;
+    RuntimeException failure = null;
+    for (RemoteServiceBinding binding : bindings) {
+      try {
+        ChildServiceControlBinder.unbindService(binding.control(), binding.token());
+      } catch (RemoteException | RuntimeException problem) {
+        if (failure == null) failure = new IllegalStateException("failed to unbind child Service token " + binding.token(), problem);
+        else failure.addSuppressed(problem);
+      }
+    }
+    if (failure != null) throw failure;
+    return true;
   }
 
   static IBinder acquire(ProviderRouteRegistry.Route route) {
