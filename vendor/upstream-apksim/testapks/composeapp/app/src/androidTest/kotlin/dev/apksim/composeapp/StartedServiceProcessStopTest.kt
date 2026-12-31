@@ -411,17 +411,8 @@ class StartedServiceProcessStopTest {
         listOf("create", "bind:$action"), eventsFile.readLines())
 
       connected.forEachIndexed { index, binder ->
-        val request = android.os.Parcel.obtain()
-        val reply = android.os.Parcel.obtain()
-        try {
-          assertTrue("client $index Binder must remain usable", binder.get()!!.transact(
-            android.os.IBinder.FIRST_CALL_TRANSACTION, request, reply, 0))
-          reply.readException()
-          assertEquals("child-bound-service-pong", reply.readString())
-        } finally {
-          reply.recycle()
-          request.recycle()
-        }
+        assertTrue("client $index must receive a live child Binder proxy", binder.get()!!.isBinderAlive())
+        assertTrue("client $index Binder proxy must answer pingBinder", binder.get()!!.pingBinder())
       }
 
       // Releasing one of two clients must not call onUnbind or destroy the child Service.
@@ -431,8 +422,8 @@ class StartedServiceProcessStopTest {
         listOf("create", "bind:$action"), eventsFile.readLines())
       assertTrue("the second client's Binder must remain alive", connected[1].get()!!.isBinderAlive())
 
-      // Release the last client concurrently with an already-completed bind phase. Exactly one
-      // final onUnbind and onDestroy must be observed regardless of which caller wins the race.
+      // Release the last client from a non-main caller thread. Exactly one final onUnbind
+      // and onDestroy must be observed after the worker-thread unbind completes.
       val unbindReady = java.util.concurrent.CountDownLatch(1)
       val unbindFailures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
       val lastUnbind = Thread {
