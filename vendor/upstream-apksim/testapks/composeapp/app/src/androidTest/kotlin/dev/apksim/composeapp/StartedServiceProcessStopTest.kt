@@ -340,6 +340,128 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun concurrentClientsShareChildServiceBindingUntilLastUnbind() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val eventsFile = hostDataDir.resolve("files/other-process-rebind-events").toFile()
+      eventsFile.delete()
+      val action = "dev.apksim.composeapp.CONCURRENT_SHARED_BIND"
+      val connected = listOf(
+        java.util.concurrent.atomic.AtomicReference<android.os.IBinder?>(),
+        java.util.concurrent.atomic.AtomicReference<android.os.IBinder?>()
+      )
+      val callbackErrors = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val connections = connected.mapIndexed { index, binder ->
+        object : android.content.ServiceConnection {
+          override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+            binder.set(service)
+          }
+          override fun onNullBinding(name: android.content.ComponentName) {
+            callbackErrors.add("client $index received null binding")
+          }
+          override fun onServiceDisconnected(name: android.content.ComponentName) {
+            callbackErrors.add("client $index disconnected before unbind")
+          }
+          override fun onBindingDied(name: android.content.ComponentName) {
+            callbackErrors.add("client $index binding died before unbind")
+          }
+        }
+      }
+      val ready = java.util.concurrent.CountDownLatch(connections.size)
+      val start = java.util.concurrent.CountDownLatch(1)
+      val results = java.util.concurrent.atomic.AtomicInteger(0)
+      val failures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+      val bindThreads = connections.map { connection ->
+        Thread {
+          ready.countDown()
+          try {
+            if (!start.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+              throw AssertionError("concurrent bind start gate timed out")
+            }
+            if (context.bindService(
+                Intent(context, OtherProcessRebindingService::class.java).setAction(action),
+                connection, android.content.Context.BIND_AUTO_CREATE)) {
+              results.incrementAndGet()
+            }
+          } catch (error: Throwable) {
+            failures.add(error)
+          }
+        }.apply { start() }
+      }
+      assertTrue("both bind callers must reach the start gate",
+        ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      start.countDown()
+      bindThreads.forEach { it.join(10_000) }
+      assertTrue("both concurrent bind calls must finish", bindThreads.none { it.isAlive })
+      assertTrue("both concurrent bind calls must succeed: $failures", failures.isEmpty())
+      assertEquals("both clients must be registered", connections.size, results.get())
+
+      tick(work)
+      waitFor("both clients receive the shared child Service Binder", {
+        "connected=${connected.map { it.get() != null }}; errors=$callbackErrors; events=${describe(eventsFile)}; childLogs=${childProcessLogs()}"
+      }) { connected.all { it.get() != null } }
+      assertTrue("neither client should receive an unexpected callback error: $callbackErrors",
+        callbackErrors.isEmpty())
+      assertEquals("the same Intent must instantiate and bind the child Service only once",
+        listOf("create", "bind:$action"), eventsFile.readLines())
+
+      connected.forEachIndexed { index, binder ->
+        val request = android.os.Parcel.obtain()
+        val reply = android.os.Parcel.obtain()
+        try {
+          assertTrue("client $index Binder must remain usable", binder.get()!!.transact(
+            android.os.IBinder.FIRST_CALL_TRANSACTION, request, reply, 0))
+          reply.readException()
+          assertEquals("child-bound-service-pong", reply.readString())
+        } finally {
+          reply.recycle()
+          request.recycle()
+        }
+      }
+
+      // Releasing one of two clients must not call onUnbind or destroy the child Service.
+      context.unbindService(connections[0])
+      tick(work)
+      assertEquals("one remaining client must keep the binding alive",
+        listOf("create", "bind:$action"), eventsFile.readLines())
+      assertTrue("the second client's Binder must remain alive", connected[1].get()!!.isBinderAlive())
+
+      // Release the last client concurrently with an already-completed bind phase. Exactly one
+      // final onUnbind and onDestroy must be observed regardless of which caller wins the race.
+      val unbindReady = java.util.concurrent.CountDownLatch(1)
+      val unbindFailures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+      val lastUnbind = Thread {
+        try {
+          if (!unbindReady.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+            throw AssertionError("last unbind start gate timed out")
+          }
+          context.unbindService(connections[1])
+        } catch (error: Throwable) {
+          unbindFailures.add(error)
+        }
+      }
+      lastUnbind.start()
+      unbindReady.countDown()
+      lastUnbind.join(10_000)
+      assertTrue("last unbind must finish", !lastUnbind.isAlive)
+      assertTrue("last unbind must not fail: $unbindFailures", unbindFailures.isEmpty())
+      tick(work)
+      waitFor("last client triggers one unbind and destruction", {
+        "events=${describe(eventsFile)}; childLogs=${childProcessLogs()}"
+      }) { eventsFile.isFile && eventsFile.readLines().contains("destroy") }
+      assertEquals("the shared child Service must be unbound and destroyed exactly once",
+        listOf("create", "bind:$action", "unbind:$action", "destroy"), eventsFile.readLines())
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun childControlBinderDeathNotifiesConnectedParentOnceAndAllowsUnbind() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
