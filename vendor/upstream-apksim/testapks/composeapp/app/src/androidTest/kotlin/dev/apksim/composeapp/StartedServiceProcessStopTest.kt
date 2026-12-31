@@ -210,6 +210,60 @@ class StartedServiceProcessStopTest {
 
 
   @Test
+  fun nullBindingInChildProcessDeliversOnNullBindingWithoutConnectedCallback() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val bound = hostDataDir.resolve("files/other-process-null-binding-bound").toFile()
+      val unbound = hostDataDir.resolve("files/other-process-null-binding-unbound").toFile()
+      val destroyed = hostDataDir.resolve("files/other-process-null-binding-destroyed").toFile()
+      bound.delete(); unbound.delete(); destroyed.delete()
+      val connected = java.util.concurrent.atomic.AtomicBoolean(false)
+      val nullBinding = java.util.concurrent.atomic.AtomicBoolean(false)
+      val callbackError = java.util.concurrent.atomic.AtomicReference<String?>()
+      val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          connected.set(true)
+        }
+        override fun onNullBinding(name: android.content.ComponentName) {
+          nullBinding.set(true)
+        }
+        override fun onServiceDisconnected(name: android.content.ComponentName) {
+          callbackError.set("disconnected: $name")
+        }
+        override fun onBindingDied(name: android.content.ComponentName) {
+          callbackError.set("binding died: $name")
+        }
+      }
+
+      assertTrue("child null-binding Service must accept BIND_AUTO_CREATE",
+        context.bindService(Intent(context, OtherProcessNullBindingService::class.java),
+          connection, android.content.Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("remote onNullBinding callback", {
+        "bound=${describe(bound)}; nullBinding=${nullBinding.get()}; connected=${connected.get()}; " +
+          "callbackError=${callbackError.get()}; childLogs=${childProcessLogs()}"
+      }) { bound.isFile && nullBinding.get() }
+      assertTrue("a null-binding Service must never deliver onServiceConnected", !connected.get())
+      assertEquals("bound", bound.readText())
+
+      context.unbindService(connection)
+      tick(work)
+      waitFor("null-binding Service unbind and destroy", {
+        "unbound=${describe(unbound)}; destroyed=${describe(destroyed)}; childLogs=${childProcessLogs()}"
+      }) { unbound.isFile && destroyed.isFile }
+      assertEquals("unbound", unbound.readText())
+      assertEquals("destroyed", destroyed.readText())
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun deadParentCallbackReleasesChildOwnedServiceBinding() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
