@@ -402,6 +402,176 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun realChildProcessExitNotifiesParentAndNextBindUsesFreshGeneration() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }.invoke(session)
+      val coordinatorType = coordinator.javaClass
+      val statusMethod = coordinatorType.getMethod("status", String::class.java)
+      val processName = app.packageName + ":other"
+      val firstStatus = statusMethod.invoke(coordinator, processName)
+      val firstGeneration = firstStatus.javaClass.getMethod("generation").invoke(firstStatus) as Long
+      val firstPid = firstStatus.javaClass.getMethod("pid").invoke(firstStatus) as Long
+      assertTrue("first child generation must be READY", firstPid > 0)
+
+      val firstConnected = java.util.concurrent.atomic.AtomicBoolean(false)
+      val firstServiceBinder = java.util.concurrent.atomic.AtomicReference<android.os.IBinder?>()
+      val firstDisconnected = java.util.concurrent.atomic.AtomicInteger(0)
+      val firstBindingDied = java.util.concurrent.atomic.AtomicInteger(0)
+      val firstEvents = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val firstConnection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          firstConnected.set(true)
+          firstServiceBinder.set(service)
+          firstEvents.add("connected")
+        }
+        override fun onNullBinding(name: android.content.ComponentName) { throw AssertionError("unexpected null binding") }
+        override fun onServiceDisconnected(name: android.content.ComponentName) {
+          firstDisconnected.incrementAndGet()
+          firstEvents.add("disconnected")
+        }
+        override fun onBindingDied(name: android.content.ComponentName) {
+          firstBindingDied.incrementAndGet()
+          firstEvents.add("bindingDied")
+        }
+      }
+      assertTrue(context.bindService(Intent(context, OtherProcessBoundService::class.java),
+        firstConnection, android.content.Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("first generation Service connected", {
+        "connected=${firstConnected.get()}; pid=$firstPid; generation=$firstGeneration; childLogs=${childProcessLogs()}"
+      }) { firstConnected.get() }
+
+      // Stop the actual supervised child JVM. Its onExit hook must invalidate the generation,
+      // and the RemoteBinders connection must report death to the parent-side ServiceConnection.
+      val slots = coordinatorType.getDeclaredField("slots").apply { isAccessible = true }
+        .get(coordinator) as Map<*, *>
+      val slot = slots[processName]!!
+      val child = slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
+      waitFor("actual child JVM exit callbacks", {
+        "disconnected=${firstDisconnected.get()}; bindingDied=${firstBindingDied.get()}; status=${statusMethod.invoke(coordinator, processName)}; childLogs=${childProcessLogs()}"
+      }) { firstDisconnected.get() == 1 && firstBindingDied.get() == 1 }
+
+      val crashed = statusMethod.invoke(coordinator, processName)
+      assertEquals("CRASHED", crashed.javaClass.getMethod("state").invoke(crashed).toString())
+      val staleBinder = firstServiceBinder.get() ?: throw AssertionError("first generation did not expose a Service Binder")
+      assertTrue("old generation Service Binder must be invalidated after child JVM exit",
+        !staleBinder.isBinderAlive() && !staleBinder.pingBinder())
+      context.unbindService(firstConnection)
+
+      val secondConnected = java.util.concurrent.atomic.AtomicBoolean(false)
+      val secondConnection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          secondConnected.set(true)
+          val request = android.os.Parcel.obtain()
+          val reply = android.os.Parcel.obtain()
+          try {
+            assertTrue("fresh-generation Binder must transact", service.transact(
+              android.os.IBinder.FIRST_CALL_TRANSACTION, request, reply, 0))
+            reply.readException()
+            assertEquals("child-bound-service-pong", reply.readString())
+          } finally {
+            reply.recycle()
+            request.recycle()
+          }
+        }
+        override fun onNullBinding(name: android.content.ComponentName) { throw AssertionError("fresh generation returned null binding") }
+        override fun onServiceDisconnected(name: android.content.ComponentName) { throw AssertionError("fresh generation disconnected unexpectedly") }
+        override fun onBindingDied(name: android.content.ComponentName) { throw AssertionError("fresh generation binding died unexpectedly") }
+      }
+      assertTrue("a later bind must start a fresh child generation",
+        context.bindService(Intent(context, OtherProcessBoundService::class.java),
+          secondConnection, android.content.Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("fresh generation Service connected", {
+        "connected=${secondConnected.get()}; status=${statusMethod.invoke(coordinator, processName)}; childLogs=${childProcessLogs()}"
+      }) { secondConnected.get() }
+
+      val secondStatus = statusMethod.invoke(coordinator, processName)
+      val secondGeneration = secondStatus.javaClass.getMethod("generation").invoke(secondStatus) as Long
+      val secondPid = secondStatus.javaClass.getMethod("pid").invoke(secondStatus) as Long
+      assertTrue("replacement generation must strictly increase ($firstGeneration -> $secondGeneration)",
+        secondGeneration > firstGeneration)
+      assertTrue("replacement child must have a different OS PID ($firstPid -> $secondPid)",
+        secondPid > 0 && secondPid != firstPid)
+      assertEquals("old generation death callback must be delivered once", 1, firstDisconnected.get())
+      assertEquals("old generation binding-death callback must be delivered once", 1, firstBindingDied.get())
+
+      context.unbindService(secondConnection)
+      tick(work)
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
+  fun childExitBeforeFirstQueuedConnectionCallbackSuppressesStaleCallbackAndAllowsUnbind() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }.invoke(session)
+      val processName = app.packageName + ":other"
+      val queued = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+      val delivered = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          delivered.add("connected")
+        }
+        override fun onNullBinding(name: android.content.ComponentName) { delivered.add("null") }
+        override fun onServiceDisconnected(name: android.content.ComponentName) { delivered.add("disconnected") }
+        override fun onBindingDied(name: android.content.ComponentName) { delivered.add("bindingDied") }
+      }
+      val bind = processes.getDeclaredMethod(
+        "bindService", Intent::class.java, Int::class.javaPrimitiveType,
+        java.util.concurrent.Executor::class.java, android.content.ServiceConnection::class.java
+      ).apply { isAccessible = true }
+      assertTrue("child bind must be accepted",
+        bind.invoke(null, Intent(context, OtherProcessBoundService::class.java),
+          android.content.Context.BIND_AUTO_CREATE, java.util.concurrent.Executor { queued.add(it) }, connection) as Boolean)
+      tick(work)
+      waitFor("connection callback queued but not delivered", {
+        "queued=${queued.size}; delivered=$delivered; childLogs=${childProcessLogs()}"
+      }) { queued.isNotEmpty() }
+
+      val slots = coordinator.javaClass.getDeclaredField("slots").apply { isAccessible = true }
+        .get(coordinator) as Map<*, *>
+      val slot = slots[processName]!!
+      val child = slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
+      waitFor("child exit observed before callback delivery", {
+        "status=${coordinator.javaClass.getMethod("status", String::class.java).invoke(coordinator, processName)}; queued=${queued.size}"
+      }) {
+        coordinator.javaClass.getMethod("status", String::class.java).invoke(coordinator, processName)
+          .let { it.javaClass.getMethod("state").invoke(it).toString() == "CRASHED" }
+      }
+
+      // The callback was accepted by the Binder transport but had not reached the app's
+      // Executor. Child death must invalidate it before it can deliver a stale Binder.
+      while (true) (queued.poll() ?: break).run()
+      assertTrue("no connection or death callback may be delivered after pre-connect death", delivered.isEmpty())
+      val unbind = processes.getDeclaredMethod("unbindService", android.content.ServiceConnection::class.java)
+        .apply { isAccessible = true }
+      assertTrue("caller must still be able to discharge unbind after pre-connect death",
+        unbind.invoke(null, connection) as Boolean)
+      assertTrue("binding registry must be empty after unbind",
+        !(processes.getDeclaredField("REMOTE_SERVICE_BINDINGS").apply { isAccessible = true }
+          .get(null) as Map<*, *>).containsKey(connection))
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun deadParentCallbackReleasesChildOwnedServiceBinding() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
