@@ -207,18 +207,28 @@ final class LocalProviderProcesses {
           String flattened = data.readString();
           IBinder service = data.readStrongBinder();
           ComponentName name = flattened == null ? target : ComponentName.unflattenFromString(flattened);
-          if (ended.get()) return true;
-          if (event == CALLBACK_CONNECTED) connected.set(true);
-          else if (event == CALLBACK_DISCONNECTED || event == CALLBACK_BINDING_DIED
-              || event == CALLBACK_NULL_BINDING) connected.set(false);
           Runnable deliver = () -> {
-            if (ended.get()) return;
-            switch (event) {
-              case CALLBACK_CONNECTED -> connection.onServiceConnected(name, service);
-              case CALLBACK_NULL_BINDING -> connection.onNullBinding(name);
-              case CALLBACK_DISCONNECTED -> connection.onServiceDisconnected(name);
-              case CALLBACK_BINDING_DIED -> connection.onBindingDied(name);
-              default -> System.err.println("[apksim] unknown child ServiceConnection callback " + event);
+            synchronized (connected) {
+              if (ended.get()) return;
+              switch (event) {
+                case CALLBACK_CONNECTED -> {
+                  connected.set(true);
+                  connection.onServiceConnected(name, service);
+                }
+                case CALLBACK_NULL_BINDING -> {
+                  connected.set(false);
+                  connection.onNullBinding(name);
+                }
+                case CALLBACK_DISCONNECTED -> {
+                  connected.set(false);
+                  connection.onServiceDisconnected(name);
+                }
+                case CALLBACK_BINDING_DIED -> {
+                  connected.set(false);
+                  connection.onBindingDied(name);
+                }
+                default -> System.err.println("[apksim] unknown child ServiceConnection callback " + event);
+              }
             }
           };
           if (executor != null) executor.execute(deliver);
@@ -227,8 +237,12 @@ final class LocalProviderProcesses {
         }
       };
       IBinder.DeathRecipient deathRecipient = () -> {
-        if (!ended.compareAndSet(false, true)) return;
-        if (connected.getAndSet(false)) {
+        boolean wasConnected;
+        synchronized (connected) {
+          if (!ended.compareAndSet(false, true)) return;
+          wasConnected = connected.getAndSet(false);
+        }
+        if (wasConnected) {
           Runnable died = () -> {
             connection.onServiceDisconnected(target);
             connection.onBindingDied(target);
@@ -281,7 +295,10 @@ final class LocalProviderProcesses {
     for (RemoteServiceBinding binding : bindings) {
       // Forget callbacks before asking the child to unbind: an already queued callback
       // must not arrive after the application has completed unbindService.
-      binding.ended().set(true);
+      synchronized (binding.connected()) {
+        binding.ended().set(true);
+        binding.connected().set(false);
+      }
       binding.control().unlinkToDeath(binding.deathRecipient(), 0);
       if (!binding.control().isBinderAlive()) continue; // child death already ended this binding
       try {
