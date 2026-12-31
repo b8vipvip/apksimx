@@ -230,8 +230,10 @@ public final class BoundServices {
       }
       record.started = true;
       record.startIntent = new Intent(intent).setComponent(name);
+      int startId = ++record.nextStartId;
       Service service = record.controller.get();
-      service.onStartCommand(new Intent(record.startIntent), 0, ++record.nextStartId);
+      BackgroundWork.recordStartId(service, startId);
+      record.controller.withIntent(new Intent(record.startIntent)).startCommand(0, startId);
       // A non-auto-create binding may have been waiting for a service started by this call.
       settle(record);
       return null;
@@ -326,6 +328,8 @@ public final class BoundServices {
       }
     }
     Service s = r.controller.get();
+    // stopSelf()/stopSelfResult() clear the started reference, not live bindings.
+    if (r.started && org.robolectric.Shadows.shadowOf(s).isStoppedBySelf()) r.started = false;
     for (Binding b : r.bindings.values()) {
       if (!b.conns.isEmpty() && !b.bound) {
         if (!b.received) {
@@ -358,6 +362,7 @@ public final class BoundServices {
     for (Binding b : r.bindings.values()) {
       if (b.bound) s.onUnbind(b.intent);
     }
+    BackgroundWork.forgetStartId(r.controller.get());
     r.controller.destroy();
     SystemLimits.destroyed(r.controller.get());
     r.controller = null;
@@ -370,6 +375,26 @@ public final class BoundServices {
     }
     r.bindings.clear();
     records.remove(r.name);
+  }
+
+  /** Reconcile services stopped by their own stopSelf()/stopSelfResult() call. */
+  void reconcileStartedServices() {
+    runOnMain(() -> {
+      for (Record record : new ArrayList<>(records.values())) {
+        if (record.started && record.controller != null
+            && org.robolectric.Shadows.shadowOf(record.controller.get()).isStoppedBySelf()) {
+          record.started = false;
+          settle(record);
+        }
+      }
+      return null;
+    });
+  }
+
+  /** Names of live started services for the diagnostic command. */
+  List<String> startedServiceNames() {
+    return runOnMain(() -> records.values().stream().filter(r -> r.started)
+        .map(r -> r.name.getClassName()).sorted().toList());
   }
 
   private void deliver(Conn c, ComponentName name, IBinder binder) {
