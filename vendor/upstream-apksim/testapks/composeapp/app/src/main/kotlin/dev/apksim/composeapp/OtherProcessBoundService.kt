@@ -1,0 +1,35 @@
+package dev.apksim.composeapp
+
+import android.app.Service
+import android.content.Intent
+import android.os.Binder
+import android.os.IBinder
+import android.os.Parcel
+import java.io.File
+
+/** Manifest-owned :other-process service used to verify a Binder really crosses the child JVM boundary. */
+class OtherProcessBoundService : Service() {
+  private val binder = object : Binder() {
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+      if (code != IBinder.FIRST_CALL_TRANSACTION || reply == null) return super.onTransact(code, data, reply, flags)
+      reply.writeNoException()
+      reply.writeString("child-bound-service-pong")
+      return true
+    }
+  }
+
+  override fun onBind(intent: Intent?): IBinder {
+    File(filesDir, "other-process-bound-service-bound").writeText("bound")
+    return binder
+  }
+
+  override fun onUnbind(intent: Intent?): Boolean {
+    File(filesDir, "other-process-bound-service-unbound").writeText("unbound")
+    return false
+  }
+
+  override fun onDestroy() {
+    File(filesDir, "other-process-bound-service-destroyed").writeText("destroyed")
+    super.onDestroy()
+  }
+}
