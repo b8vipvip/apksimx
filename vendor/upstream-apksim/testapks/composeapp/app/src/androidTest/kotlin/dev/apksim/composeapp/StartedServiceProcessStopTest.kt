@@ -324,7 +324,7 @@ class StartedServiceProcessStopTest {
           "destroyed=${describe(destroyed)}; unbound=${describe(unbound)}; childLogs=${childProcessLogs()}",
         !destroyed.exists()
       )
-      assertTrue("the binding must remain connected after stopService", connected.get()?.isBinderAlive == true)
+      assertTrue("the binding must remain connected after stopService", connected.get()?.isBinderAlive() == true)
 
       context.unbindService(connection)
       tick(work)
