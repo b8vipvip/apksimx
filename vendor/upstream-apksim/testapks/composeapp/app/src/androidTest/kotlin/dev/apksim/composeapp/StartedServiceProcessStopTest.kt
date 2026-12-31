@@ -443,7 +443,7 @@ class StartedServiceProcessStopTest {
         .get(coordinator) as Map<*, *>
       val slot = slots[processName]!!
       val child = slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
-      child.javaClass.getDeclaredMethod("stop").invoke(child)
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
       waitFor("actual child JVM exit callbacks", {
         "disconnected=${firstDisconnected.get()}; bindingDied=${firstBindingDied.get()}; status=${statusMethod.invoke(coordinator, processName)}; childLogs=${childProcessLogs()}"
       }) { firstDisconnected.get() == 1 && firstBindingDied.get() == 1 }
