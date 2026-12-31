@@ -269,23 +269,23 @@ final class LocalProviderProcesses {
         }
       };
       IBinder.DeathRecipient deathRecipient = () -> {
-        boolean wasConnected;
+        boolean notifyDisconnected;
+        boolean notifyBindingDied;
         synchronized (callbackState) {
           if (!ended.compareAndSet(false, true)) return;
-          wasConnected = callbackState.connected && !callbackState.bindingDied;
-          if (wasConnected) {
-            callbackState.disconnected = true;
-            callbackState.bindingDied = true;
-            callbackState.binder = null;
-          }
+          notifyDisconnected = callbackState.connected && !callbackState.disconnected;
+          notifyBindingDied = callbackState.connected && !callbackState.bindingDied;
+          if (notifyDisconnected) callbackState.disconnected = true;
+          if (notifyBindingDied) callbackState.bindingDied = true;
+          if (notifyDisconnected || notifyBindingDied) callbackState.binder = null;
           connected.set(false);
         }
-        if (wasConnected) {
+        if (notifyDisconnected || notifyBindingDied) {
           Runnable died = () -> {
             synchronized (callbackState) {
               if (cancelled.get() || callbackState.cancelled.get()) return;
-              connection.onServiceDisconnected(target);
-              connection.onBindingDied(target);
+              if (notifyDisconnected) connection.onServiceDisconnected(target);
+              if (notifyBindingDied) connection.onBindingDied(target);
             }
           };
           if (executor != null) executor.execute(died);
