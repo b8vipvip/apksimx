@@ -50,6 +50,50 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun childStartCommandReturnsActualStartModeAndStartIdToParent() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val component = ComponentName(context, OtherProcessBoundService::class.java)
+      val processName = context.packageManager.getServiceInfo(component, 0).processName
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val control = processes.getDeclaredMethod("acquireServiceControl", String::class.java)
+        .apply { isAccessible = true }.invoke(null, processName) as IBinder
+      val controlType = Class.forName("dev.apksim.ChildServiceControlBinder")
+      val start = controlType.getMethod("startService", IBinder::class.java, Intent::class.java)
+      val stop = controlType.getMethod("stopService", IBinder::class.java, Intent::class.java)
+      val modes = listOf(Service.START_NOT_STICKY, Service.START_STICKY, Service.START_REDELIVER_INTENT)
+      val modeFile = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val modeLog = modeFile.resolve("files/other-process-bound-service-start-modes").toFile()
+      modeLog.delete()
+
+      modes.forEachIndexed { index, expectedMode ->
+        val intent = Intent(context, OtherProcessBoundService::class.java)
+          .putExtra("requestedStartMode", expectedMode)
+          .putExtra("marker", "mode-$expectedMode")
+        val result = start.invoke(null, control, intent)
+        assertEquals("the child must return the Service's onStartCommand mode", expectedMode,
+          result.javaClass.getMethod("startMode").invoke(result) as Int)
+        assertEquals("start IDs must remain monotonic across different return modes", index + 1,
+          result.javaClass.getMethod("startId").invoke(result) as Int)
+      }
+
+      assertEquals(
+        "the child Service must have received every start mode in order",
+        modes.mapIndexed { index, mode -> "${index + 1}|$mode" },
+        modeLog.readLines()
+      )
+      assertTrue("stopService must clear the started reference",
+        stop.invoke(null, control, Intent(context, OtherProcessBoundService::class.java)) as Boolean)
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun startedServiceStartIdsIncreaseAndStopDestroysTheChildInstance() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
