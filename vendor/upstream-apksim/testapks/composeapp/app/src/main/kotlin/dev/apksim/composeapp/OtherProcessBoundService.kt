@@ -32,7 +32,9 @@ class OtherProcessBoundService : Service() {
     File(filesDir, "other-process-bound-service-started").appendText(
       "${intent?.getStringExtra("marker") ?: "missing"}|$startId\n"
     )
-    return START_NOT_STICKY
+    val requestedMode = intent?.getIntExtra("requestedStartMode", START_NOT_STICKY) ?: START_NOT_STICKY
+    File(filesDir, "other-process-bound-service-start-modes").appendText("$startId|$requestedMode\n")
+    return requestedMode
   }
 
   override fun onUnbind(intent: Intent?): Boolean {
