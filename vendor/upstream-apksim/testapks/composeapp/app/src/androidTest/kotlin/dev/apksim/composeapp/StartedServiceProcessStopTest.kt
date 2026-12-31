@@ -420,12 +420,14 @@ class StartedServiceProcessStopTest {
       assertTrue("first child generation must be READY", firstPid > 0)
 
       val firstConnected = java.util.concurrent.atomic.AtomicBoolean(false)
+      val firstServiceBinder = java.util.concurrent.atomic.AtomicReference<android.os.IBinder?>()
       val firstDisconnected = java.util.concurrent.atomic.AtomicInteger(0)
       val firstBindingDied = java.util.concurrent.atomic.AtomicInteger(0)
       val firstEvents = java.util.concurrent.CopyOnWriteArrayList<String>()
       val firstConnection = object : android.content.ServiceConnection {
         override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
           firstConnected.set(true)
+          firstServiceBinder.set(service)
           firstEvents.add("connected")
         }
         override fun onNullBinding(name: android.content.ComponentName) { throw AssertionError("unexpected null binding") }
@@ -458,6 +460,9 @@ class StartedServiceProcessStopTest {
 
       val crashed = statusMethod.invoke(coordinator, processName)
       assertEquals("CRASHED", crashed.javaClass.getMethod("state").invoke(crashed).toString())
+      val staleBinder = firstServiceBinder.get() ?: throw AssertionError("first generation did not expose a Service Binder")
+      assertTrue("old generation Service Binder must be invalidated after child JVM exit",
+        !staleBinder.isBinderAlive() && !staleBinder.pingBinder())
       context.unbindService(firstConnection)
 
       val secondConnected = java.util.concurrent.atomic.AtomicBoolean(false)
