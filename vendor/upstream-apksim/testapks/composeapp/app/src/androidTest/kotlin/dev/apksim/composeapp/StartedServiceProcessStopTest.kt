@@ -264,6 +264,82 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun childProcessServiceRebindsAfterLastClientForAnIntentUnbinds() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val eventsFile = hostDataDir.resolve("files/other-process-rebind-events").toFile()
+      eventsFile.delete()
+      val actionA = "dev.apksim.composeapp.REBIND_A"
+      val actionB = "dev.apksim.composeapp.REBIND_KEEPALIVE"
+      val connectedA = java.util.concurrent.atomic.AtomicBoolean(false)
+      val connectedB = java.util.concurrent.atomic.AtomicBoolean(false)
+      val reconnectedA = java.util.concurrent.atomic.AtomicBoolean(false)
+      fun connection(connected: java.util.concurrent.atomic.AtomicBoolean) =
+        object : android.content.ServiceConnection {
+          override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+            connected.set(true)
+          }
+          override fun onNullBinding(name: android.content.ComponentName) {
+            throw AssertionError("rebind fixture unexpectedly returned a null Binder")
+          }
+          override fun onServiceDisconnected(name: android.content.ComponentName) {}
+          override fun onBindingDied(name: android.content.ComponentName) {
+            throw AssertionError("rebind fixture binding unexpectedly died")
+          }
+        }
+      val firstA = connection(connectedA)
+      val keeper = connection(connectedB)
+      assertTrue("first child binding must be accepted",
+        context.bindService(Intent(context, OtherProcessRebindingService::class.java).setAction(actionA),
+          firstA, android.content.Context.BIND_AUTO_CREATE))
+      assertTrue("second intent binding must keep the same child Service alive",
+        context.bindService(Intent(context, OtherProcessRebindingService::class.java).setAction(actionB),
+          keeper, android.content.Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("initial child Service bindings", {
+        "events=${describe(eventsFile)}; connectedA=${connectedA.get()}; connectedB=${connectedB.get()}; childLogs=${childProcessLogs()}"
+      }) { connectedA.get() && connectedB.get() && eventsFile.isFile }
+
+      context.unbindService(firstA)
+      tick(work)
+      waitFor("first intent onUnbind(true)", {
+        "events=${describe(eventsFile)}; childLogs=${childProcessLogs()}"
+      }) { eventsFile.isFile && eventsFile.readLines().contains("unbind:$actionA") }
+      assertTrue("keeper intent must prevent premature Service destruction",
+        !eventsFile.readLines().contains("destroy"))
+
+      val secondA = connection(reconnectedA)
+      assertTrue("rebinding the original intent must be accepted",
+        context.bindService(Intent(context, OtherProcessRebindingService::class.java).setAction(actionA),
+          secondA, android.content.Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("child Service onRebind callback", {
+        "events=${describe(eventsFile)}; reconnectedA=${reconnectedA.get()}; childLogs=${childProcessLogs()}"
+      }) { reconnectedA.get() && eventsFile.readLines().contains("rebind:$actionA") }
+
+      context.unbindService(secondA)
+      context.unbindService(keeper)
+      tick(work)
+      waitFor("final child Service destruction", {
+        "events=${describe(eventsFile)}; childLogs=${childProcessLogs()}"
+      }) { eventsFile.isFile && eventsFile.readLines().contains("destroy") }
+      val events = eventsFile.readLines()
+      assertEquals(
+        listOf("create", "bind:$actionA", "bind:$actionB", "unbind:$actionA",
+          "rebind:$actionA", "unbind:$actionA", "unbind:$actionB", "destroy"),
+        events
+      )
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun deadParentCallbackReleasesChildOwnedServiceBinding() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
