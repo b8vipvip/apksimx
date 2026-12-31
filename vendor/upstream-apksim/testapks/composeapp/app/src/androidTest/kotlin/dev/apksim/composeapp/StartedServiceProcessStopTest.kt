@@ -9,7 +9,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Shadows.shadowOf
 
 /** stopService must be delivered to the child JVM that owns the started Service instance. */
 @RunWith(AndroidJUnit4::class)
@@ -270,16 +269,33 @@ class StartedServiceProcessStopTest {
     Thread(task, "apksim-test-binder-worker").start()
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val mainLooper = android.os.Looper.getMainLooper()
-    // Use Robolectric's actual scheduler directly. Instrumentation idle barriers may
-    // run before Handler.post(task), leaving the child-side attach queued indefinitely.
-    val scheduler = shadowOf(mainLooper)
+    // Robolectric is supplied by the host-side harness, not the Android test APK's
+    // compile classpath. Resolve it through the harness classloaders at runtime.
+    val loaders = listOfNotNull(
+      Thread.currentThread().contextClassLoader,
+      mainLooper.javaClass.classLoader,
+      javaClass.classLoader,
+      ClassLoader.getSystemClassLoader()
+    ).distinct()
+    val shadows = loaders.asSequence().mapNotNull { loader ->
+      try { Class.forName("org.robolectric.Shadows", true, loader) }
+      catch (_: ClassNotFoundException) { null }
+    }.firstOrNull() ?: throw IllegalStateException("Robolectric Shadows is unavailable to the test harness")
+    val shadowOf = shadows.methods.firstOrNull {
+      it.name == "shadowOf" && it.parameterCount == 1
+        && it.parameterTypes[0].name == "android.os.Looper"
+    } ?: throw IllegalStateException("Robolectric Shadows.shadowOf(Looper) is unavailable")
+    val scheduler = shadowOf.invoke(null, mainLooper)
+    val idle = scheduler.javaClass.methods.firstOrNull {
+      it.name == "idle" && it.parameterCount == 0
+    } ?: throw IllegalStateException("Robolectric main-looper scheduler has no idle()")
     val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
     while (!task.isDone && System.nanoTime() < deadline) {
-      scheduler.idle()
+      idle.invoke(scheduler)
       instrumentation.waitForIdleSync()
       Thread.sleep(5)
     }
-    scheduler.idle()
+    idle.invoke(scheduler)
     instrumentation.waitForIdleSync()
     assertTrue("worker must finish after child main-looper dispatch", task.isDone)
     return task.get(1, java.util.concurrent.TimeUnit.SECONDS)
