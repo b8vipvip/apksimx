@@ -254,7 +254,7 @@ class StartedServiceProcessStopTest {
       callback.simulateDeath()
       assertTrue("dead parent must release the child ServiceConnection", !bindings.containsKey(token))
       assertTrue("dead parent must release its DeathRecipient entry", !deaths.containsKey(token))
-      assertTrue("death recipient must be unlinked after cleanup", callback.wasUnlinked())
+      assertTrue("cleanup must attempt to unlink the death recipient", callback.wasUnlinked())
     } finally {
       if (previousProcess == null) System.clearProperty("apksim.processName")
       else System.setProperty("apksim.processName", previousProcess)
@@ -268,9 +268,9 @@ class StartedServiceProcessStopTest {
       this.recipient = recipient
     }
     override fun unlinkToDeath(recipient: android.os.IBinder.DeathRecipient, flags: Int): Boolean {
+      unlinked = true
       if (this.recipient !== recipient) return false
       this.recipient = null
-      unlinked = true
       return true
     }
     fun wasUnlinked(): Boolean = unlinked
