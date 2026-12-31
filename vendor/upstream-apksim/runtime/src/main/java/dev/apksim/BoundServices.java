@@ -33,13 +33,14 @@ import org.robolectric.android.controller.ServiceController;
  * Unbinding never calls onServiceDisconnected on the connection unbound; the last connection of an intent gets the
  * service onUnbind (onRebind on the next bind if it returned true), and with no BIND_AUTO_CREATE connection left the
  * service is destroyed: connections still bound without the flag then get onServiceDisconnected and onBindingDied, as
- * for a service brought down on a device, and are not connected again. Service code and callbacks run from
- * the main looper, after bindService returns, as on a device.
+ * for a service brought down on a device, and are not connected again. Started and bound references share one
+ * controller per manifest component; onStartCommand is delivered to that instance and it is destroyed only after
+ * both the started reference and auto-create bindings have ended. Service code and callbacks run from the main looper.
  *
  * <p>Left to Robolectric: services outside the app's package or not in its manifest (Play Services, other apps), and
  * intents a test registered a binder for or declared unbindable through ShadowApplication (BackgroundWork.bindable
- * registers the FCM service that way). A bound service is not the instance startService runs (BackgroundWork), and
- * a service with android:process runs in this process with its own binder, not a proxy.
+ * registers the FCM service that way). A service with android:process is owned by its child process and reached
+ * through its Service control Binder, not instantiated in the caller process.
  */
 public final class BoundServices {
   private static BoundServices current;
