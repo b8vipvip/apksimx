@@ -491,7 +491,8 @@ class StartedServiceProcessStopTest {
       waitFor("shared ServiceConnection callback", {
         "connectedCount=${connectedCount.get()}; events=${describe(eventsFile)}; childLogs=${childProcessLogs()}"
       }) { connectedCount.get() >= 1 && eventsFile.isFile }
-      Thread.sleep(100)
+      Thread.sleep(100) // let the second child callback reach the parent callback queue
+      InstrumentationRegistry.getInstrumentation().runOnMainSync { } // drain callbacks queued before this barrier
       assertEquals("one ServiceConnection must not receive duplicate onServiceConnected for the same Binder",
         1, connectedCount.get())
       assertTrue("no unexpected callbacks: $callbackErrors", callbackErrors.isEmpty())
