@@ -10,6 +10,7 @@ import android.app.ActivityThread;
 import android.app.Application;
 import android.app.Service;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -20,6 +21,7 @@ import android.os.UserHandle;
 import java.lang.reflect.Field;
 import java.util.List;
 import java.util.function.Function;
+import dev.apksim.BoundServices;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -65,6 +67,46 @@ public class ShadowContextWrapper {
         if (before == null) REGISTERING.remove();
         else REGISTERING.set(before);
       }
+    }
+  }
+
+  /**
+   * Manifest-owned Services use BoundServices for both start and bind, so a Service started
+   * before or after a bind has one controller and one Android-like lifetime.
+   */
+  @Implementation
+  protected ComponentName startService(Intent service) {
+    if (BoundServices.handles(realContextWrapper, service)) {
+      return BoundServices.startService(realContextWrapper, service);
+    }
+    try {
+      return ((Context) BASE.get(realContextWrapper)).startService(service);
+    } catch (IllegalAccessException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  @Implementation
+  protected ComponentName startForegroundService(Intent service) {
+    if (BoundServices.handles(realContextWrapper, service)) {
+      return BoundServices.startService(realContextWrapper, service);
+    }
+    try {
+      return ((Context) BASE.get(realContextWrapper)).startForegroundService(service);
+    } catch (IllegalAccessException failure) {
+      throw new AssertionError(failure);
+    }
+  }
+
+  @Implementation
+  protected boolean stopService(Intent service) {
+    if (BoundServices.handles(realContextWrapper, service)) {
+      return BoundServices.stopService(realContextWrapper, service);
+    }
+    try {
+      return ((Context) BASE.get(realContextWrapper)).stopService(service);
+    } catch (IllegalAccessException failure) {
+      throw new AssertionError(failure);
     }
   }
 
