@@ -217,12 +217,6 @@ class StartedServiceProcessStopTest {
       .getDeclaredMethod("usePersistentDataDir", Application::class.java)
       .apply { isAccessible = true }
       .invoke(null, app)
-    val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
-      .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
-    val bound = hostDataDir.resolve("files/other-process-bound-service-bound").toFile()
-    val unbound = hostDataDir.resolve("files/other-process-bound-service-unbound").toFile()
-    val destroyed = hostDataDir.resolve("files/other-process-bound-service-destroyed").toFile()
-    bound.delete(); unbound.delete(); destroyed.delete()
 
     val processName = app.packageName + ":other"
     val previousProcess = System.getProperty("apksim.processName")
@@ -240,77 +234,46 @@ class StartedServiceProcessStopTest {
         Int::class.javaPrimitiveType, android.os.IBinder::class.java
       ).apply { isAccessible = true }
       val callback = DeathTrackingBinder()
+      val token = 991
 
-      val accepted = invokeOffMainAndPumpMain {
+      assertTrue("child-owned bind must be accepted",
         bind.invoke(childControl, Intent(context, OtherProcessBoundService::class.java),
-          android.content.Context.BIND_AUTO_CREATE, 991, callback) as Boolean
-      }
-      assertTrue("child-owned bind must be accepted", accepted)
-      waitFor("child-side Service onBind before simulated parent death", {
-        "bound=${describe(bound)}; unbound=${describe(unbound)}"
-      }) { bound.isFile }
+          android.content.Context.BIND_AUTO_CREATE, token, callback) as Boolean)
 
-      // Binder death arrives on a Binder thread on Android. Keep the test thread pumping
-      // the Host main looper while the death recipient marshals unbind back to it.
-      invokeOffMainAndPumpMain { callback.simulateDeath() }
-      waitFor("child-side unbind and destruction after parent callback death", {
-        "bound=${describe(bound)}; unbound=${describe(unbound)}; destroyed=${describe(destroyed)}"
-      }) { unbound.isFile && destroyed.isFile }
-      assertEquals("unbound", unbound.readText())
-      assertEquals("destroyed", destroyed.readText())
+      val bindings = binderType.getDeclaredField("BINDINGS").apply { isAccessible = true }
+        .get(null) as MutableMap<*, *>
+      val deaths = binderType.getDeclaredField("BINDING_DEATHS").apply { isAccessible = true }
+        .get(null) as MutableMap<*, *>
+      assertTrue("accepted child binding must be tracked", bindings.containsKey(token))
+      assertTrue("parent callback death recipient must be registered", deaths.containsKey(token))
+
+      // Simulate Binder's death notification. The production death recipient must remove
+      // both registries and unlink itself; BoundServices.unbind is then responsible for
+      // dropping any attached connection. The adjacent integration test verifies that
+      // BoundServices attach/unbind invokes the Service lifecycle callbacks.
+      callback.simulateDeath()
+      assertTrue("dead parent must release the child ServiceConnection", !bindings.containsKey(token))
+      assertTrue("dead parent must release its DeathRecipient entry", !deaths.containsKey(token))
+      assertTrue("death recipient must be unlinked after cleanup", callback.wasUnlinked())
     } finally {
       if (previousProcess == null) System.clearProperty("apksim.processName")
       else System.setProperty("apksim.processName", previousProcess)
     }
   }
 
-  private fun <T> invokeOffMainAndPumpMain(action: () -> T): T {
-    val task = java.util.concurrent.FutureTask<T> { action() }
-    Thread(task, "apksim-test-binder-worker").start()
-    val instrumentation = InstrumentationRegistry.getInstrumentation()
-    val mainLooper = android.os.Looper.getMainLooper()
-    // Robolectric is supplied by the host-side harness, not the Android test APK's
-    // compile classpath. Resolve it through the harness classloaders at runtime.
-    val loaders = listOfNotNull(
-      Thread.currentThread().contextClassLoader,
-      mainLooper.javaClass.classLoader,
-      javaClass.classLoader,
-      ClassLoader.getSystemClassLoader()
-    ).distinct()
-    val shadows = loaders.asSequence().mapNotNull { loader ->
-      try { Class.forName("org.robolectric.Shadows", true, loader) }
-      catch (_: ClassNotFoundException) { null }
-    }.firstOrNull() ?: throw IllegalStateException("Robolectric Shadows is unavailable to the test harness")
-    val shadowOf = shadows.methods.firstOrNull {
-      it.name == "shadowOf" && it.parameterCount == 1
-        && it.parameterTypes[0].name == "android.os.Looper"
-    } ?: throw IllegalStateException("Robolectric Shadows.shadowOf(Looper) is unavailable")
-    val scheduler = shadowOf.invoke(null, mainLooper)
-    val idle = scheduler.javaClass.methods.firstOrNull {
-      it.name == "idle" && it.parameterCount == 0
-    } ?: throw IllegalStateException("Robolectric main-looper scheduler has no idle()")
-    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
-    while (!task.isDone && System.nanoTime() < deadline) {
-      idle.invoke(scheduler)
-      instrumentation.waitForIdleSync()
-      Thread.sleep(5)
-    }
-    idle.invoke(scheduler)
-    instrumentation.waitForIdleSync()
-    assertTrue("worker must finish after child main-looper dispatch", task.isDone)
-    return task.get(1, java.util.concurrent.TimeUnit.SECONDS)
-  }
-
   private class DeathTrackingBinder : android.os.Binder() {
     private var recipient: android.os.IBinder.DeathRecipient? = null
+    private var unlinked = false
     override fun linkToDeath(recipient: android.os.IBinder.DeathRecipient, flags: Int) {
       this.recipient = recipient
     }
     override fun unlinkToDeath(recipient: android.os.IBinder.DeathRecipient, flags: Int): Boolean {
       if (this.recipient !== recipient) return false
       this.recipient = null
+      unlinked = true
       return true
     }
+    fun wasUnlinked(): Boolean = unlinked
     fun simulateDeath() {
       val current = recipient
       recipient = null
