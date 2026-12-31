@@ -45,12 +45,9 @@ public final class BackgroundWork {
   }
 
   private final Application app;
-  private final Map<String, ServiceController<? extends Service>> services = new HashMap<>();
   private final Map<Integer, Long> firstSeen = new HashMap<>();  // job id -> uptime it was first seen
   private final Map<Integer, Long> lastRun = new HashMap<>();
   private final Map<Integer, ServiceController<? extends Service>> runningJobs = new HashMap<>();
-  /** Android startId is monotonic per Service instance, not shared across components. */
-  private final Map<String, Integer> startIds = new HashMap<>();
 
   BackgroundWork(Application app) {
     this.app = app;
@@ -116,29 +113,13 @@ public final class BackgroundWork {
           continue;
         }
         ensureServiceProcess(plan, c.getClassName(), currentProcess);
-        ServiceController<? extends Service> s = services.get(c.getClassName());
-        if (s == null) {
-          Class<? extends Service> cls = Class.forName(c.getClassName(), true, app.getClassLoader()).asSubclass(Service.class);
-          s = Robolectric.buildService(cls, si).create();
-          services.put(c.getClassName(), s);
-          System.err.println("[apksim] service started: " + c.getShortClassName());
-        }
-        int nextStartId = startIds.merge(c.getClassName(), 1, Integer::sum);
-        recordStartId(s.get(), nextStartId);
-        s.withIntent(si).startCommand(0, nextStartId);
+        BoundServices.startService(app, si);
+        System.err.println("[apksim] service start delivered to shared lifecycle manager: " + c.getShortClassName());
       } catch (ReflectiveOperationException | RuntimeException e) {
         System.err.println("[apksim] service " + c.getShortClassName() + " failed to start: " + e);
       }
     }
-    services.entrySet().removeIf(e -> {
-      if (!shadowOf(e.getValue().get()).isStoppedBySelf()) return false;
-      forgetStartId(e.getValue().get());
-      e.getValue().destroy();
-      SystemLimits.destroyed(e.getValue().get());
-      startIds.remove(e.getKey());
-      System.err.println("[apksim] service stopped: " + e.getKey());
-      return true;
-    });
+    BoundServices.of(app).reconcileStartedServices();
   }
 
   /** Drain stopService requests in the owning process; remote Services are never destroyed in the parent JVM. */
@@ -163,16 +144,8 @@ public final class BackgroundWork {
               + ": " + component.getShortClassName());
           continue;
         }
-        ServiceController<? extends Service> controller = services.remove(component.getClassName());
-        if (controller != null && !bound.containsKey(component.getClassName())) {
-          forgetStartId(controller.get());
-          controller.destroy();
-          SystemLimits.destroyed(controller.get());
-          startIds.remove(component.getClassName());
-          System.err.println("[apksim] service stopped: " + component.getShortClassName());
-        } else if (controller != null) {
-          // A live binding owns the instance until unbind support performs its lifecycle transition.
-          services.put(component.getClassName(), controller);
+        if (BoundServices.stopService(app, stopped)) {
+          System.err.println("[apksim] service stop delivered to shared lifecycle manager: " + component.getShortClassName());
         }
       } catch (RuntimeException failure) {
         System.err.println("[apksim] service " + component.getShortClassName()
@@ -262,7 +235,8 @@ public final class BackgroundWork {
         return out.isEmpty() ? "none" : String.join(" ; ", out);
       }
       case "services" -> {
-        return services.isEmpty() ? "none" : String.join(", ", services.keySet());
+        List<String> started = BoundServices.of(app).startedServiceNames();
+        return started.isEmpty() ? "none" : String.join(", ", started);
       }
       default -> {
         List<String> out = new ArrayList<>();
