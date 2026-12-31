@@ -164,7 +164,7 @@ final class LocalProviderProcesses {
   }
 
   /** Route a started Service to the child process declared by the APK manifest. */
-  static android.content.ComponentName startService(String processName, android.content.Intent intent) {
+  static BoundServices.StartResult startService(String processName, android.content.Intent intent) {
     if (intent == null) throw new IllegalArgumentException("Service intent is required");
     try {
       IBinder control = acquireServiceControl(processName);
