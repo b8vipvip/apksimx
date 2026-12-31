@@ -155,6 +155,59 @@ class StartedServiceProcessStopTest {
     }
   }
 
+
+  @Test
+  fun bindServiceInChildProcessReturnsWorkingRemoteBinderAndUnbinds() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val bound = hostDataDir.resolve("files/other-process-bound-service-bound").toFile()
+      val unbound = hostDataDir.resolve("files/other-process-bound-service-unbound").toFile()
+      val destroyed = hostDataDir.resolve("files/other-process-bound-service-destroyed").toFile()
+      bound.delete(); unbound.delete(); destroyed.delete()
+      val connected = java.util.concurrent.atomic.AtomicReference<android.os.IBinder?>()
+      val callbackError = java.util.concurrent.atomic.AtomicReference<String?>()
+      val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          connected.set(service)
+        }
+        override fun onNullBinding(name: android.content.ComponentName) { callbackError.set("null binding: $name") }
+        override fun onServiceDisconnected(name: android.content.ComponentName) { callbackError.set("disconnected: $name") }
+        override fun onBindingDied(name: android.content.ComponentName) { callbackError.set("binding died: $name") }
+      }
+      assertTrue("bindService must accept a Service assigned to :other",
+        context.bindService(Intent(context, OtherProcessBoundService::class.java), connection, android.content.Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("child ServiceConnection callback", {
+        "bound=${describe(bound)}; connected=${connected.get()}; callbackError=${callbackError.get()}; childLogs=${childProcessLogs()}"
+      }) { bound.isFile && connected.get() != null }
+      val request = android.os.Parcel.obtain()
+      val reply = android.os.Parcel.obtain()
+      try {
+        assertTrue("the returned Binder must transact across the process boundary",
+          connected.get()!!.transact(android.os.IBinder.FIRST_CALL_TRANSACTION, request, reply, 0))
+        reply.readException()
+        assertEquals("child-bound-service-pong", reply.readString())
+      } finally {
+        reply.recycle()
+        request.recycle()
+      }
+      context.unbindService(connection)
+      tick(work)
+      waitFor("child Service onUnbind and destruction", {
+        "unbound=${describe(unbound)}; destroyed=${describe(destroyed)}; childLogs=${childProcessLogs()}"
+      }) { unbound.isFile && destroyed.isFile }
+      assertEquals("unbound", unbound.readText())
+      assertEquals("destroyed", destroyed.readText())
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
   private fun describe(file: File): String =
     if (file.isFile) file.readText() else "<missing>"
 
