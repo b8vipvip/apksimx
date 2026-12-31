@@ -232,6 +232,8 @@ public final class BoundServices {
       record.startIntent = new Intent(intent).setComponent(name);
       Service service = record.controller.get();
       service.onStartCommand(new Intent(record.startIntent), 0, ++record.nextStartId);
+      // A non-auto-create binding may have been waiting for a service started by this call.
+      settle(record);
       return null;
     });
     return name;
