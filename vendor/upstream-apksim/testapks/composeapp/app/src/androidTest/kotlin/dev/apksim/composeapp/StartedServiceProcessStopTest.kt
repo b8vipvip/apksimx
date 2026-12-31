@@ -269,10 +269,15 @@ class StartedServiceProcessStopTest {
     Thread(task, "apksim-test-binder-worker").start()
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     while (!task.isDone) {
-      instrumentation.waitForIdleSync()
+      // runOnMainSync queues a barrier behind the Binder worker's main-looper
+      // operation. waitForIdleSync alone does not reliably drain Robolectric's
+      // paused main-looper scheduler on every architecture.
+      instrumentation.runOnMainSync { }
       Thread.sleep(5)
     }
-    instrumentation.waitForIdleSync()
+    // bindOwnedService posts BoundServices.attach after its synchronous main-thread
+    // registration returns; drain that second message before asserting onBind.
+    instrumentation.runOnMainSync { }
     return task.get()
   }
 
