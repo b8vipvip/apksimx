@@ -208,6 +208,80 @@ class StartedServiceProcessStopTest {
     }
   }
 
+
+  @Test
+  fun deadParentCallbackReleasesChildOwnedServiceBinding() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    Class.forName("dev.apksim.Host")
+      .getDeclaredMethod("usePersistentDataDir", Application::class.java)
+      .apply { isAccessible = true }
+      .invoke(null, app)
+
+    val processName = app.packageName + ":other"
+    val previousProcess = System.getProperty("apksim.processName")
+    System.setProperty("apksim.processName", processName)
+    try {
+      val identityType = Class.forName("dev.apksim.ChildServiceControlBinder\$Identity")
+      val identity = identityType.getDeclaredConstructor(
+        String::class.java, String::class.java, Long::class.javaPrimitiveType, Long::class.javaPrimitiveType
+      ).newInstance(app.packageName, processName, android.os.Process.myPid().toLong(), 1L)
+      val binderType = Class.forName("dev.apksim.ChildServiceControlBinder")
+      val constructor = binderType.getDeclaredConstructor(identityType).apply { isAccessible = true }
+      val childControl = constructor.newInstance(identity)
+      val bind = binderType.getDeclaredMethod(
+        "bindOwnedService", Intent::class.java, Int::class.javaPrimitiveType,
+        Int::class.javaPrimitiveType, android.os.IBinder::class.java
+      ).apply { isAccessible = true }
+      val callback = DeathTrackingBinder()
+      val token = 991
+
+      assertTrue("child-owned bind must be accepted",
+        bind.invoke(childControl, Intent(context, OtherProcessBoundService::class.java),
+          android.content.Context.BIND_AUTO_CREATE, token, callback) as Boolean)
+
+      val bindings = binderType.getDeclaredField("BINDINGS").apply { isAccessible = true }
+        .get(null) as MutableMap<*, *>
+      val deaths = binderType.getDeclaredField("BINDING_DEATHS").apply { isAccessible = true }
+        .get(null) as MutableMap<*, *>
+      assertTrue("accepted child binding must be tracked", bindings.containsKey(token))
+      assertTrue("parent callback death recipient must be registered", deaths.containsKey(token))
+
+      // Simulate Binder's death notification. The production death recipient must remove
+      // both registries and unlink itself; BoundServices.unbind is then responsible for
+      // dropping any attached connection. The adjacent integration test verifies that
+      // BoundServices attach/unbind invokes the Service lifecycle callbacks.
+      callback.simulateDeath()
+      assertTrue("dead parent must release the child ServiceConnection", !bindings.containsKey(token))
+      assertTrue("dead parent must release its DeathRecipient entry", !deaths.containsKey(token))
+      assertTrue("cleanup must attempt to unlink the death recipient", callback.wasUnlinked())
+    } finally {
+      if (previousProcess == null) System.clearProperty("apksim.processName")
+      else System.setProperty("apksim.processName", previousProcess)
+    }
+  }
+
+  private class DeathTrackingBinder : android.os.Binder() {
+    private var recipient: android.os.IBinder.DeathRecipient? = null
+    private var unlinked = false
+    override fun linkToDeath(recipient: android.os.IBinder.DeathRecipient, flags: Int) {
+      this.recipient = recipient
+    }
+    override fun unlinkToDeath(recipient: android.os.IBinder.DeathRecipient, flags: Int): Boolean {
+      unlinked = true
+      if (this.recipient !== recipient) return false
+      this.recipient = null
+      return true
+    }
+    fun wasUnlinked(): Boolean = unlinked
+    fun simulateDeath() {
+      val current = recipient
+      recipient = null
+      current?.binderDied()
+    }
+    override fun onTransact(code: Int, data: android.os.Parcel, reply: android.os.Parcel?, flags: Int): Boolean = true
+  }
+
   private fun describe(file: File): String =
     if (file.isFile) file.readText() else "<missing>"
 
