@@ -39,7 +39,8 @@ public final class ChildServiceControlBinder extends Binder {
   private static final int CALLBACK_DISCONNECTED = 3;
   private static final int CALLBACK_BINDING_DIED = 4;
   private static final Map<Integer, ServiceConnection> BINDINGS = new ConcurrentHashMap<>();
-  private static final Map<Integer, IBinder.DeathRecipient> BINDING_DEATHS = new ConcurrentHashMap<>();
+  private record BindingDeath(IBinder binder, IBinder.DeathRecipient recipient) {}
+  private static final Map<Integer, BindingDeath> BINDING_DEATHS = new ConcurrentHashMap<>();
 
   public record Identity(String packageName, String processName, long pid, long generation) {}
 
@@ -221,39 +222,35 @@ public final class ChildServiceControlBinder extends Binder {
         }
       }
     };
+    BindingDeath bindingDeath = new BindingDeath(callback, death);
+    BINDING_DEATHS.put(token, bindingDeath);
     try {
       callback.linkToDeath(death, 0);
-      BINDING_DEATHS.put(token, death);
     } catch (RemoteException deadParent) {
       BINDINGS.remove(token, connection);
+      BINDING_DEATHS.remove(token, bindingDeath);
       return false;
     }
     boolean bound;
     try {
-      bound = callOnMainThread(
-          () -> BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, null, connection));
+      bound = callOnMainThread(() -> BINDINGS.containsKey(token)
+          && BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, null, connection));
     } catch (RuntimeException failure) {
       BINDINGS.remove(token, connection);
-      BINDING_DEATHS.remove(token, death);
-      callback.unlinkToDeath(death, 0);
+      if (BINDING_DEATHS.remove(token, bindingDeath)) callback.unlinkToDeath(death, 0);
       throw failure;
     }
     if (!bound) {
       BINDINGS.remove(token, connection);
-      BINDING_DEATHS.remove(token, death);
-      callback.unlinkToDeath(death, 0);
+      if (BINDING_DEATHS.remove(token, bindingDeath)) callback.unlinkToDeath(death, 0);
     }
     return bound;
   }
 
   private void unbindOwnedService(int token) {
     ServiceConnection connection = BINDINGS.remove(token);
-    IBinder.DeathRecipient death = BINDING_DEATHS.remove(token);
-    if (death != null) {
-      // The callback endpoint may already be dead; unlink is best-effort.
-      // The binder reference is retained by the connection's callback closure.
-      ServiceConnection ignored = connection;
-    }
+    BindingDeath death = BINDING_DEATHS.remove(token);
+    if (death != null) death.binder().unlinkToDeath(death.recipient(), 0);
     if (connection != null) {
       callOnMainThread(() -> BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection));
     }
