@@ -63,6 +63,9 @@ public final class BoundServices {
   }
 
   /** One service: running while controller is set. */
+  /** Result of delivering one started-Service command in its owning process. */
+  public record StartResult(ComponentName component, int startMode, int startId) {}
+
   private static final class Record {
     final ComponentName name;
     final Class<? extends Service> cls;
@@ -190,7 +193,7 @@ public final class BoundServices {
   }
 
   /** Start a manifest-owned Service in its declared process, sharing BoundServices' controller with binds. */
-  public static ComponentName startService(Context context, Intent intent) {
+  public static StartResult startService(Context context, Intent intent) {
     ComponentName name = component(context, intent);
     if (name == null || !name.getPackageName().equals(context.getPackageName())) return null;
     ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
@@ -211,14 +214,14 @@ public final class BoundServices {
     return of((Application) context.getApplicationContext()).stop(name);
   }
 
-  private ComponentName start(Intent intent, ComponentName name) {
+  private StartResult start(Intent intent, ComponentName name) {
     Class<? extends Service> cls;
     try {
       cls = Class.forName(name.getClassName(), false, app.getClassLoader()).asSubclass(Service.class);
     } catch (ReflectiveOperationException | ClassCastException | LinkageError failure) {
       throw new IllegalStateException("cannot load manifest Service " + name.flattenToShortString(), failure);
     }
-    runOnMain(() -> {
+    return runOnMain(() -> {
       Record record = records.computeIfAbsent(name, n -> new Record(n, cls));
       if (record.controller == null) {
         record.creating = true;
@@ -233,12 +236,14 @@ public final class BoundServices {
       int startId = ++record.nextStartId;
       Service service = record.controller.get();
       BackgroundWork.recordStartId(service, startId);
-      record.controller.withIntent(new Intent(record.startIntent)).startCommand(0, startId);
+      // ServiceController.startCommand discards onStartCommand's return value.
+      // Keep the callback on the owning main looper and retain the exact mode for restart policy.
+      record.controller.withIntent(new Intent(record.startIntent));
+      int startMode = service.onStartCommand(new Intent(record.startIntent), 0, startId);
       // A non-auto-create binding may have been waiting for a service started by this call.
       settle(record);
-      return null;
+      return new StartResult(name, startMode, startId);
     });
-    return name;
   }
 
   private boolean stop(ComponentName name) {
