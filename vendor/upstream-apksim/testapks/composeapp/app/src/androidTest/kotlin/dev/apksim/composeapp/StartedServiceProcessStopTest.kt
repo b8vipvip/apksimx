@@ -268,16 +268,26 @@ class StartedServiceProcessStopTest {
     val task = java.util.concurrent.FutureTask<T> { action() }
     Thread(task, "apksim-test-binder-worker").start()
     val instrumentation = InstrumentationRegistry.getInstrumentation()
+    val mainLooper = android.os.Looper.getMainLooper()
+    // The instrumentation runner uses Robolectric's paused main-looper scheduler.
+    // A runOnMainSync barrier can run before a message posted by the worker's
+    // main-thread task, so explicitly idle the scheduler until the worker returns.
+    val shadowLooper = try {
+      val shadows = Class.forName("org.robolectric.Shadows")
+      shadows.getMethod("shadowOf", android.os.Looper::class.java).invoke(null, mainLooper)
+    } catch (failure: ReflectiveOperationException) {
+      null
+    }
+    val idle = shadowLooper?.javaClass?.methods?.firstOrNull {
+      it.name == "idle" && it.parameterCount == 0
+    }
     while (!task.isDone) {
-      // runOnMainSync queues a barrier behind the Binder worker's main-looper
-      // operation. waitForIdleSync alone does not reliably drain Robolectric's
-      // paused main-looper scheduler on every architecture.
-      instrumentation.runOnMainSync { }
+      if (idle != null) idle.invoke(shadowLooper)
+      instrumentation.waitForIdleSync()
       Thread.sleep(5)
     }
-    // bindOwnedService posts BoundServices.attach after its synchronous main-thread
-    // registration returns; drain that second message before asserting onBind.
-    instrumentation.runOnMainSync { }
+    if (idle != null) idle.invoke(shadowLooper)
+    instrumentation.waitForIdleSync()
     return task.get()
   }
 
