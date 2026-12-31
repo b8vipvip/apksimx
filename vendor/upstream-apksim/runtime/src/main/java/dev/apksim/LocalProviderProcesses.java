@@ -35,6 +35,17 @@ final class LocalProviderProcesses {
   private static final Duration STARTUP_TIMEOUT = Duration.ofSeconds(30);
   private static volatile Session session;
   private static final Map<ServiceConnection, List<RemoteServiceBinding>> REMOTE_SERVICE_BINDINGS = new HashMap<>();
+  /** LoadedApk.ServiceDispatcher delivers one live Binder per ServiceConnection/component pair. */
+  private static final Map<ServiceConnection, Map<ComponentName, RemoteServiceCallbackState>> REMOTE_SERVICE_CALLBACKS =
+      new HashMap<>();
+  private static final class RemoteServiceCallbackState {
+    final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+    final java.util.concurrent.atomic.AtomicInteger bindings = new java.util.concurrent.atomic.AtomicInteger();
+    IBinder binder;
+    boolean connected;
+    boolean disconnected;
+    boolean bindingDied;
+  }
   private static int nextRemoteServiceBinding = 1;
   private static final Handler CALLBACK_MAIN = new Handler(Looper.getMainLooper());
   private static final String SERVICE_CALLBACK_DESCRIPTOR = "dev.apksim.IChildServiceControl";
@@ -200,6 +211,8 @@ final class LocalProviderProcesses {
       java.util.concurrent.atomic.AtomicBoolean connected = new java.util.concurrent.atomic.AtomicBoolean();
       java.util.concurrent.atomic.AtomicBoolean ended = new java.util.concurrent.atomic.AtomicBoolean();
       java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+      RemoteServiceCallbackState callbackState = callbackState(connection, target);
+      callbackState.bindings.incrementAndGet();
       Binder callback = new Binder() {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int transactionFlags)
             throws RemoteException {
@@ -210,24 +223,41 @@ final class LocalProviderProcesses {
           IBinder service = data.readStrongBinder();
           ComponentName name = flattened == null ? target : ComponentName.unflattenFromString(flattened);
           Runnable deliver = () -> {
-            synchronized (connected) {
-              if (ended.get() || cancelled.get()) return;
+            synchronized (callbackState) {
+              if (ended.get() || cancelled.get() || callbackState.cancelled.get()) return;
               switch (event) {
                 case CALLBACK_CONNECTED -> {
                   connected.set(true);
+                  // Multiple bindService calls with one ServiceConnection share the same
+                  // LoadedApk dispatcher. The child has one callback transport per token,
+                  // so collapse repeated delivery of the same live Binder here.
+                  if (callbackState.connected && !callbackState.disconnected
+                      && callbackState.binder == service) return;
+                  callbackState.binder = service;
+                  callbackState.connected = true;
+                  callbackState.disconnected = false;
+                  callbackState.bindingDied = false;
                   connection.onServiceConnected(name, service);
                 }
                 case CALLBACK_NULL_BINDING -> {
                   connected.set(false);
-                  connection.onNullBinding(name);
+                  connection.onNullBinding(name); // Android reports null binding per bind.
                 }
                 case CALLBACK_DISCONNECTED -> {
                   connected.set(false);
-                  connection.onServiceDisconnected(name);
+                  if (callbackState.connected && !callbackState.disconnected) {
+                    callbackState.disconnected = true;
+                    callbackState.binder = null;
+                    connection.onServiceDisconnected(name);
+                  }
                 }
                 case CALLBACK_BINDING_DIED -> {
                   connected.set(false);
-                  connection.onBindingDied(name);
+                  if (callbackState.connected && !callbackState.bindingDied) {
+                    callbackState.bindingDied = true;
+                    callbackState.binder = null;
+                    connection.onBindingDied(name);
+                  }
                 }
                 default -> System.err.println("[apksim] unknown child ServiceConnection callback " + event);
               }
@@ -239,17 +269,23 @@ final class LocalProviderProcesses {
         }
       };
       IBinder.DeathRecipient deathRecipient = () -> {
-        boolean wasConnected;
-        synchronized (connected) {
+        boolean notifyDisconnected;
+        boolean notifyBindingDied;
+        synchronized (callbackState) {
           if (!ended.compareAndSet(false, true)) return;
-          wasConnected = connected.getAndSet(false);
+          notifyDisconnected = callbackState.connected && !callbackState.disconnected;
+          notifyBindingDied = callbackState.connected && !callbackState.bindingDied;
+          if (notifyDisconnected) callbackState.disconnected = true;
+          if (notifyBindingDied) callbackState.bindingDied = true;
+          if (notifyDisconnected || notifyBindingDied) callbackState.binder = null;
+          connected.set(false);
         }
-        if (wasConnected) {
+        if (notifyDisconnected || notifyBindingDied) {
           Runnable died = () -> {
-            synchronized (connected) {
-              if (cancelled.get()) return;
-              connection.onServiceDisconnected(target);
-              connection.onBindingDied(target);
+            synchronized (callbackState) {
+              if (cancelled.get() || callbackState.cancelled.get()) return;
+              if (notifyDisconnected) connection.onServiceDisconnected(target);
+              if (notifyBindingDied) connection.onBindingDied(target);
             }
           };
           if (executor != null) executor.execute(died);
@@ -262,6 +298,7 @@ final class LocalProviderProcesses {
       try {
         control.linkToDeath(deathRecipient, 0);
       } catch (RemoteException alreadyDead) {
+        releaseCallbackState(connection, target, callbackState);
         return false;
       }
       boolean bound;
@@ -272,6 +309,7 @@ final class LocalProviderProcesses {
         ended.set(true);
         cancelled.set(true);
         control.unlinkToDeath(deathRecipient, 0);
+        releaseCallbackState(connection, target, callbackState);
         throw failure;
       }
       if (bound) {
@@ -283,6 +321,7 @@ final class LocalProviderProcesses {
         ended.set(true);
         cancelled.set(true);
         control.unlinkToDeath(deathRecipient, 0);
+        releaseCallbackState(connection, target, callbackState);
       }
       return bound;
     } catch (PackageManager.NameNotFoundException missing) {
@@ -293,10 +332,42 @@ final class LocalProviderProcesses {
     }
   }
 
+  private static RemoteServiceCallbackState callbackState(ServiceConnection connection, ComponentName component) {
+    synchronized (REMOTE_SERVICE_BINDINGS) {
+      return REMOTE_SERVICE_CALLBACKS
+          .computeIfAbsent(connection, ignored -> new HashMap<>())
+          .computeIfAbsent(component, ignored -> new RemoteServiceCallbackState());
+    }
+  }
+
+  /** Drop state created by a refused/failed bind when no sibling bind still owns it. */
+  private static void releaseCallbackState(
+      ServiceConnection connection, ComponentName component, RemoteServiceCallbackState state) {
+    int remaining = state.bindings.decrementAndGet();
+    if (remaining < 0) throw new IllegalStateException("child Service callback state reference underflow");
+    if (remaining != 0) return;
+    synchronized (REMOTE_SERVICE_BINDINGS) {
+      if (state.bindings.get() != 0 || REMOTE_SERVICE_BINDINGS.containsKey(connection)) return;
+      Map<ComponentName, RemoteServiceCallbackState> states = REMOTE_SERVICE_CALLBACKS.get(connection);
+      if (states != null && states.get(component) == state) {
+        states.remove(component);
+        if (states.isEmpty()) REMOTE_SERVICE_CALLBACKS.remove(connection);
+      }
+    }
+  }
+
   /** Unbind every child-process binding owned by this ServiceConnection. */
   static boolean unbindService(ServiceConnection connection) {
     List<RemoteServiceBinding> bindings;
-    synchronized (REMOTE_SERVICE_BINDINGS) { bindings = REMOTE_SERVICE_BINDINGS.remove(connection); }
+    synchronized (REMOTE_SERVICE_BINDINGS) {
+      bindings = REMOTE_SERVICE_BINDINGS.remove(connection);
+      Map<ComponentName, RemoteServiceCallbackState> states = REMOTE_SERVICE_CALLBACKS.remove(connection);
+      if (states != null) {
+        // Atomically suppress callbacks already queued on another Executor before releasing
+        // the connection's shared dispatcher state.
+        for (RemoteServiceCallbackState state : states.values()) state.cancelled.set(true);
+      }
+    }
     if (bindings == null || bindings.isEmpty()) return false;
     RuntimeException failure = null;
     for (RemoteServiceBinding binding : bindings) {
