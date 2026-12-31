@@ -1,6 +1,7 @@
 package dev.apksim.composeapp
 
 import android.app.Application
+import android.app.Service
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
