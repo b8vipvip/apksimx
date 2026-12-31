@@ -41,7 +41,7 @@ import org.robolectric.android.controller.ServiceController;
  * registers the FCM service that way). A bound service is not the instance startService runs (BackgroundWork), and
  * a service with android:process runs in this process with its own binder, not a proxy.
  */
-final class BoundServices {
+public final class BoundServices {
   private static BoundServices current;
 
   /** This application's bindings; a new test's Application starts with none, as a new process would. */
@@ -67,6 +67,10 @@ final class BoundServices {
     final Class<? extends Service> cls;
     final Map<Intent.FilterComparison, Binding> bindings = new LinkedHashMap<>();
     ServiceController<? extends Service> controller;
+    /** Started and bound references share this one service record and controller. */
+    boolean started;
+    int nextStartId;
+    Intent startIntent;
     /** While its onCreate runs: Robolectric's create() runs the main looper, which may hold another binding's attach. */
     boolean creating;
 
@@ -159,6 +163,111 @@ final class BoundServices {
     return true;
   }
 
+  /**
+   * Whether this context's APK owns a manifest Service matching the intent. ContextWrapper uses
+   * this before delegating start/stop to Robolectric, whose started-Service controller is separate
+   * from this class's bound-Service controller.
+   */
+  public static boolean handles(Context context, Intent intent) {
+    if (context == null || intent == null) return false;
+    ComponentName name = component(context, intent);
+    if (name == null || !name.getPackageName().equals(context.getPackageName())) return false;
+    try {
+      context.getPackageManager().getServiceInfo(name, 0);
+      return true;
+    } catch (PackageManager.NameNotFoundException | RuntimeException missing) {
+      return false;
+    }
+  }
+
+  private static ComponentName component(Context context, Intent intent) {
+    ComponentName name = intent.getComponent();
+    if (name != null) return name;
+    ResolveInfo ri = context.getPackageManager().resolveService(intent, 0);
+    return ri == null || ri.serviceInfo == null
+        ? null : new ComponentName(ri.serviceInfo.packageName, ri.serviceInfo.name);
+  }
+
+  /** Start a manifest-owned Service in its declared process, sharing BoundServices' controller with binds. */
+  public static ComponentName startService(Context context, Intent intent) {
+    ComponentName name = component(context, intent);
+    if (name == null || !name.getPackageName().equals(context.getPackageName())) return null;
+    ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
+    String owner = plan.processFor("service", name.getClassName());
+    String current = System.getProperty("apksim.processName", context.getPackageName());
+    if (!owner.equals(current)) return LocalProviderProcesses.startService(owner, new Intent(intent).setComponent(name));
+    return of((Application) context.getApplicationContext()).start(intent, name);
+  }
+
+  /** Stop only the started reference; a live auto-create binding keeps the same Service instance alive. */
+  public static boolean stopService(Context context, Intent intent) {
+    ComponentName name = component(context, intent);
+    if (name == null || !name.getPackageName().equals(context.getPackageName())) return false;
+    ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
+    String owner = plan.processFor("service", name.getClassName());
+    String current = System.getProperty("apksim.processName", context.getPackageName());
+    if (!owner.equals(current)) return LocalProviderProcesses.stopService(owner, new Intent(intent).setComponent(name));
+    return of((Application) context.getApplicationContext()).stop(name);
+  }
+
+  private ComponentName start(Intent intent, ComponentName name) {
+    Class<? extends Service> cls;
+    try {
+      cls = Class.forName(name.getClassName(), false, app.getClassLoader()).asSubclass(Service.class);
+    } catch (ReflectiveOperationException | ClassCastException | LinkageError failure) {
+      throw new IllegalStateException("cannot load manifest Service " + name.flattenToShortString(), failure);
+    }
+    runOnMain(() -> {
+      Record record = records.computeIfAbsent(name, n -> new Record(n, cls));
+      if (record.controller == null) {
+        record.creating = true;
+        try {
+          record.controller = Robolectric.buildService(record.cls, new Intent(intent).setComponent(name)).create();
+        } finally {
+          record.creating = false;
+        }
+      }
+      record.started = true;
+      record.startIntent = new Intent(intent).setComponent(name);
+      Service service = record.controller.get();
+      service.onStartCommand(new Intent(record.startIntent), 0, ++record.nextStartId);
+      return null;
+    });
+    return name;
+  }
+
+  private boolean stop(ComponentName name) {
+    return runOnMain(() -> {
+      Record record = records.get(name);
+      if (record == null || !record.started) return false;
+      record.started = false;
+      settle(record);
+      return true;
+    });
+  }
+
+  private <T> T runOnMain(java.util.concurrent.Callable<T> action) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      try {
+        return action.call();
+      } catch (RuntimeException failure) {
+        throw failure;
+      } catch (Exception failure) {
+        throw new IllegalStateException("Service lifecycle operation failed", failure);
+      }
+    }
+    java.util.concurrent.FutureTask<T> task = new java.util.concurrent.FutureTask<>(action);
+    if (!main.post(task)) throw new IllegalStateException("main looper rejected Service lifecycle operation");
+    try {
+      return task.get(10, java.util.concurrent.TimeUnit.SECONDS);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted waiting for Service lifecycle operation", interrupted);
+    } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException failure) {
+      throw new IllegalStateException("Service lifecycle operation failed", failure);
+    }
+  }
+
   private ComponentName resolve(Intent intent) {
     PackageManager pm = app.getPackageManager();
     ComponentName name = intent.getComponent();
@@ -238,8 +347,8 @@ final class BoundServices {
         b.rebind = s.onUnbind(b.intent);
       }
     }
-    if (autoCreate) return;
-    // No BIND_AUTO_CREATE connection left (and nothing here starts services): the service goes, and with it its
+    if (autoCreate || r.started) return;
+    // No started reference or BIND_AUTO_CREATE connection remains: the service goes, and with it its
     // record. As ActiveServices.bringDownServiceLocked, every connection still bound (those without the flag) is told
     // the service is dead, connected(name, null, dead): onServiceDisconnected if it had a binder, then onBindingDied.
     // It is not connected again if a new binding makes the service again (API 36 emulator).
