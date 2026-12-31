@@ -1448,8 +1448,9 @@ public final class TestActivities {
       boolean wasRefused = refused.remove(connection);
       // (Both: one connection may be bound to a service here and to another app's.)
       boolean remote = RemoteServices.unbind(connection);
+      boolean sameApkRemote = LocalProviderProcesses.unbindService(connection);
       boolean external = ExternalBinders.unbind(connection);
-      if (!BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection) && !remote && !external) {
+      if (!BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection) && !remote && !sameApkRemote && !external) {
         List<android.content.ServiceConnection> robolectric = ReflectionHelpers.getField(this, "boundServiceConnections");
         if (wasRefused && !robolectric.contains(connection)) return;  // its binds returned false: nothing to call back
         super.unbindService(connection);
@@ -1474,7 +1475,8 @@ public final class TestActivities {
     private int bindHere(Intent intent, int flags, java.util.concurrent.Executor executor, android.content.ServiceConnection connection) {
       // What a test set up through ShadowApplication stays Robolectric's.
       if (setUpByTest(intent)) return ExternalBinders.NOT_HANDLED;
-      if (!BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, executor, connection)
+      if (!LocalProviderProcesses.bindService(intent, flags, executor, connection)
+          && !BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, executor, connection)
           && !RemoteServices.bind(intent, flags, executor, connection)) {
         int ext = ExternalBinders.bind(intent, executor, connection);
         if (ext == ExternalBinders.REFUSED) {
