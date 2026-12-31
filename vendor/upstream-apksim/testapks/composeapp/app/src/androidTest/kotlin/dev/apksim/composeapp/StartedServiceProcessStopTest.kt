@@ -410,7 +410,7 @@ class StartedServiceProcessStopTest {
       ensureOtherProcessReady()
       val processes = Class.forName("dev.apksim.LocalProviderProcesses")
       val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
-      val coordinator = session.javaClass.getDeclaredMethod("coordinator").invoke(session)
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }.invoke(session)
       val coordinatorType = coordinator.javaClass
       val statusMethod = coordinatorType.getMethod("status", String::class.java)
       val processName = app.packageName + ":other"
@@ -422,13 +422,21 @@ class StartedServiceProcessStopTest {
       val firstConnected = java.util.concurrent.atomic.AtomicBoolean(false)
       val firstDisconnected = java.util.concurrent.atomic.AtomicInteger(0)
       val firstBindingDied = java.util.concurrent.atomic.AtomicInteger(0)
+      val firstEvents = java.util.concurrent.CopyOnWriteArrayList<String>()
       val firstConnection = object : android.content.ServiceConnection {
         override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
           firstConnected.set(true)
+          firstEvents.add("connected")
         }
         override fun onNullBinding(name: android.content.ComponentName) { throw AssertionError("unexpected null binding") }
-        override fun onServiceDisconnected(name: android.content.ComponentName) { firstDisconnected.incrementAndGet() }
-        override fun onBindingDied(name: android.content.ComponentName) { firstBindingDied.incrementAndGet() }
+        override fun onServiceDisconnected(name: android.content.ComponentName) {
+          firstDisconnected.incrementAndGet()
+          firstEvents.add("disconnected")
+        }
+        override fun onBindingDied(name: android.content.ComponentName) {
+          firstBindingDied.incrementAndGet()
+          firstEvents.add("bindingDied")
+        }
       }
       assertTrue(context.bindService(Intent(context, OtherProcessBoundService::class.java),
         firstConnection, android.content.Context.BIND_AUTO_CREATE))
