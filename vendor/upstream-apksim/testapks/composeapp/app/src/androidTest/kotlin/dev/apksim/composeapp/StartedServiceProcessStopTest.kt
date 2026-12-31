@@ -506,6 +506,67 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun childExitBeforeFirstQueuedConnectionCallbackSuppressesStaleCallbackAndAllowsUnbind() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }.invoke(session)
+      val processName = app.packageName + ":other"
+      val queued = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+      val delivered = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          delivered.add("connected")
+        }
+        override fun onNullBinding(name: android.content.ComponentName) { delivered.add("null") }
+        override fun onServiceDisconnected(name: android.content.ComponentName) { delivered.add("disconnected") }
+        override fun onBindingDied(name: android.content.ComponentName) { delivered.add("bindingDied") }
+      }
+      val bind = processes.getDeclaredMethod(
+        "bindService", Intent::class.java, Int::class.javaPrimitiveType,
+        java.util.concurrent.Executor::class.java, android.content.ServiceConnection::class.java
+      ).apply { isAccessible = true }
+      assertTrue("child bind must be accepted",
+        bind.invoke(null, Intent(context, OtherProcessBoundService::class.java),
+          android.content.Context.BIND_AUTO_CREATE, java.util.concurrent.Executor { queued.add(it) }, connection) as Boolean)
+      tick(work)
+      waitFor("connection callback queued but not delivered", {
+        "queued=${queued.size}; delivered=$delivered; childLogs=${childProcessLogs()}"
+      }) { queued.isNotEmpty() }
+
+      val slots = coordinator.javaClass.getDeclaredField("slots").apply { isAccessible = true }
+        .get(coordinator) as Map<*, *>
+      val slot = slots[processName]!!
+      val child = slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
+      waitFor("child exit observed before callback delivery", {
+        "status=${coordinator.javaClass.getMethod("status", String::class.java).invoke(coordinator, processName)}; queued=${queued.size}"
+      }) {
+        coordinator.javaClass.getMethod("status", String::class.java).invoke(coordinator, processName)
+          .let { it.javaClass.getMethod("state").invoke(it).toString() == "CRASHED" }
+      }
+
+      // The callback was accepted by the Binder transport but had not reached the app's
+      // Executor. Child death must invalidate it before it can deliver a stale Binder.
+      while (true) (queued.poll() ?: break).run()
+      assertTrue("no connection or death callback may be delivered after pre-connect death", delivered.isEmpty())
+      val unbind = processes.getDeclaredMethod("unbindService", android.content.ServiceConnection::class.java)
+        .apply { isAccessible = true }
+      assertTrue("caller must still be able to discharge unbind after pre-connect death",
+        unbind.invoke(null, connection) as Boolean)
+      assertTrue("binding registry must be empty after unbind",
+        !(processes.getDeclaredField("REMOTE_SERVICE_BINDINGS").apply { isAccessible = true }
+          .get(null) as Map<*, *>).containsKey(connection))
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun deadParentCallbackReleasesChildOwnedServiceBinding() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
