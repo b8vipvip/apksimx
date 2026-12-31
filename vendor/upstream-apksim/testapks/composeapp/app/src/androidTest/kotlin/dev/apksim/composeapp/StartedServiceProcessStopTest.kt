@@ -280,11 +280,13 @@ class StartedServiceProcessStopTest {
       ensureOtherProcessReady()
       val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
         .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val createdCount = hostDataDir.resolve("files/other-process-bound-service-created-count").toFile()
       val bound = hostDataDir.resolve("files/other-process-bound-service-bound").toFile()
       val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
       val unbound = hostDataDir.resolve("files/other-process-bound-service-unbound").toFile()
       val destroyed = hostDataDir.resolve("files/other-process-bound-service-destroyed").toFile()
-      bound.delete(); started.delete(); unbound.delete(); destroyed.delete()
+      val destroyCount = hostDataDir.resolve("files/other-process-bound-service-destroy-count").toFile()
+      createdCount.delete(); bound.delete(); started.delete(); unbound.delete(); destroyed.delete(); destroyCount.delete()
 
       val connected = java.util.concurrent.atomic.AtomicReference<IBinder?>()
       val connection = object : ServiceConnection {
@@ -306,8 +308,12 @@ class StartedServiceProcessStopTest {
           .putExtra("marker", "started-while-bound")) != null)
       tick(work)
       waitFor("started callback on the already-bound child Service", {
-        "started=${describe(started)}; childLogs=${childProcessLogs()}"
+        "started=${describe(started)}; createdCount=${describe(createdCount)}; childLogs=${childProcessLogs()}"
       }) { started.isFile && started.readLines().contains("started-while-bound|1") }
+      assertEquals(
+        "started and bound paths must reuse one Service instance",
+        1, createdCount.readLines().size
+      )
 
       // The Robolectric stopService boolean reflects its startedServices queue rather than
       // Android's system-server running-state result; assert the child lifecycle effects below.
@@ -326,6 +332,7 @@ class StartedServiceProcessStopTest {
         "unbound=${describe(unbound)}; destroyed=${describe(destroyed)}; childLogs=${childProcessLogs()}"
       }) { unbound.isFile && destroyed.isFile }
       assertEquals("destroy callback must happen once", "destroyed", destroyed.readText())
+      assertEquals("one shared Service instance must be destroyed exactly once", 1, destroyCount.readLines().size)
     } finally {
       closeBackgroundWork()
     }
