@@ -89,7 +89,7 @@ public class ShadowContextWrapper {
   @Implementation
   protected ComponentName startForegroundService(Intent service) {
     if (Boolean.getBoolean("apksim.childBootstrap") && BoundServices.handles(realContextWrapper, service)) {
-      return BoundServices.startService(realContextWrapper, service);
+      return BoundServices.startService(realContextWrapper, service).component();
     }
     try {
       return ((Context) BASE.get(realContextWrapper)).startForegroundService(service);
