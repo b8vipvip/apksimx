@@ -44,7 +44,8 @@ final class LocalProviderProcesses {
       int token, String processName, IBinder control, IBinder callback,
       IBinder.DeathRecipient deathRecipient,
       java.util.concurrent.atomic.AtomicBoolean connected,
-      java.util.concurrent.atomic.AtomicBoolean ended) {}
+      java.util.concurrent.atomic.AtomicBoolean ended,
+      java.util.concurrent.atomic.AtomicBoolean cancelled) {}
 
   private record Session(
       String packageName,
@@ -198,6 +199,7 @@ final class LocalProviderProcesses {
       synchronized (REMOTE_SERVICE_BINDINGS) { token = nextRemoteServiceBinding++; }
       java.util.concurrent.atomic.AtomicBoolean connected = new java.util.concurrent.atomic.AtomicBoolean();
       java.util.concurrent.atomic.AtomicBoolean ended = new java.util.concurrent.atomic.AtomicBoolean();
+      java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
       Binder callback = new Binder() {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int transactionFlags)
             throws RemoteException {
@@ -209,7 +211,7 @@ final class LocalProviderProcesses {
           ComponentName name = flattened == null ? target : ComponentName.unflattenFromString(flattened);
           Runnable deliver = () -> {
             synchronized (connected) {
-              if (ended.get()) return;
+              if (ended.get() || cancelled.get()) return;
               switch (event) {
                 case CALLBACK_CONNECTED -> {
                   connected.set(true);
@@ -244,8 +246,11 @@ final class LocalProviderProcesses {
         }
         if (wasConnected) {
           Runnable died = () -> {
-            connection.onServiceDisconnected(target);
-            connection.onBindingDied(target);
+            synchronized (connected) {
+              if (cancelled.get()) return;
+              connection.onServiceDisconnected(target);
+              connection.onBindingDied(target);
+            }
           };
           if (executor != null) executor.execute(died);
           else CALLBACK_MAIN.post(died);
@@ -265,16 +270,18 @@ final class LocalProviderProcesses {
             flags, token, callback);
       } catch (Exception failure) {
         ended.set(true);
+        cancelled.set(true);
         control.unlinkToDeath(deathRecipient, 0);
         throw failure;
       }
       if (bound) {
         synchronized (REMOTE_SERVICE_BINDINGS) {
           REMOTE_SERVICE_BINDINGS.computeIfAbsent(connection, ignored -> new ArrayList<>())
-              .add(new RemoteServiceBinding(token, owner, control, callback, deathRecipient, connected, ended));
+              .add(new RemoteServiceBinding(token, owner, control, callback, deathRecipient, connected, ended, cancelled));
         }
       } else {
         ended.set(true);
+        cancelled.set(true);
         control.unlinkToDeath(deathRecipient, 0);
       }
       return bound;
@@ -297,6 +304,7 @@ final class LocalProviderProcesses {
       // must not arrive after the application has completed unbindService.
       synchronized (binding.connected()) {
         binding.ended().set(true);
+        binding.cancelled().set(true);
         binding.connected().set(false);
       }
       binding.control().unlinkToDeath(binding.deathRecipient(), 0);
