@@ -80,6 +80,64 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun concurrentStartRequestsForSameChildServiceReceiveUniqueMonotonicStartIds() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val started = hostDataDir.resolve("files/other-process-service-started").toFile()
+      started.delete()
+      val markers = listOf("parallel-a", "parallel-b")
+      val ready = java.util.concurrent.CountDownLatch(markers.size)
+      val start = java.util.concurrent.CountDownLatch(1)
+      val failures = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+      val accepted = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val callers = markers.map { marker ->
+        Thread {
+          ready.countDown()
+          try {
+            if (!start.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+              throw AssertionError("concurrent start gate timed out")
+            }
+            val result = context.startService(
+              Intent(context, OtherProcessStartedService::class.java).putExtra("marker", marker))
+            if (result == null) throw AssertionError("startService returned null for $marker")
+            accepted.add(marker)
+          } catch (error: Throwable) {
+            failures.add(error)
+          }
+        }.apply { start() }
+      }
+      assertTrue("both start callers must reach the gate",
+        ready.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      start.countDown()
+      callers.forEach { it.join(10_000) }
+      assertTrue("concurrent start callers must finish", callers.none { it.isAlive })
+      assertTrue("both starts must be accepted: $failures", failures.isEmpty())
+      assertEquals("both distinct start requests must be accepted", 2, accepted.size)
+
+      tick(work)
+      waitFor("both concurrent child Service starts", {
+        "started=${describe(started)}; childLogs=${childProcessLogs()}"
+      }) {
+        started.isFile && started.readLines().map { it.substringBefore('|') }.toSet() == markers.toSet()
+      }
+      val lines = started.readLines()
+      assertEquals("each concurrent start must be delivered exactly once", 2, lines.size)
+      val ids = lines.map { it.substringAfter('|').toInt() }
+      assertEquals("start IDs must be unique and contiguous for one Service instance",
+        listOf(1, 2), ids.sorted())
+      assertEquals("child callbacks must preserve monotonically increasing start IDs",
+        ids.sorted(), ids)
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun startIdsAreIndependentForDifferentServiceInstancesInTheSameChildProcess() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
