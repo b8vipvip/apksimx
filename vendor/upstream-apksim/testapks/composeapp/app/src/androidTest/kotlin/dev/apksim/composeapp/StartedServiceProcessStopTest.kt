@@ -340,6 +340,68 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun childControlBinderDeathNotifiesConnectedParentOnceAndAllowsUnbind() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val connected = java.util.concurrent.atomic.AtomicBoolean(false)
+      val disconnected = java.util.concurrent.atomic.AtomicInteger(0)
+      val bindingDied = java.util.concurrent.atomic.AtomicInteger(0)
+      val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          connected.set(true)
+        }
+        override fun onNullBinding(name: android.content.ComponentName) {
+          throw AssertionError("expected a non-null child Service Binder")
+        }
+        override fun onServiceDisconnected(name: android.content.ComponentName) {
+          disconnected.incrementAndGet()
+        }
+        override fun onBindingDied(name: android.content.ComponentName) {
+          bindingDied.incrementAndGet()
+        }
+      }
+      assertTrue(context.bindService(
+        Intent(context, OtherProcessBoundService::class.java), connection,
+        android.content.Context.BIND_AUTO_CREATE
+      ))
+      tick(work)
+      waitFor("child Service connection before simulated endpoint death", {
+        "connected=${connected.get()}; childLogs=${childProcessLogs()}"
+      }) { connected.get() }
+
+      val registry = Class.forName("dev.apksim.LocalProviderProcesses")
+        .getDeclaredField("REMOTE_SERVICE_BINDINGS").apply { isAccessible = true }
+        .get(null) as Map<*, *>
+      val entries = registry[connection] as List<*>
+      assertEquals("one child binding must be registered", 1, entries.size)
+      val binding = entries.single()!!
+      val control = binding.javaClass.getDeclaredMethod("control").invoke(binding) as android.os.IBinder
+      // Simulate the transport's observed endpoint death without killing the test JVM.
+      // The Proxy's real death-recipient path must notify the parent and become unusable.
+      control.javaClass.getDeclaredMethod("die").apply { isAccessible = true }.invoke(control)
+      waitFor("ordered child Service death callbacks", {
+        "disconnected=${disconnected.get()}; bindingDied=${bindingDied.get()}"
+      }) { disconnected.get() == 1 && bindingDied.get() == 1 }
+      Thread.sleep(50)
+      assertEquals("endpoint death must not duplicate onServiceDisconnected", 1, disconnected.get())
+      assertEquals("endpoint death must not duplicate onBindingDied", 1, bindingDied.get())
+
+      // Android requires the caller to unbind even after onBindingDied. This path must
+      // clear the retained parent record without trying to transact on the dead endpoint.
+      context.unbindService(connection)
+      assertTrue("unbound connection must be removed from the parent registry",
+        !registry.containsKey(connection))
+      assertEquals(1, disconnected.get())
+      assertEquals(1, bindingDied.get())
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun deadParentCallbackReleasesChildOwnedServiceBinding() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application

@@ -40,7 +40,12 @@ final class LocalProviderProcesses {
   private static final String SERVICE_CALLBACK_DESCRIPTOR = "dev.apksim.IChildServiceControl";
   private static final int CALLBACK_CONNECTED = 1, CALLBACK_NULL_BINDING = 2, CALLBACK_DISCONNECTED = 3, CALLBACK_BINDING_DIED = 4;
 
-  private record RemoteServiceBinding(int token, String processName, IBinder control, IBinder callback) {}
+  private record RemoteServiceBinding(
+      int token, String processName, IBinder control, IBinder callback,
+      IBinder.DeathRecipient deathRecipient,
+      java.util.concurrent.atomic.AtomicBoolean connected,
+      java.util.concurrent.atomic.AtomicBoolean ended,
+      java.util.concurrent.atomic.AtomicBoolean cancelled) {}
 
   private record Session(
       String packageName,
@@ -192,6 +197,9 @@ final class LocalProviderProcesses {
       IBinder control = acquireServiceControl(owner);
       final int token;
       synchronized (REMOTE_SERVICE_BINDINGS) { token = nextRemoteServiceBinding++; }
+      java.util.concurrent.atomic.AtomicBoolean connected = new java.util.concurrent.atomic.AtomicBoolean();
+      java.util.concurrent.atomic.AtomicBoolean ended = new java.util.concurrent.atomic.AtomicBoolean();
+      java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
       Binder callback = new Binder() {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int transactionFlags)
             throws RemoteException {
@@ -202,12 +210,27 @@ final class LocalProviderProcesses {
           IBinder service = data.readStrongBinder();
           ComponentName name = flattened == null ? target : ComponentName.unflattenFromString(flattened);
           Runnable deliver = () -> {
-            switch (event) {
-              case CALLBACK_CONNECTED -> connection.onServiceConnected(name, service);
-              case CALLBACK_NULL_BINDING -> connection.onNullBinding(name);
-              case CALLBACK_DISCONNECTED -> connection.onServiceDisconnected(name);
-              case CALLBACK_BINDING_DIED -> connection.onBindingDied(name);
-              default -> System.err.println("[apksim] unknown child ServiceConnection callback " + event);
+            synchronized (connected) {
+              if (ended.get() || cancelled.get()) return;
+              switch (event) {
+                case CALLBACK_CONNECTED -> {
+                  connected.set(true);
+                  connection.onServiceConnected(name, service);
+                }
+                case CALLBACK_NULL_BINDING -> {
+                  connected.set(false);
+                  connection.onNullBinding(name);
+                }
+                case CALLBACK_DISCONNECTED -> {
+                  connected.set(false);
+                  connection.onServiceDisconnected(name);
+                }
+                case CALLBACK_BINDING_DIED -> {
+                  connected.set(false);
+                  connection.onBindingDied(name);
+                }
+                default -> System.err.println("[apksim] unknown child ServiceConnection callback " + event);
+              }
             }
           };
           if (executor != null) executor.execute(deliver);
@@ -215,13 +238,51 @@ final class LocalProviderProcesses {
           return true;
         }
       };
-      boolean bound = ChildServiceControlBinder.bindService(control, new Intent(intent).setComponent(target),
-          flags, token, callback);
+      IBinder.DeathRecipient deathRecipient = () -> {
+        boolean wasConnected;
+        synchronized (connected) {
+          if (!ended.compareAndSet(false, true)) return;
+          wasConnected = connected.getAndSet(false);
+        }
+        if (wasConnected) {
+          Runnable died = () -> {
+            synchronized (connected) {
+              if (cancelled.get()) return;
+              connection.onServiceDisconnected(target);
+              connection.onBindingDied(target);
+            }
+          };
+          if (executor != null) executor.execute(died);
+          else CALLBACK_MAIN.post(died);
+        }
+      };
+      // Watch the exact child generation before issuing BIND. A death racing the bind is
+      // remembered and suppresses late callbacks; the binding record is still retained
+      // after a successful bind so the caller can discharge its unbind obligation.
+      try {
+        control.linkToDeath(deathRecipient, 0);
+      } catch (RemoteException alreadyDead) {
+        return false;
+      }
+      boolean bound;
+      try {
+        bound = ChildServiceControlBinder.bindService(control, new Intent(intent).setComponent(target),
+            flags, token, callback);
+      } catch (RemoteException | RuntimeException failure) {
+        ended.set(true);
+        cancelled.set(true);
+        control.unlinkToDeath(deathRecipient, 0);
+        throw failure;
+      }
       if (bound) {
         synchronized (REMOTE_SERVICE_BINDINGS) {
           REMOTE_SERVICE_BINDINGS.computeIfAbsent(connection, ignored -> new ArrayList<>())
-              .add(new RemoteServiceBinding(token, owner, control, callback));
+              .add(new RemoteServiceBinding(token, owner, control, callback, deathRecipient, connected, ended, cancelled));
         }
+      } else {
+        ended.set(true);
+        cancelled.set(true);
+        control.unlinkToDeath(deathRecipient, 0);
       }
       return bound;
     } catch (PackageManager.NameNotFoundException missing) {
@@ -239,9 +300,26 @@ final class LocalProviderProcesses {
     if (bindings == null || bindings.isEmpty()) return false;
     RuntimeException failure = null;
     for (RemoteServiceBinding binding : bindings) {
+      // Forget callbacks before asking the child to unbind: an already queued callback
+      // must not arrive after the application has completed unbindService.
+      synchronized (binding.connected()) {
+        binding.ended().set(true);
+        binding.cancelled().set(true);
+        binding.connected().set(false);
+      }
+      binding.control().unlinkToDeath(binding.deathRecipient(), 0);
+      if (!binding.control().isBinderAlive()) continue; // child death already ended this binding
       try {
         ChildServiceControlBinder.unbindService(binding.control(), binding.token());
-      } catch (RemoteException | RuntimeException problem) {
+      } catch (RemoteException problem) {
+        // A child may exit between isBinderAlive() and UNBIND. Once the proxy observes
+        // that transport failure it is dead, so the remote process has already lost the
+        // binding and there is no live endpoint left to clean up.
+        if (binding.control().isBinderAlive()) {
+          if (failure == null) failure = new IllegalStateException("failed to unbind child Service token " + binding.token(), problem);
+          else failure.addSuppressed(problem);
+        }
+      } catch (RuntimeException problem) {
         if (failure == null) failure = new IllegalStateException("failed to unbind child Service token " + binding.token(), problem);
         else failure.addSuppressed(problem);
       }
