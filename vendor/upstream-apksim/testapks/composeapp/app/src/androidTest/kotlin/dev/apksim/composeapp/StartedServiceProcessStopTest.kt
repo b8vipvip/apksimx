@@ -265,7 +265,7 @@ class StartedServiceProcessStopTest {
   }
 
   private fun <T> invokeOffMainAndPumpMain(action: () -> T): T {
-    val task = java.util.concurrent.FutureTask(action)
+    val task = java.util.concurrent.FutureTask<T> { action() }
     Thread(task, "apksim-test-binder-worker").start()
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     while (!task.isDone) {
