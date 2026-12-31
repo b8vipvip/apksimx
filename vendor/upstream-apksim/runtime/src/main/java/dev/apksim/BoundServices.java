@@ -377,6 +377,11 @@ public final class BoundServices {
     records.remove(r.name);
   }
 
+  /** Reconcile a Service that called stopSelf()/stopSelfResult() after its start callback returned. */
+  public static void reconcileStartedServices(Application app) {
+    of(app).reconcileStartedServices();
+  }
+
   /** Reconcile services stopped by their own stopSelf()/stopSelfResult() call. */
   void reconcileStartedServices() {
     runOnMain(() -> {
