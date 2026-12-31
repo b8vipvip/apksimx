@@ -381,8 +381,14 @@ class ChildJvmLauncherTest {
       ).putExtra("marker", "started-through-child-binder")
       val startService = controlType.getMethod(
         "startService", android.os.IBinder::class.java, android.content.Intent::class.java)
-      val started = startService.invoke(null, controlBinder, serviceIntent) as android.content.ComponentName
-      assertEquals("$packageName.OtherProcessStartedService", started.className)
+      val started = startService.invoke(null, controlBinder, serviceIntent)
+      val startedComponent = started.javaClass.getMethod("component").invoke(started) as android.content.ComponentName
+      assertEquals("$packageName.OtherProcessStartedService", startedComponent.className)
+      assertEquals("fixture's START_NOT_STICKY mode must cross the child Binder",
+        android.app.Service.START_NOT_STICKY,
+        started.javaClass.getMethod("startMode").invoke(started) as Int)
+      assertEquals("first child start must receive startId 1", 1,
+        started.javaClass.getMethod("startId").invoke(started) as Int)
       val serviceMarker = dataDir.resolve("files/other-process-service-started")
       val serviceDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
       // The child may create the file before finishing its write.
