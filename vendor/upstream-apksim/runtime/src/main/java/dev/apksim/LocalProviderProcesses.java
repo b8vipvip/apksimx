@@ -40,6 +40,7 @@ final class LocalProviderProcesses {
       new HashMap<>();
   private static final class RemoteServiceCallbackState {
     final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
+    final java.util.concurrent.atomic.AtomicInteger bindings = new java.util.concurrent.atomic.AtomicInteger();
     IBinder binder;
     boolean connected;
     boolean disconnected;
@@ -211,6 +212,7 @@ final class LocalProviderProcesses {
       java.util.concurrent.atomic.AtomicBoolean ended = new java.util.concurrent.atomic.AtomicBoolean();
       java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
       RemoteServiceCallbackState callbackState = callbackState(connection, target);
+      callbackState.bindings.incrementAndGet();
       Binder callback = new Binder() {
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int transactionFlags)
             throws RemoteException {
@@ -296,6 +298,7 @@ final class LocalProviderProcesses {
       try {
         control.linkToDeath(deathRecipient, 0);
       } catch (RemoteException alreadyDead) {
+        releaseCallbackState(connection, target, callbackState);
         return false;
       }
       boolean bound;
@@ -306,6 +309,7 @@ final class LocalProviderProcesses {
         ended.set(true);
         cancelled.set(true);
         control.unlinkToDeath(deathRecipient, 0);
+        releaseCallbackState(connection, target, callbackState);
         throw failure;
       }
       if (bound) {
@@ -317,6 +321,7 @@ final class LocalProviderProcesses {
         ended.set(true);
         cancelled.set(true);
         control.unlinkToDeath(deathRecipient, 0);
+        releaseCallbackState(connection, target, callbackState);
       }
       return bound;
     } catch (PackageManager.NameNotFoundException missing) {
@@ -332,6 +337,22 @@ final class LocalProviderProcesses {
       return REMOTE_SERVICE_CALLBACKS
           .computeIfAbsent(connection, ignored -> new HashMap<>())
           .computeIfAbsent(component, ignored -> new RemoteServiceCallbackState());
+    }
+  }
+
+  /** Drop state created by a refused/failed bind when no sibling bind still owns it. */
+  private static void releaseCallbackState(
+      ServiceConnection connection, ComponentName component, RemoteServiceCallbackState state) {
+    int remaining = state.bindings.decrementAndGet();
+    if (remaining < 0) throw new IllegalStateException("child Service callback state reference underflow");
+    if (remaining != 0) return;
+    synchronized (REMOTE_SERVICE_BINDINGS) {
+      if (state.bindings.get() != 0 || REMOTE_SERVICE_BINDINGS.containsKey(connection)) return;
+      Map<ComponentName, RemoteServiceCallbackState> states = REMOTE_SERVICE_CALLBACKS.get(connection);
+      if (states != null && states.get(component) == state) {
+        states.remove(component);
+        if (states.isEmpty()) REMOTE_SERVICE_CALLBACKS.remove(connection);
+      }
     }
   }
 
