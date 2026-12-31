@@ -209,14 +209,17 @@ public final class ChildServiceControlBinder extends Binder {
       @Override public void onBindingDied(ComponentName name) { notifyParent(CALLBACK_BINDING_DIED, name, null); }
     };
     if (BINDINGS.putIfAbsent(token, connection) != null) throw new IllegalStateException("duplicate child Service binding token");
-    boolean bound = BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, null, connection);
+    boolean bound = callOnMainThread(
+        () -> BoundServices.of(RuntimeEnvironment.getApplication()).bind(intent, flags, null, connection));
     if (!bound) BINDINGS.remove(token, connection);
     return bound;
   }
 
   private void unbindOwnedService(int token) {
     ServiceConnection connection = BINDINGS.remove(token);
-    if (connection != null) BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection);
+    if (connection != null) {
+      callOnMainThread(() -> BoundServices.of(RuntimeEnvironment.getApplication()).unbind(connection));
+    }
   }
 
   private ComponentName startOwnedService(Intent intent) {
