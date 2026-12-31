@@ -187,6 +187,7 @@ final class LocalProviderProcesses {
       String owner = AppInfo.processExecutionPlan().processFor("service", component.getClassName());
       String current = System.getProperty("apksim.processName", app.getPackageName());
       if (owner.equals(current)) return false;
+      final ComponentName target = component;
       IBinder control = acquireServiceControl(owner);
       final int token;
       synchronized (REMOTE_SERVICE_BINDINGS) { token = nextRemoteServiceBinding++; }
@@ -198,7 +199,7 @@ final class LocalProviderProcesses {
           int event = data.readInt();
           String flattened = data.readString();
           IBinder service = data.readStrongBinder();
-          ComponentName name = flattened == null ? component : ComponentName.unflattenFromString(flattened);
+          ComponentName name = flattened == null ? target : ComponentName.unflattenFromString(flattened);
           Runnable deliver = () -> {
             switch (event) {
               case CALLBACK_CONNECTED -> connection.onServiceConnected(name, service);
@@ -213,7 +214,7 @@ final class LocalProviderProcesses {
           return true;
         }
       };
-      boolean bound = ChildServiceControlBinder.bindService(control, new Intent(intent).setComponent(component),
+      boolean bound = ChildServiceControlBinder.bindService(control, new Intent(intent).setComponent(target),
           flags, token, callback);
       if (bound) {
         synchronized (REMOTE_SERVICE_BINDINGS) {
