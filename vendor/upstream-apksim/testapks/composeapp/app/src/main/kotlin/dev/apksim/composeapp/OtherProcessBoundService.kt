@@ -18,9 +18,21 @@ class OtherProcessBoundService : Service() {
     }
   }
 
+  override fun onCreate() {
+    File(filesDir, "other-process-bound-service-created-count").appendText("created\n")
+    super.onCreate()
+  }
+
   override fun onBind(intent: Intent?): IBinder {
     File(filesDir, "other-process-bound-service-bound").writeText("bound")
     return binder
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    File(filesDir, "other-process-bound-service-started").appendText(
+      "${intent?.getStringExtra("marker") ?: "missing"}|$startId\n"
+    )
+    return START_NOT_STICKY
   }
 
   override fun onUnbind(intent: Intent?): Boolean {
@@ -30,6 +42,7 @@ class OtherProcessBoundService : Service() {
 
   override fun onDestroy() {
     File(filesDir, "other-process-bound-service-destroyed").writeText("destroyed")
+    File(filesDir, "other-process-bound-service-destroy-count").appendText("destroyed\n")
     super.onDestroy()
   }
 }

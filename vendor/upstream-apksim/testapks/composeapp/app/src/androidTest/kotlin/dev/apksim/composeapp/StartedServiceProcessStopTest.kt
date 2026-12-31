@@ -1,7 +1,11 @@
 package dev.apksim.composeapp
 
 import android.app.Application
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -266,6 +270,130 @@ class StartedServiceProcessStopTest {
     }
   }
 
+
+  @Test
+  fun boundAfterStartReusesStartedChildServiceAndLastUnbindDestroysIt() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val createdCount = hostDataDir.resolve("files/other-process-bound-service-created-count").toFile()
+      val bound = hostDataDir.resolve("files/other-process-bound-service-bound").toFile()
+      val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
+      val unbound = hostDataDir.resolve("files/other-process-bound-service-unbound").toFile()
+      val destroyed = hostDataDir.resolve("files/other-process-bound-service-destroyed").toFile()
+      val destroyCount = hostDataDir.resolve("files/other-process-bound-service-destroy-count").toFile()
+      createdCount.delete(); bound.delete(); started.delete(); unbound.delete(); destroyed.delete(); destroyCount.delete()
+
+      val intent = Intent(context, OtherProcessBoundService::class.java)
+      assertTrue("startService must return the manifest component",
+        context.startService(Intent(intent).putExtra("marker", "started-before-bind")) != null)
+      tick(work)
+      waitFor("started child Service before binding", {
+        "started=${describe(started)}; createdCount=${describe(createdCount)}; childLogs=${childProcessLogs()}"
+      }) { started.isFile && started.readLines().contains("started-before-bind|1") }
+      assertEquals("start must create one Service instance", 1, createdCount.readLines().size)
+
+      val connected = java.util.concurrent.atomic.AtomicReference<IBinder?>()
+      val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) { connected.set(service) }
+        override fun onNullBinding(name: ComponentName) { }
+        override fun onServiceDisconnected(name: ComponentName) { }
+        override fun onBindingDied(name: ComponentName) { }
+      }
+      assertTrue("the already-started child Service must accept BIND_AUTO_CREATE",
+        context.bindService(intent, connection, Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("bind callback on the already-started child Service", {
+        "bound=${describe(bound)}; connected=${connected.get()}; childLogs=${childProcessLogs()}"
+      }) { bound.isFile && connected.get() != null }
+      assertEquals("binding must reuse the started Service instance", 1, createdCount.readLines().size)
+
+      context.stopService(intent)
+      tick(work)
+      assertTrue("stopping the started reference must not destroy a still-bound Service",
+        !destroyed.exists() && connected.get()?.isBinderAlive() == true)
+
+      context.unbindService(connection)
+      tick(work)
+      waitFor("last unbind destroys the service started before binding", {
+        "unbound=${describe(unbound)}; destroyed=${describe(destroyed)}; childLogs=${childProcessLogs()}"
+      }) { unbound.isFile && destroyed.isFile }
+      assertEquals("one started Service instance must be destroyed exactly once", 1, destroyCount.readLines().size)
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
+  fun startedAndBoundChildServiceShareOneInstanceUntilBothReferencesEnd() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val createdCount = hostDataDir.resolve("files/other-process-bound-service-created-count").toFile()
+      val bound = hostDataDir.resolve("files/other-process-bound-service-bound").toFile()
+      val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
+      val unbound = hostDataDir.resolve("files/other-process-bound-service-unbound").toFile()
+      val destroyed = hostDataDir.resolve("files/other-process-bound-service-destroyed").toFile()
+      val destroyCount = hostDataDir.resolve("files/other-process-bound-service-destroy-count").toFile()
+      createdCount.delete(); bound.delete(); started.delete(); unbound.delete(); destroyed.delete(); destroyCount.delete()
+
+      val connected = java.util.concurrent.atomic.AtomicReference<IBinder?>()
+      val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, service: IBinder) { connected.set(service) }
+        override fun onNullBinding(name: ComponentName) { }
+        override fun onServiceDisconnected(name: ComponentName) { }
+        override fun onBindingDied(name: ComponentName) { }
+      }
+      val intent = Intent(context, OtherProcessBoundService::class.java)
+      assertTrue("child Service must accept BIND_AUTO_CREATE",
+        context.bindService(intent, connection, Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("child Service bind before start", {
+        "bound=${describe(bound)}; connected=${connected.get()}; childLogs=${childProcessLogs()}"
+      }) { bound.isFile && connected.get() != null }
+
+      assertTrue("the already-bound child Service must also accept startService",
+        context.startService(Intent(context, OtherProcessBoundService::class.java)
+          .putExtra("marker", "started-while-bound")) != null)
+      tick(work)
+      waitFor("started callback on the already-bound child Service", {
+        "started=${describe(started)}; createdCount=${describe(createdCount)}; childLogs=${childProcessLogs()}"
+      }) { started.isFile && started.readLines().contains("started-while-bound|1") }
+      assertEquals(
+        "started and bound paths must reuse one Service instance",
+        1, createdCount.readLines().size
+      )
+
+      // The Robolectric stopService boolean reflects its startedServices queue rather than
+      // Android's system-server running-state result; assert the child lifecycle effects below.
+      context.stopService(intent)
+      tick(work)
+      assertTrue(
+        "stopping a started Service must not destroy it while BIND_AUTO_CREATE is still held; " +
+          "destroyed=${describe(destroyed)}; unbound=${describe(unbound)}; childLogs=${childProcessLogs()}",
+        !destroyed.exists()
+      )
+      assertTrue("the binding must remain connected after stopService", connected.get()?.isBinderAlive() == true)
+
+      context.unbindService(connection)
+      tick(work)
+      waitFor("last unbind must destroy the now-unstarted child Service", {
+        "unbound=${describe(unbound)}; destroyed=${describe(destroyed)}; childLogs=${childProcessLogs()}"
+      }) { unbound.isFile && destroyed.isFile }
+      assertEquals("destroy callback must happen once", "destroyed", destroyed.readText())
+      assertEquals("one shared Service instance must be destroyed exactly once", 1, destroyCount.readLines().size)
+    } finally {
+      closeBackgroundWork()
+    }
+  }
 
   @Test
   fun nullBindingInChildProcessDeliversOnNullBindingWithoutConnectedCallback() {
