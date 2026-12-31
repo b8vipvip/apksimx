@@ -311,7 +311,15 @@ final class LocalProviderProcesses {
       if (!binding.control().isBinderAlive()) continue; // child death already ended this binding
       try {
         ChildServiceControlBinder.unbindService(binding.control(), binding.token());
-      } catch (RemoteException | RuntimeException problem) {
+      } catch (RemoteException problem) {
+        // A child may exit between isBinderAlive() and UNBIND. Once the proxy observes
+        // that transport failure it is dead, so the remote process has already lost the
+        // binding and there is no live endpoint left to clean up.
+        if (binding.control().isBinderAlive()) {
+          if (failure == null) failure = new IllegalStateException("failed to unbind child Service token " + binding.token(), problem);
+          else failure.addSuppressed(problem);
+        }
+      } catch (RuntimeException problem) {
         if (failure == null) failure = new IllegalStateException("failed to unbind child Service token " + binding.token(), problem);
         else failure.addSuppressed(problem);
       }
