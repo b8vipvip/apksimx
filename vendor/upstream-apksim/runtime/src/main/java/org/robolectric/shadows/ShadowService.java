@@ -6,6 +6,9 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Context;
 import dev.apksim.BackgroundWork;
+import dev.apksim.BoundServices;
+import android.os.Handler;
+import android.os.Looper;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
@@ -38,12 +41,14 @@ public class ShadowService extends ShadowContextWrapper {
   @Implementation
   protected void stopSelf() {
     selfStopped = true;
+    reconcileAfterSelfStop();
   }
 
   @Implementation
   protected void stopSelf(int id) {
     selfStopped = true;
     stopSelfId = id;
+    reconcileAfterSelfStop();
   }
 
   @Implementation
@@ -52,7 +57,14 @@ public class ShadowService extends ShadowContextWrapper {
     if (latest <= 0 || id != latest) return false;
     selfStopped = true;
     stopSelfResultId = id;
+    reconcileAfterSelfStop();
     return true;
+  }
+
+  private void reconcileAfterSelfStop() {
+    // ActivityManager processes stopSelf after the current Service callback unwinds.
+    new Handler(Looper.getMainLooper()).post(
+        () -> BoundServices.reconcileStartedServices(realService.getApplication()));
   }
 
   @Implementation
