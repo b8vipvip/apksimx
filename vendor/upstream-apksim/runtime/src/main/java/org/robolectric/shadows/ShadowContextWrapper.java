@@ -76,7 +76,7 @@ public class ShadowContextWrapper {
    */
   @Implementation
   protected ComponentName startService(Intent service) {
-    if (BoundServices.handles(realContextWrapper, service)) {
+    if (Boolean.getBoolean("apksim.childBootstrap") && BoundServices.handles(realContextWrapper, service)) {
       return BoundServices.startService(realContextWrapper, service);
     }
     try {
@@ -88,7 +88,7 @@ public class ShadowContextWrapper {
 
   @Implementation
   protected ComponentName startForegroundService(Intent service) {
-    if (BoundServices.handles(realContextWrapper, service)) {
+    if (Boolean.getBoolean("apksim.childBootstrap") && BoundServices.handles(realContextWrapper, service)) {
       return BoundServices.startService(realContextWrapper, service);
     }
     try {
@@ -100,7 +100,7 @@ public class ShadowContextWrapper {
 
   @Implementation
   protected boolean stopService(Intent service) {
-    if (BoundServices.handles(realContextWrapper, service)) {
+    if (Boolean.getBoolean("apksim.childBootstrap") && BoundServices.handles(realContextWrapper, service)) {
       return BoundServices.stopService(realContextWrapper, service);
     }
     try {
