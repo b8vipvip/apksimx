@@ -462,6 +462,72 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun repeatedChildBindsWithSameConnectionDeliverConnectedOnceAndUnbindAll() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val eventsFile = hostDataDir.resolve("files/other-process-rebind-events").toFile()
+      eventsFile.delete()
+      val action = "dev.apksim.composeapp.REPEATED_SAME_CONNECTION"
+      val connectedCount = java.util.concurrent.atomic.AtomicInteger(0)
+      val binder = java.util.concurrent.atomic.AtomicReference<android.os.IBinder?>()
+      val callbackErrors = java.util.concurrent.CopyOnWriteArrayList<String>()
+      val connection = object : android.content.ServiceConnection {
+        override fun onServiceConnected(name: android.content.ComponentName, service: android.os.IBinder) {
+          connectedCount.incrementAndGet()
+          binder.set(service)
+        }
+        override fun onNullBinding(name: android.content.ComponentName) {
+          callbackErrors.add("unexpected null binding")
+        }
+        override fun onServiceDisconnected(name: android.content.ComponentName) {
+          callbackErrors.add("unexpected disconnect")
+        }
+        override fun onBindingDied(name: android.content.ComponentName) {
+          callbackErrors.add("unexpected binding death")
+        }
+      }
+      val intent = Intent(context, OtherProcessRebindingService::class.java).setAction(action)
+      assertTrue("first bind with a shared ServiceConnection must succeed",
+        context.bindService(intent, connection, android.content.Context.BIND_AUTO_CREATE))
+      assertTrue("second bind with the same ServiceConnection must succeed",
+        context.bindService(intent, connection, android.content.Context.BIND_AUTO_CREATE))
+      tick(work)
+      waitFor("shared ServiceConnection callback", {
+        "connectedCount=${connectedCount.get()}; events=${describe(eventsFile)}; childLogs=${childProcessLogs()}"
+      }) { connectedCount.get() >= 1 && eventsFile.isFile }
+      Thread.sleep(100)
+      assertEquals("one ServiceConnection must not receive duplicate onServiceConnected for the same Binder",
+        1, connectedCount.get())
+      assertTrue("no unexpected callbacks: $callbackErrors", callbackErrors.isEmpty())
+      assertEquals("identical binds must share one child Service instance",
+        listOf("create", "bind:$action"), eventsFile.readLines())
+      assertTrue("the shared child Binder must remain alive", binder.get()!!.isBinderAlive())
+
+      // Android requires only one unbind call for a ServiceConnection even if bindService
+      // was called repeatedly with that same object. It must release both child-side tokens.
+      context.unbindService(connection)
+      tick(work)
+      waitFor("all repeated child bindings released", {
+        "events=${describe(eventsFile)}; childLogs=${childProcessLogs()}"
+      }) { eventsFile.isFile && eventsFile.readLines().contains("destroy") }
+      assertEquals("repeated binds must produce one final lifecycle teardown",
+        listOf("create", "bind:$action", "unbind:$action", "destroy"), eventsFile.readLines())
+      val registry = Class.forName("dev.apksim.LocalProviderProcesses")
+        .getDeclaredField("REMOTE_SERVICE_BINDINGS").apply { isAccessible = true }
+        .get(null) as Map<*, *>
+      assertTrue("all parent-side binding tokens must be removed after one unbind",
+        !registry.containsKey(connection))
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun childControlBinderDeathNotifiesConnectedParentOnceAndAllowsUnbind() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
