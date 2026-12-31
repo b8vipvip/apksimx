@@ -268,7 +268,7 @@ final class LocalProviderProcesses {
       try {
         bound = ChildServiceControlBinder.bindService(control, new Intent(intent).setComponent(target),
             flags, token, callback);
-      } catch (Exception failure) {
+      } catch (RemoteException | RuntimeException failure) {
         ended.set(true);
         cancelled.set(true);
         control.unlinkToDeath(deathRecipient, 0);
