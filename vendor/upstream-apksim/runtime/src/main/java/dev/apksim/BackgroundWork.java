@@ -115,7 +115,7 @@ public final class BackgroundWork {
         ensureServiceProcess(plan, c.getClassName(), currentProcess);
         BoundServices.startService(app, si);
         System.err.println("[apksim] service start delivered to shared lifecycle manager: " + c.getShortClassName());
-      } catch (ReflectiveOperationException | RuntimeException e) {
+      } catch (RuntimeException e) {
         System.err.println("[apksim] service " + c.getShortClassName() + " failed to start: " + e);
       }
     }
