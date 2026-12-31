@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 
 /** stopService must be delivered to the child JVM that owns the started Service instance. */
 @RunWith(AndroidJUnit4::class)
@@ -269,26 +270,19 @@ class StartedServiceProcessStopTest {
     Thread(task, "apksim-test-binder-worker").start()
     val instrumentation = InstrumentationRegistry.getInstrumentation()
     val mainLooper = android.os.Looper.getMainLooper()
-    // The instrumentation runner uses Robolectric's paused main-looper scheduler.
-    // A runOnMainSync barrier can run before a message posted by the worker's
-    // main-thread task, so explicitly idle the scheduler until the worker returns.
-    val shadowLooper = try {
-      val shadows = Class.forName("org.robolectric.Shadows")
-      shadows.getMethod("shadowOf", android.os.Looper::class.java).invoke(null, mainLooper)
-    } catch (failure: ReflectiveOperationException) {
-      null
-    }
-    val idle = shadowLooper?.javaClass?.methods?.firstOrNull {
-      it.name == "idle" && it.parameterCount == 0
-    }
-    while (!task.isDone) {
-      if (idle != null) idle.invoke(shadowLooper)
+    // Use Robolectric's actual scheduler directly. Instrumentation idle barriers may
+    // run before Handler.post(task), leaving the child-side attach queued indefinitely.
+    val scheduler = shadowOf(mainLooper)
+    val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
+    while (!task.isDone && System.nanoTime() < deadline) {
+      scheduler.idle()
       instrumentation.waitForIdleSync()
       Thread.sleep(5)
     }
-    if (idle != null) idle.invoke(shadowLooper)
+    scheduler.idle()
     instrumentation.waitForIdleSync()
-    return task.get()
+    assertTrue("worker must finish after child main-looper dispatch", task.isDone)
+    return task.get(1, java.util.concurrent.TimeUnit.SECONDS)
   }
 
   private class DeathTrackingBinder : android.os.Binder() {
