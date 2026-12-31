@@ -241,14 +241,18 @@ class StartedServiceProcessStopTest {
       ).apply { isAccessible = true }
       val callback = DeathTrackingBinder()
 
-      assertTrue("child-owned bind must be accepted",
+      val accepted = invokeOffMainAndPumpMain {
         bind.invoke(childControl, Intent(context, OtherProcessBoundService::class.java),
-          android.content.Context.BIND_AUTO_CREATE, 991, callback) as Boolean)
+          android.content.Context.BIND_AUTO_CREATE, 991, callback) as Boolean
+      }
+      assertTrue("child-owned bind must be accepted", accepted)
       waitFor("child-side Service onBind before simulated parent death", {
         "bound=${describe(bound)}; unbound=${describe(unbound)}"
       }) { bound.isFile }
 
-      callback.simulateDeath()
+      // Binder death arrives on a Binder thread on Android. Keep the test thread pumping
+      // the Host main looper while the death recipient marshals unbind back to it.
+      invokeOffMainAndPumpMain { callback.simulateDeath() }
       waitFor("child-side unbind and destruction after parent callback death", {
         "bound=${describe(bound)}; unbound=${describe(unbound)}; destroyed=${describe(destroyed)}"
       }) { unbound.isFile && destroyed.isFile }
@@ -258,6 +262,18 @@ class StartedServiceProcessStopTest {
       if (previousProcess == null) System.clearProperty("apksim.processName")
       else System.setProperty("apksim.processName", previousProcess)
     }
+  }
+
+  private fun <T> invokeOffMainAndPumpMain(action: () -> T): T {
+    val task = java.util.concurrent.FutureTask(action)
+    Thread(task, "apksim-test-binder-worker").start()
+    val instrumentation = InstrumentationRegistry.getInstrumentation()
+    while (!task.isDone) {
+      instrumentation.waitForIdleSync()
+      Thread.sleep(5)
+    }
+    instrumentation.waitForIdleSync()
+    return task.get()
   }
 
   private class DeathTrackingBinder : android.os.Binder() {
