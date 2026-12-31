@@ -18,6 +18,11 @@ class OtherProcessBoundService : Service() {
     }
   }
 
+  override fun onCreate() {
+    File(filesDir, "other-process-bound-service-created-count").appendText("created\n")
+    super.onCreate()
+  }
+
   override fun onBind(intent: Intent?): IBinder {
     File(filesDir, "other-process-bound-service-bound").writeText("bound")
     return binder
@@ -37,6 +42,7 @@ class OtherProcessBoundService : Service() {
 
   override fun onDestroy() {
     File(filesDir, "other-process-bound-service-destroyed").writeText("destroyed")
+    File(filesDir, "other-process-bound-service-destroy-count").appendText("destroyed\n")
     super.onDestroy()
   }
 }
