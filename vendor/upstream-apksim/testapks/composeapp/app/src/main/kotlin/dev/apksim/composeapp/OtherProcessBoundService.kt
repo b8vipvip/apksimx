@@ -23,6 +23,13 @@ class OtherProcessBoundService : Service() {
     return binder
   }
 
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    File(filesDir, "other-process-bound-service-started").appendText(
+      "${intent?.getStringExtra("marker") ?: "missing"}|$startId\n"
+    )
+    return START_NOT_STICKY
+  }
+
   override fun onUnbind(intent: Intent?): Boolean {
     File(filesDir, "other-process-bound-service-unbound").writeText("unbound")
     return false
