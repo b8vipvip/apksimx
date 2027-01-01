@@ -36,6 +36,9 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       long readyAtNanos,
       String lastError) {}
 
+  /** A supervised child generation that exited after being launched. */
+  public record ExitEvent(String processName, long generation, String reason) {}
+
   /** Minimal process contract, deliberately independent of a concrete JVM implementation. */
   public interface ChildProcess {
     long pid();
@@ -69,6 +72,8 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   private final ProcessExecutionPlan plan;
   private final Starter starter;
   private final Map<String, Slot> slots = new ConcurrentHashMap<>();
+  private final java.util.concurrent.CopyOnWriteArrayList<Consumer<ExitEvent>> exitListeners =
+      new java.util.concurrent.CopyOnWriteArrayList<>();
   private final ExecutorService startupExecutor = Executors.newCachedThreadPool(new ThreadFactory() {
     private final AtomicInteger sequence = new AtomicInteger();
     @Override public Thread newThread(Runnable task) {
@@ -78,6 +83,14 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     }
   });
   private volatile boolean closed;
+
+  /** Register a parent-side observer for child exits. Callbacks run after the slot lock is released. */
+  public AutoCloseable addExitListener(Consumer<ExitEvent> listener) {
+    if (listener == null) throw new IllegalArgumentException("exit listener is required");
+    if (closed) throw new IllegalStateException("process coordinator is closed");
+    exitListeners.add(listener);
+    return () -> exitListeners.remove(listener);
+  }
 
   public ProviderProcessCoordinator(ProcessExecutionPlan plan, Starter starter) {
     if (plan == null) throw new IllegalArgumentException("process plan must not be null");
@@ -238,6 +251,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
   public void processExited(String processName, long generation, String reason) {
     requireDeclared(processName);
     Slot slot = slots.get(processName);
+    ExitEvent event;
     synchronized (slot) {
       if (closed || slot.generation != generation || slot.stoppingAfterFailure
           || (slot.state != State.STARTING && slot.state != State.READY
@@ -247,11 +261,20 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
       slot.process = null;
       slot.state = State.CRASHED;
       if (!failed) slot.lastError = reason == null || reason.isBlank() ? "child process exited" : reason;
+      event = new ExitEvent(processName, generation, slot.lastError);
       if (starting && slot.starting != null) {
         // The supervisor has observed the child's death: wake every startup waiter now,
         // rather than waiting for awaitReady to return or for their individual deadlines.
         slot.starting.completeExceptionally(new IllegalStateException(
             "provider process " + processName + " exited during startup: " + slot.lastError));
+      }
+    }
+    // Never run parent callbacks while holding a slot monitor: they may schedule a replacement.
+    for (Consumer<ExitEvent> listener : exitListeners) {
+      try {
+        listener.accept(event);
+      } catch (RuntimeException failure) {
+        System.err.println("[apksim] child-exit listener failed for " + processName + ": " + failure);
       }
     }
   }
@@ -321,6 +344,7 @@ public final class ProviderProcessCoordinator implements AutoCloseable {
     }
     // Publish STOPPED and wake all waiters before interrupting or stopping a child. A slow
     // or unresponsive child must not hold the slot monitor or block the other waiters.
+    exitListeners.clear();
     startupExecutor.shutdownNow();
     RuntimeException failure = null;
     for (ChildProcess child : owned) {
