@@ -32,8 +32,10 @@ class OtherProcessBoundService : Service() {
     File(filesDir, "other-process-bound-service-started").appendText(
       "${intent?.getStringExtra("marker") ?: "missing"}|$startId\n"
     )
-    val requestedMode = intent?.getIntExtra("requestedStartMode", START_NOT_STICKY) ?: START_NOT_STICKY
+    val requestedMode = intent?.getIntExtra("requestedStartMode", START_STICKY) ?: START_STICKY
     File(filesDir, "other-process-bound-service-start-modes").appendText("$startId|$requestedMode\n")
+    File(filesDir, "other-process-bound-service-start-flags").appendText("$startId|$flags\n")
+    if (intent?.getBooleanExtra("stopSelfImmediately", false) == true) stopSelf()
     return requestedMode
   }
 

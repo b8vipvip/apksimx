@@ -95,6 +95,196 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun childStopSelfClearsParentStickyRestartRecordEvenWhenItRacesStartReply() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val component = ComponentName(context, OtherProcessBoundService::class.java)
+      val processName = context.packageManager.getServiceInfo(component, 0).processName
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val recordsField = processes.getDeclaredField("REMOTE_STARTED_SERVICES").apply { isAccessible = true }
+      @Suppress("UNCHECKED_CAST")
+      val records = recordsField.get(null) as MutableMap<String, Any>
+      val key = "$processName|${component.flattenToString()}"
+      records.remove(key)
+
+      val sticky = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_STICKY)
+        .putExtra("marker", "sticky-ledger")
+      assertTrue(context.startService(sticky) != null)
+      tick(work)
+      waitFor("parent sticky restart record", { "records=$records; childLogs=${childProcessLogs()}" }) {
+        records.containsKey(key)
+      }
+      val saved = records[key]!!
+      assertEquals(Service.START_STICKY, saved.javaClass.getMethod("startMode").invoke(saved) as Int)
+
+      // stopSelf runs inside onStartCommand, before the synchronous Binder start reply
+      // reaches the parent. The callback must retain this event and apply it when armed.
+      val selfStopping = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_STICKY)
+        .putExtra("marker", "self-stop")
+        .putExtra("stopSelfImmediately", true)
+      assertTrue(context.startService(selfStopping) != null)
+      tick(work)
+      waitFor("stopSelf to remove the parent restart record", {
+        "records=$records; childLogs=${childProcessLogs()}"
+      }) { !records.containsKey(key) }
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
+  fun redeliverServiceRestartsInNewChildGenerationWithLastIntent() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val component = ComponentName(context, OtherProcessBoundService::class.java)
+      val processName = context.packageManager.getServiceInfo(component, 0).processName
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
+      val flags = hostDataDir.resolve("files/other-process-bound-service-start-flags").toFile()
+      started.delete()
+      flags.delete()
+
+      val redeliver = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_REDELIVER_INTENT)
+        .putExtra("marker", "redelivery-proof")
+      assertTrue(context.startService(redeliver) != null)
+      tick(work)
+      waitFor("initial redeliver start", { "started=${describe(started)}; childLogs=${childProcessLogs()}" }) {
+        started.isFile && started.readLines().contains("redelivery-proof|1")
+      }
+
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }
+        .invoke(session)
+      val statusMethod = coordinator.javaClass.getMethod("status", String::class.java)
+      val firstGeneration = statusMethod.invoke(coordinator, processName)
+        .javaClass.getMethod("generation").invoke(statusMethod.invoke(coordinator, processName)) as Long
+      val slots = coordinator.javaClass.getDeclaredField("slots").apply { isAccessible = true }
+        .get(coordinator) as Map<*, *>
+      val slot = slots[processName]!!
+      val child = slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
+
+      waitFor("START_REDELIVER_INTENT after child process death", {
+        val status = statusMethod.invoke(coordinator, processName)
+        "started=${describe(started)}; generation=${status.javaClass.getMethod("generation").invoke(status)}; " +
+          "state=${status.javaClass.getMethod("state").invoke(status)}; childLogs=${childProcessLogs()}"
+      }) {
+        val status = statusMethod.invoke(coordinator, processName)
+        val generation = status.javaClass.getMethod("generation").invoke(status) as Long
+        started.isFile && started.readLines().count { it == "redelivery-proof|1" } >= 2
+          && flags.isFile && flags.readLines().contains("1|${Service.START_FLAG_REDELIVERY}")
+          && generation > firstGeneration
+      }
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
+  fun stickyServiceRestartsWithComponentOnlyIntentAfterChildProcessDeath() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val component = ComponentName(context, OtherProcessBoundService::class.java)
+      val processName = context.packageManager.getServiceInfo(component, 0).processName
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
+      started.delete()
+
+      val sticky = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_STICKY)
+        .putExtra("marker", "sticky-original")
+      assertTrue(context.startService(sticky) != null)
+      tick(work)
+      waitFor("initial sticky start", { "started=${describe(started)}; childLogs=${childProcessLogs()}" }) {
+        started.isFile && started.readLines().contains("sticky-original|1")
+      }
+
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }
+        .invoke(session)
+      val statusMethod = coordinator.javaClass.getMethod("status", String::class.java)
+      val before = statusMethod.invoke(coordinator, processName)
+      val firstGeneration = before.javaClass.getMethod("generation").invoke(before) as Long
+      val slots = coordinator.javaClass.getDeclaredField("slots").apply { isAccessible = true }
+        .get(coordinator) as Map<*, *>
+      val child = slots[processName]!!.let { slot ->
+        slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
+      }
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
+
+      waitFor("START_STICKY with empty Intent after child process death", {
+        val status = statusMethod.invoke(coordinator, processName)
+        "started=${describe(started)}; generation=${status.javaClass.getMethod("generation").invoke(status)}; " +
+          "state=${status.javaClass.getMethod("state").invoke(status)}; childLogs=${childProcessLogs()}"
+      }) {
+        val status = statusMethod.invoke(coordinator, processName)
+        val generation = status.javaClass.getMethod("generation").invoke(status) as Long
+        started.isFile && started.readLines().any { it == "missing|1" } && generation > firstGeneration
+      }
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
+  fun staleStopSelfCallbackCannotClearRecordFromReplacementGeneration() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val component = ComponentName(context, OtherProcessBoundService::class.java)
+    val processName = "dev.apksim.composeapp:other"
+    val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+    val records = processes.getDeclaredField("REMOTE_STARTED_SERVICES").apply { isAccessible = true }
+      .get(null) as MutableMap<String, Any>
+    val key = "$processName|${component.flattenToString()}"
+    val recordType = Class.forName("dev.apksim.LocalProviderProcesses" + 36.toChar() + "RemoteStartedService")
+    val recordConstructor = recordType.declaredConstructors.single().apply { isAccessible = true }
+    val replacement = recordConstructor.newInstance(
+      processName, component, Intent(context, OtherProcessBoundService::class.java),
+      Service.START_STICKY, 1, 2L
+    )
+    records[key] = replacement
+    try {
+      val callbackType = Class.forName("dev.apksim.LocalProviderProcesses" + 36.toChar() + "StartedServiceStateCallback")
+      val callback = callbackType.getDeclaredConstructor(
+        String::class.java, ComponentName::class.java, Long::class.javaPrimitiveType
+      ).apply { isAccessible = true }.newInstance(processName, component, 1L) as android.os.IBinder
+      callbackType.getDeclaredMethod("arm", Int::class.javaPrimitiveType)
+        .apply { isAccessible = true }.invoke(callback, 1)
+      val data = android.os.Parcel.obtain()
+      try {
+        data.writeInterfaceToken("dev.apksim.IChildStartedServiceState")
+        data.writeString(component.flattenToString())
+        data.writeInt(1)
+        data.writeInt(0)
+        assertTrue(callback.transact(
+          android.os.IBinder.FIRST_CALL_TRANSACTION, data, null, android.os.IBinder.FLAG_ONEWAY
+        ))
+      } finally {
+        data.recycle()
+      }
+      assertTrue("old generation callback must not clear replacement generation's start record",
+        records[key] === replacement)
+    } finally {
+      records.remove(key)
+    }
+  }
+
+  @Test
   fun startedServiceStartIdsIncreaseAndStopDestroysTheChildInstance() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application

@@ -77,6 +77,8 @@ public final class BoundServices {
     Intent startIntent;
     /** While its onCreate runs: Robolectric's create() runs the main looper, which may hold another binding's attach. */
     boolean creating;
+    android.os.IBinder startedStateCallback;
+    int lastNotifiedStoppedStartId;
 
     Record(ComponentName name, Class<? extends Service> cls) {
       this.name = name;
@@ -194,13 +196,24 @@ public final class BoundServices {
 
   /** Start a manifest-owned Service in its declared process, sharing BoundServices' controller with binds. */
   public static StartResult startService(Context context, Intent intent) {
+    return startService(context, intent, null);
+  }
+
+  /** Start a Service and optionally report later stopSelf transitions to the parent process. */
+  public static StartResult startService(Context context, Intent intent, android.os.IBinder stateCallback) {
+    return startService(context, intent, stateCallback, 0);
+  }
+
+  /** Internal system-server replay path; start flags preserve Android redelivery semantics. */
+  public static StartResult startService(
+      Context context, Intent intent, android.os.IBinder stateCallback, int startFlags) {
     ComponentName name = component(context, intent);
     if (name == null || !name.getPackageName().equals(context.getPackageName())) return null;
     ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
     String owner = plan.processFor("service", name.getClassName());
     String current = System.getProperty("apksim.processName", context.getPackageName());
-    if (!owner.equals(current)) return LocalProviderProcesses.startService(owner, new Intent(intent).setComponent(name));
-    return of((Application) context.getApplicationContext()).start(intent, name);
+    if (!owner.equals(current)) return LocalProviderProcesses.startService(owner, new Intent(intent).setComponent(name), startFlags);
+    return of((Application) context.getApplicationContext()).start(intent, name, stateCallback, startFlags);
   }
 
   /** Stop only the started reference; a live auto-create binding keeps the same Service instance alive. */
@@ -214,7 +227,7 @@ public final class BoundServices {
     return of((Application) context.getApplicationContext()).stop(name);
   }
 
-  private StartResult start(Intent intent, ComponentName name) {
+  private StartResult start(Intent intent, ComponentName name, android.os.IBinder stateCallback, int startFlags) {
     Class<? extends Service> cls;
     try {
       cls = Class.forName(name.getClassName(), false, app.getClassLoader()).asSubclass(Service.class);
@@ -232,6 +245,8 @@ public final class BoundServices {
         }
       }
       record.started = true;
+      record.startedStateCallback = stateCallback;
+      record.lastNotifiedStoppedStartId = 0;
       record.startIntent = new Intent(intent).setComponent(name);
       int startId = ++record.nextStartId;
       Service service = record.controller.get();
@@ -239,9 +254,10 @@ public final class BoundServices {
       // ServiceController.startCommand discards onStartCommand's return value.
       // Keep the callback on the owning main looper and retain the exact mode for restart policy.
       record.controller.withIntent(new Intent(record.startIntent));
-      int startMode = service.onStartCommand(new Intent(record.startIntent), 0, startId);
+      int startMode = service.onStartCommand(new Intent(record.startIntent), startFlags, startId);
       // A non-auto-create binding may have been waiting for a service started by this call.
       settle(record);
+      if (!record.started) notifyStopped(record, startId);
       return new StartResult(name, startMode, startId);
     });
   }
@@ -334,7 +350,10 @@ public final class BoundServices {
     }
     Service s = r.controller.get();
     // stopSelf()/stopSelfResult() clear the started reference, not live bindings.
-    if (r.started && org.robolectric.Shadows.shadowOf(s).isStoppedBySelf()) r.started = false;
+    if (r.started && org.robolectric.Shadows.shadowOf(s).isStoppedBySelf()) {
+      r.started = false;
+      notifyStopped(r, r.nextStartId);
+    }
     for (Binding b : r.bindings.values()) {
       if (!b.conns.isEmpty() && !b.bound) {
         if (!b.received) {
@@ -382,6 +401,24 @@ public final class BoundServices {
     records.remove(r.name);
   }
 
+  private static void notifyStopped(Record record, int startId) {
+    android.os.IBinder callback = record.startedStateCallback;
+    if (callback == null || startId <= 0 || record.lastNotifiedStoppedStartId == startId) return;
+    record.lastNotifiedStoppedStartId = startId;
+    android.os.Parcel data = android.os.Parcel.obtain();
+    try {
+      data.writeInterfaceToken("dev.apksim.IChildStartedServiceState");
+      data.writeString(record.name.flattenToString());
+      data.writeInt(startId);
+      data.writeInt(0);
+      callback.transact(android.os.IBinder.FIRST_CALL_TRANSACTION, data, null, android.os.IBinder.FLAG_ONEWAY);
+    } catch (android.os.RemoteException failure) {
+      System.err.println("[apksim] cannot report stopSelf for " + record.name + ": " + failure);
+    } finally {
+      data.recycle();
+    }
+  }
+
   /** Reconcile a Service that called stopSelf()/stopSelfResult() after its start callback returned. */
   public static void reconcileStartedServices(Application app) {
     of(app).reconcileStartedServices();
@@ -394,6 +431,7 @@ public final class BoundServices {
         if (record.started && record.controller != null
             && org.robolectric.Shadows.shadowOf(record.controller.get()).isStoppedBySelf()) {
           record.started = false;
+          notifyStopped(record, record.nextStartId);
           settle(record);
         }
       }

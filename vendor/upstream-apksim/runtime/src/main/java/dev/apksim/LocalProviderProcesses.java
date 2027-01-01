@@ -47,7 +47,70 @@ final class LocalProviderProcesses {
     boolean bindingDied;
   }
   private static int nextRemoteServiceBinding = 1;
+  private static final String STARTED_STATE_DESCRIPTOR = "dev.apksim.IChildStartedServiceState";
+  private record RemoteStartedService(String processName, ComponentName component, Intent intent,
+      int startMode, int startId, long generation) {}
+  private static final Map<String, RemoteStartedService> REMOTE_STARTED_SERVICES = new HashMap<>();
+
+  /** Parent-owned callback: handles stopSelf even when it races the synchronous START reply. */
+  private static final class StartedServiceStateCallback extends Binder {
+    private final String processName;
+    private final ComponentName component;
+    private final long generation;
+    private final java.util.concurrent.atomic.AtomicInteger expectedStartId =
+        new java.util.concurrent.atomic.AtomicInteger();
+    private final java.util.concurrent.atomic.AtomicInteger pendingStoppedStartId =
+        new java.util.concurrent.atomic.AtomicInteger();
+
+    StartedServiceStateCallback(String processName, ComponentName component, long generation) {
+      this.processName = processName;
+      this.component = component;
+      this.generation = generation;
+    }
+
+    long generation() { return generation; }
+
+    void arm(int startId) {
+      expectedStartId.set(startId);
+      if (pendingStoppedStartId.get() == startId) removeStartedService(processName, component, generation, startId);
+    }
+
+    @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+      if (code != IBinder.FIRST_CALL_TRANSACTION) return super.onTransact(code, data, reply, flags);
+      data.enforceInterface(STARTED_STATE_DESCRIPTOR);
+      String flattened = data.readString();
+      int startId = data.readInt();
+      boolean started = data.readInt() != 0;
+      ComponentName reported = flattened == null ? component : ComponentName.unflattenFromString(flattened);
+      if (!started && component.equals(reported)) {
+        pendingStoppedStartId.set(startId);
+        if (expectedStartId.get() == startId) removeStartedService(processName, component, generation, startId);
+      }
+      return true;
+    }
+  }
+
+  private static String startedServiceKey(String processName, ComponentName component) {
+    return processName + "|" + component.flattenToString();
+  }
+
+  private static void removeStartedService(
+      String processName, ComponentName component, long generation, int startId) {
+    synchronized (REMOTE_STARTED_SERVICES) {
+      String key = startedServiceKey(processName, component);
+      RemoteStartedService current = REMOTE_STARTED_SERVICES.get(key);
+      if (current != null && current.generation() == generation && current.startId() == startId) {
+        REMOTE_STARTED_SERVICES.remove(key);
+      }
+    }
+  }
   private static final Handler CALLBACK_MAIN = new Handler(Looper.getMainLooper());
+  private static final java.util.concurrent.ScheduledExecutorService SERVICE_RESTARTS =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "apksim-child-service-restarts");
+        thread.setDaemon(true);
+        return thread;
+      });
   private static final String SERVICE_CALLBACK_DESCRIPTOR = "dev.apksim.IChildServiceControl";
   private static final int CALLBACK_CONNECTED = 1, CALLBACK_NULL_BINDING = 2, CALLBACK_DISCONNECTED = 3, CALLBACK_BINDING_DIED = 4;
 
@@ -65,7 +128,8 @@ final class LocalProviderProcesses {
       Path endpointRoot,
       Path serviceEndpointRoot,
       ProviderProcessCoordinator coordinator,
-      ChildApkProcessLauncher launcher) {}
+      ChildApkProcessLauncher launcher,
+      AutoCloseable exitListener) {}
 
   private LocalProviderProcesses() {}
 
@@ -98,7 +162,9 @@ final class LocalProviderProcesses {
     Path logs = cacheRoot.resolve("work").resolve("provider-processes").resolve(app.getPackageName()).resolve(slot);
     ChildApkProcessLauncher launcher = new ChildApkProcessLauncher();
     ProviderProcessCoordinator coordinator = launcher.coordinator(plan, apk, cacheRoot, slot, logs);
-    session = new Session(app.getPackageName(), plan.mainProcess(), slot, endpointRoot, serviceEndpointRoot, coordinator, launcher);
+    AutoCloseable exitListener = coordinator.addExitListener(LocalProviderProcesses::onChildProcessExited);
+    session = new Session(app.getPackageName(), plan.mainProcess(), slot, endpointRoot, serviceEndpointRoot,
+        coordinator, launcher, exitListener);
     try {
       RemoteProviders.installLocalProcessProviders(app, routes);
     } catch (Exception failure) {
@@ -163,12 +229,84 @@ final class LocalProviderProcesses {
     }
   }
 
+  private static void onChildProcessExited(ProviderProcessCoordinator.ExitEvent event) {
+    List<RemoteStartedService> restart;
+    synchronized (REMOTE_STARTED_SERVICES) {
+      restart = REMOTE_STARTED_SERVICES.values().stream()
+          .filter(record -> record.processName().equals(event.processName()))
+          .toList();
+    }
+    for (RemoteStartedService record : restart) {
+      SERVICE_RESTARTS.execute(() -> restartRemoteStartedService(record, event.generation(), 0));
+    }
+  }
+
+  private static void restartRemoteStartedService(
+      RemoteStartedService previous, long failedGeneration, int attempt) {
+    String key = startedServiceKey(previous.processName(), previous.component());
+    synchronized (REMOTE_STARTED_SERVICES) {
+      if (REMOTE_STARTED_SERVICES.get(key) != previous) return;
+    }
+    if (attempt >= 4) {
+      System.err.println("[apksim] giving up restarting " + previous.component().flattenToShortString()
+          + " after child generation " + failedGeneration + " failed repeatedly");
+      return;
+    }
+    long delayMs = Math.min(8_000L, 500L << attempt);
+    SERVICE_RESTARTS.schedule(() -> {
+      synchronized (REMOTE_STARTED_SERVICES) {
+        if (REMOTE_STARTED_SERVICES.get(key) != previous) return;
+      }
+      Intent restartIntent = previous.startMode() == android.app.Service.START_STICKY
+          ? new Intent().setComponent(previous.component())
+          : new Intent(previous.intent()).setComponent(previous.component());
+      try {
+        int restartFlags = previous.startMode() == android.app.Service.START_REDELIVER_INTENT
+            ? android.app.Service.START_FLAG_REDELIVERY : 0;
+        BoundServices.StartResult restarted = startService(previous.processName(), restartIntent, restartFlags);
+        if (restarted == null) {
+          throw new IllegalStateException("child process did not accept restarted Service");
+        }
+        System.err.println("[apksim] restarted " + previous.component().flattenToShortString()
+            + " after child generation " + failedGeneration + " using start mode " + previous.startMode());
+      } catch (RuntimeException failure) {
+        System.err.println("[apksim] restart attempt " + (attempt + 1) + " failed for "
+            + previous.component().flattenToShortString() + ": " + failure);
+        restartRemoteStartedService(previous, failedGeneration, attempt + 1);
+      }
+    }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+  }
+
   /** Route a started Service to the child process declared by the APK manifest. */
   static BoundServices.StartResult startService(String processName, android.content.Intent intent) {
+    return startService(processName, intent, 0);
+  }
+
+  static BoundServices.StartResult startService(
+      String processName, android.content.Intent intent, int startFlags) {
     if (intent == null) throw new IllegalArgumentException("Service intent is required");
+    ComponentName component = intent.getComponent();
+    if (component == null) throw new IllegalArgumentException("resolved Service component is required");
     try {
       IBinder control = acquireServiceControl(processName);
-      return ChildServiceControlBinder.startService(control, intent);
+      ChildServiceControlBinder.Identity identity = ChildServiceControlBinder.ping(control);
+      StartedServiceStateCallback callback =
+          new StartedServiceStateCallback(processName, component, identity.generation());
+      BoundServices.StartResult result = ChildServiceControlBinder.startService(control, intent, callback, startFlags);
+      if (result == null) return null;
+      callback.arm(result.startId());
+      String key = startedServiceKey(processName, component);
+      synchronized (REMOTE_STARTED_SERVICES) {
+        if (result.startMode() == android.app.Service.START_STICKY
+            || result.startMode() == android.app.Service.START_REDELIVER_INTENT) {
+          REMOTE_STARTED_SERVICES.put(key, new RemoteStartedService(processName, component,
+              new Intent(intent), result.startMode(), result.startId(), callback.generation()));
+        } else {
+          REMOTE_STARTED_SERVICES.remove(key);
+        }
+        if (callback.pendingStoppedStartId.get() == result.startId()) REMOTE_STARTED_SERVICES.remove(key);
+      }
+      return result;
     } catch (Exception failure) {
       throw new IllegalStateException("cannot dispatch Service start to process " + processName, failure);
     }
@@ -178,7 +316,13 @@ final class LocalProviderProcesses {
   static boolean stopService(String processName, android.content.Intent intent) {
     if (intent == null) throw new IllegalArgumentException("Service intent is required");
     try {
-      return ChildServiceControlBinder.stopService(acquireServiceControl(processName), intent);
+      boolean stopped = ChildServiceControlBinder.stopService(acquireServiceControl(processName), intent);
+      if (stopped && intent.getComponent() != null) {
+        synchronized (REMOTE_STARTED_SERVICES) {
+          REMOTE_STARTED_SERVICES.remove(startedServiceKey(processName, intent.getComponent()));
+        }
+      }
+      return stopped;
     } catch (Exception failure) {
       throw new IllegalStateException("cannot dispatch Service stop to process " + processName, failure);
     }
@@ -428,11 +572,20 @@ final class LocalProviderProcesses {
     Session current = session;
     session = null;
     if (current == null) return;
+    synchronized (REMOTE_STARTED_SERVICES) {
+      REMOTE_STARTED_SERVICES.clear();
+    }
     RuntimeException failure = null;
+    try {
+      if (current.exitListener() != null) current.exitListener().close();
+    } catch (Exception cleanup) {
+      failure = new IllegalStateException("cannot unregister child process exit listener", cleanup);
+    }
     try {
       current.coordinator().close();
     } catch (RuntimeException cleanup) {
-      failure = cleanup;
+      if (failure == null) failure = cleanup;
+      else if (failure != cleanup) failure.addSuppressed(cleanup);
     } finally {
       try {
         current.launcher().close();
