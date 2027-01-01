@@ -160,6 +160,42 @@ class ProviderProcessCoordinatorTest {
   }
 
   @Test
+  fun observedChildExitIsPublishedOutsideSlotLockAndStaleGenerationIsIgnored() {
+    val h = harness(startDelayMs = 0)
+    val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
+    val events = java.util.concurrent.CopyOnWriteArrayList<Any>()
+    val eventType = Class.forName("dev.apksim.ProviderProcessCoordinator\$ExitEvent")
+    val listenerType = java.util.function.Consumer::class.java
+    val listener = java.util.function.Consumer<Any> { event ->
+      events.add(event)
+      // Calling status from inside the observer must not deadlock on the slot monitor.
+      val status = h.coordinatorType.getMethod("status", String::class.java)
+        .invoke(h.coordinator, "com.example.app:remote")
+      assertEquals("CRASHED", status.javaClass.getMethod("state").invoke(status).toString())
+    }
+    val registration = h.coordinatorType.getMethod("addExitListener", listenerType)
+      .invoke(h.coordinator, listener) as AutoCloseable
+    try {
+      ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(5))
+      val firstExit = h.exitListener.get() ?: throw AssertionError("child exit callback missing")
+      h.alive.set(false)
+      firstExit.accept("child process crashed")
+      assertEquals("one active generation exit must be published", 1, events.size)
+      val event = events.single()
+      assertEquals("com.example.app:remote", event.javaClass.getMethod("processName").invoke(event))
+      assertEquals(1L, event.javaClass.getMethod("generation").invoke(event))
+      assertEquals("child process crashed", event.javaClass.getMethod("reason").invoke(event))
+
+      ensure.invoke(h.coordinator, "com.example.app:remote", Duration.ofSeconds(5))
+      firstExit.accept("late stale-generation callback")
+      assertEquals("late exit from a replaced generation must not be published", 1, events.size)
+    } finally {
+      registration.close()
+      (h.coordinator as AutoCloseable).close()
+    }
+  }
+
+  @Test
   fun startupTimeoutIncludesSlowProcessCreationAndStopsLateChild() {
     val h = harness(startDelayMs = 500)
     val ensure = h.coordinatorType.getMethod("ensureReady", String::class.java, Duration::class.java)
