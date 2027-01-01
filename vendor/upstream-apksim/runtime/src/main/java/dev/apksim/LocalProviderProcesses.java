@@ -49,26 +49,30 @@ final class LocalProviderProcesses {
   private static int nextRemoteServiceBinding = 1;
   private static final String STARTED_STATE_DESCRIPTOR = "dev.apksim.IChildStartedServiceState";
   private record RemoteStartedService(String processName, ComponentName component, Intent intent,
-      int startMode, int startId) {}
+      int startMode, int startId, long generation) {}
   private static final Map<String, RemoteStartedService> REMOTE_STARTED_SERVICES = new HashMap<>();
 
   /** Parent-owned callback: handles stopSelf even when it races the synchronous START reply. */
   private static final class StartedServiceStateCallback extends Binder {
     private final String processName;
     private final ComponentName component;
+    private final long generation;
     private final java.util.concurrent.atomic.AtomicInteger expectedStartId =
         new java.util.concurrent.atomic.AtomicInteger();
     private final java.util.concurrent.atomic.AtomicInteger pendingStoppedStartId =
         new java.util.concurrent.atomic.AtomicInteger();
 
-    StartedServiceStateCallback(String processName, ComponentName component) {
+    StartedServiceStateCallback(String processName, ComponentName component, long generation) {
       this.processName = processName;
       this.component = component;
+      this.generation = generation;
     }
+
+    long generation() { return generation; }
 
     void arm(int startId) {
       expectedStartId.set(startId);
-      if (pendingStoppedStartId.get() == startId) removeStartedService(processName, component, startId);
+      if (pendingStoppedStartId.get() == startId) removeStartedService(processName, component, generation, startId);
     }
 
     @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
@@ -80,7 +84,7 @@ final class LocalProviderProcesses {
       ComponentName reported = flattened == null ? component : ComponentName.unflattenFromString(flattened);
       if (!started && component.equals(reported)) {
         pendingStoppedStartId.set(startId);
-        if (expectedStartId.get() == startId) removeStartedService(processName, component, startId);
+        if (expectedStartId.get() == startId) removeStartedService(processName, component, generation, startId);
       }
       return true;
     }
@@ -90,11 +94,14 @@ final class LocalProviderProcesses {
     return processName + "|" + component.flattenToString();
   }
 
-  private static void removeStartedService(String processName, ComponentName component, int startId) {
+  private static void removeStartedService(
+      String processName, ComponentName component, long generation, int startId) {
     synchronized (REMOTE_STARTED_SERVICES) {
       String key = startedServiceKey(processName, component);
       RemoteStartedService current = REMOTE_STARTED_SERVICES.get(key);
-      if (current != null && current.startId() == startId) REMOTE_STARTED_SERVICES.remove(key);
+      if (current != null && current.generation() == generation && current.startId() == startId) {
+        REMOTE_STARTED_SERVICES.remove(key);
+      }
     }
   }
   private static final Handler CALLBACK_MAIN = new Handler(Looper.getMainLooper());
@@ -295,7 +302,7 @@ final class LocalProviderProcesses {
         if (result.startMode() == android.app.Service.START_STICKY
             || result.startMode() == android.app.Service.START_REDELIVER_INTENT) {
           REMOTE_STARTED_SERVICES.put(key, new RemoteStartedService(processName, component,
-              new Intent(intent), result.startMode(), result.startId()));
+              new Intent(intent), result.startMode(), result.startId(), callback.generation()));
         } else {
           REMOTE_STARTED_SERVICES.remove(key);
         }
