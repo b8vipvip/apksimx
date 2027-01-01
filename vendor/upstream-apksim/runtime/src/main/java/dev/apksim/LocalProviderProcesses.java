@@ -279,10 +279,6 @@ final class LocalProviderProcesses {
 
   /** Route a started Service to the child process declared by the APK manifest. */
   static BoundServices.StartResult startService(String processName, android.content.Intent intent) {
-    return startService(processName, intent, null);
-  }
-
-  static BoundServices.StartResult startService(String processName, android.content.Intent intent) {
     return startService(processName, intent, 0);
   }
 
@@ -291,8 +287,10 @@ final class LocalProviderProcesses {
     if (intent == null) throw new IllegalArgumentException("Service intent is required");
     ComponentName component = intent.getComponent();
     if (component == null) throw new IllegalArgumentException("resolved Service component is required");
-    StartedServiceStateCallback callback = new StartedServiceStateCallback(processName, component);
     try {
+      ProviderProcessCoordinator.Status generationStatus = ensureReady(processName);
+      StartedServiceStateCallback callback =
+          new StartedServiceStateCallback(processName, component, generationStatus.generation());
       IBinder control = acquireServiceControl(processName);
       BoundServices.StartResult result = ChildServiceControlBinder.startService(control, intent, callback, startFlags);
       if (result == null) return null;
