@@ -100,6 +100,11 @@ public final class ChildServiceControlBinder extends Binder {
 
   public static BoundServices.StartResult startService(IBinder remote, Intent intent, IBinder stateCallback)
       throws RemoteException {
+    return startService(remote, intent, stateCallback, 0);
+  }
+
+  public static BoundServices.StartResult startService(
+      IBinder remote, Intent intent, IBinder stateCallback, int startFlags) throws RemoteException {
     if (remote == null || intent == null) throw new IllegalArgumentException("remote Binder and Service intent are required");
     Parcel data = Parcel.obtain();
     Parcel reply = Parcel.obtain();
@@ -107,6 +112,7 @@ public final class ChildServiceControlBinder extends Binder {
       data.writeInterfaceToken(DESCRIPTOR);
       intent.writeToParcel(data, 0);
       data.writeStrongBinder(stateCallback);
+      data.writeInt(startFlags);
       if (!remote.transact(TRANSACTION_START_SERVICE, data, reply, 0)) {
         throw new RemoteException("child Service control Binder does not support START_SERVICE");
       }
@@ -264,7 +270,7 @@ public final class ChildServiceControlBinder extends Binder {
     }
   }
 
-  private BoundServices.StartResult startOwnedService(Intent intent, IBinder stateCallback) {
+  private BoundServices.StartResult startOwnedService(Intent intent, IBinder stateCallback, int startFlags) {
     ComponentName component = intent.getComponent();
     if (component == null) {
       android.content.pm.ResolveInfo resolved = RuntimeEnvironment.getApplication().getPackageManager().resolveService(intent, 0);
@@ -284,7 +290,7 @@ public final class ChildServiceControlBinder extends Binder {
     // Binder transport dispatches on its own worker thread. Robolectric's simulated
     // Application/ShadowApplication queues are owned by the child Host main thread,
     // so enqueue lifecycle mutations there just as Android's system server does.
-    return callOnMainThread(() -> BoundServices.startService(app, intent, stateCallback));
+    return callOnMainThread(() -> BoundServices.startService(app, intent, stateCallback, startFlags));
   }
 
   private boolean stopOwnedService(Intent intent) {
@@ -338,7 +344,8 @@ public final class ChildServiceControlBinder extends Binder {
       if (reply == null) throw new RemoteException("START_SERVICE requires a reply Parcel");
       Intent intent = Intent.CREATOR.createFromParcel(data);
       IBinder stateCallback = data.readStrongBinder();
-      BoundServices.StartResult started = startOwnedService(intent, stateCallback);
+      int startFlags = data.readInt();
+      BoundServices.StartResult started = startOwnedService(intent, stateCallback, startFlags);
       reply.writeNoException();
       reply.writeString(started == null ? null : started.component().flattenToString());
       if (started != null) {
