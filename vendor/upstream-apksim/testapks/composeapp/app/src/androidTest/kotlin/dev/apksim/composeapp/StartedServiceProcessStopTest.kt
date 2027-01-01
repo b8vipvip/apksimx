@@ -251,7 +251,7 @@ class StartedServiceProcessStopTest {
     val records = processes.getDeclaredField("REMOTE_STARTED_SERVICES").apply { isAccessible = true }
       .get(null) as MutableMap<String, Any>
     val key = "$processName|${component.flattenToString()}"
-    val recordType = Class.forName("dev.apksim.LocalProviderProcesses" + "$" + "RemoteStartedService")
+    val recordType = Class.forName("dev.apksim.LocalProviderProcesses" + 36.toChar() + "RemoteStartedService")
     val recordConstructor = recordType.declaredConstructors.single().apply { isAccessible = true }
     val replacement = recordConstructor.newInstance(
       processName, component, Intent(context, OtherProcessBoundService::class.java),
@@ -259,7 +259,7 @@ class StartedServiceProcessStopTest {
     )
     records[key] = replacement
     try {
-      val callbackType = Class.forName("dev.apksim.LocalProviderProcesses" + "$" + "StartedServiceStateCallback")
+      val callbackType = Class.forName("dev.apksim.LocalProviderProcesses" + 36.toChar() + "StartedServiceStateCallback")
       val callback = callbackType.getDeclaredConstructor(
         String::class.java, ComponentName::class.java, Long::class.javaPrimitiveType
       ).apply { isAccessible = true }.newInstance(processName, component, 1L) as android.os.IBinder
