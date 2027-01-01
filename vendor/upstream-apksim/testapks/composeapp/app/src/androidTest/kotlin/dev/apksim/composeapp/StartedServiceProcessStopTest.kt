@@ -149,7 +149,9 @@ class StartedServiceProcessStopTest {
       val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
         .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
       val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
+      val flags = hostDataDir.resolve("files/other-process-bound-service-start-flags").toFile()
       started.delete()
+      flags.delete()
 
       val redeliver = Intent(context, OtherProcessBoundService::class.java)
         .putExtra("requestedStartMode", Service.START_REDELIVER_INTENT)
@@ -181,6 +183,7 @@ class StartedServiceProcessStopTest {
         val status = statusMethod.invoke(coordinator, processName)
         val generation = status.javaClass.getMethod("generation").invoke(status) as Long
         started.isFile && started.readLines().count { it == "redelivery-proof|1" } >= 2
+          && flags.isFile && flags.readLines().contains("1|${Service.START_FLAG_REDELIVERY}")
           && generation > firstGeneration
       }
     } finally {
