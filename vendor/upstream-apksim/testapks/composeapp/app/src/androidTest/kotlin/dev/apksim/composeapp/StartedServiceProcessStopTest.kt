@@ -95,6 +95,49 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun childStopSelfClearsParentStickyRestartRecordEvenWhenItRacesStartReply() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val component = ComponentName(context, OtherProcessBoundService::class.java)
+      val processName = context.packageManager.getServiceInfo(component, 0).processName
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val recordsField = processes.getDeclaredField("REMOTE_STARTED_SERVICES").apply { isAccessible = true }
+      @Suppress("UNCHECKED_CAST")
+      val records = recordsField.get(null) as MutableMap<String, Any>
+      val key = "$processName|${component.flattenToString()}"
+      records.remove(key)
+
+      val sticky = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_STICKY)
+        .putExtra("marker", "sticky-ledger")
+      assertTrue(context.startService(sticky) != null)
+      tick(work)
+      waitFor("parent sticky restart record", { "records=$records; childLogs=${childProcessLogs()}" }) {
+        records.containsKey(key)
+      }
+      val saved = records[key]!!
+      assertEquals(Service.START_STICKY, saved.javaClass.getMethod("startMode").invoke(saved) as Int)
+
+      // stopSelf runs inside onStartCommand, before the synchronous Binder start reply
+      // reaches the parent. The callback must retain this event and apply it when armed.
+      val selfStopping = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_STICKY)
+        .putExtra("marker", "self-stop")
+        .putExtra("stopSelfImmediately", true)
+      assertTrue(context.startService(selfStopping) != null)
+      tick(work)
+      waitFor("stopSelf to remove the parent restart record", {
+        "records=$records; childLogs=${childProcessLogs()}"
+      }) { !records.containsKey(key) }
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun startedServiceStartIdsIncreaseAndStopDestroysTheChildInstance() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
