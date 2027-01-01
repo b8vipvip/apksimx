@@ -273,8 +273,7 @@ final class LocalProviderProcesses {
     return startService(processName, intent, null);
   }
 
-  static BoundServices.StartResult startService(
-      String processName, android.content.Intent intent, IBinder ignoredCallback) {
+  static BoundServices.StartResult startService(String processName, android.content.Intent intent) {
     if (intent == null) throw new IllegalArgumentException("Service intent is required");
     ComponentName component = intent.getComponent();
     if (component == null) throw new IllegalArgumentException("resolved Service component is required");
@@ -561,6 +560,9 @@ final class LocalProviderProcesses {
     Session current = session;
     session = null;
     if (current == null) return;
+    synchronized (REMOTE_STARTED_SERVICES) {
+      REMOTE_STARTED_SERVICES.clear();
+    }
     RuntimeException failure = null;
     try {
       if (current.exitListener() != null) current.exitListener().close();
