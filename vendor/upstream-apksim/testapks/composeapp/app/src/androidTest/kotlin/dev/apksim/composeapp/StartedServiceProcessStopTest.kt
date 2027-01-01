@@ -189,6 +189,57 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun stickyServiceRestartsWithComponentOnlyIntentAfterChildProcessDeath() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val component = ComponentName(context, OtherProcessBoundService::class.java)
+      val processName = context.packageManager.getServiceInfo(component, 0).processName
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
+      started.delete()
+
+      val sticky = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_STICKY)
+        .putExtra("marker", "sticky-original")
+      assertTrue(context.startService(sticky) != null)
+      tick(work)
+      waitFor("initial sticky start", { "started=${describe(started)}; childLogs=${childProcessLogs()}" }) {
+        started.isFile && started.readLines().contains("sticky-original|1")
+      }
+
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }
+        .invoke(session)
+      val statusMethod = coordinator.javaClass.getMethod("status", String::class.java)
+      val before = statusMethod.invoke(coordinator, processName)
+      val firstGeneration = before.javaClass.getMethod("generation").invoke(before) as Long
+      val slots = coordinator.javaClass.getDeclaredField("slots").apply { isAccessible = true }
+        .get(coordinator) as Map<*, *>
+      val child = slots[processName]!!.let { slot ->
+        slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
+      }
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
+
+      waitFor("START_STICKY with empty Intent after child process death", {
+        val status = statusMethod.invoke(coordinator, processName)
+        "started=${describe(started)}; generation=${status.javaClass.getMethod("generation").invoke(status)}; " +
+          "state=${status.javaClass.getMethod("state").invoke(status)}; childLogs=${childProcessLogs()}"
+      }) {
+        val status = statusMethod.invoke(coordinator, processName)
+        val generation = status.javaClass.getMethod("generation").invoke(status) as Long
+        started.isFile && started.readLines().any { it == "missing|1" } && generation > firstGeneration
+      }
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun startedServiceStartIdsIncreaseAndStopDestroysTheChildInstance() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
