@@ -138,6 +138,57 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun redeliverServiceRestartsInNewChildGenerationWithLastIntent() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val app = context.applicationContext as Application
+    val work = startBackgroundWork(app)
+    try {
+      ensureOtherProcessReady()
+      val component = ComponentName(context, OtherProcessBoundService::class.java)
+      val processName = context.packageManager.getServiceInfo(component, 0).processName
+      val hostDataDir = Class.forName("dev.apksim.Host").getDeclaredMethod("dataDir")
+        .apply { isAccessible = true }.invoke(null) as java.nio.file.Path
+      val started = hostDataDir.resolve("files/other-process-bound-service-started").toFile()
+      started.delete()
+
+      val redeliver = Intent(context, OtherProcessBoundService::class.java)
+        .putExtra("requestedStartMode", Service.START_REDELIVER_INTENT)
+        .putExtra("marker", "redelivery-proof")
+      assertTrue(context.startService(redeliver) != null)
+      tick(work)
+      waitFor("initial redeliver start", { "started=${describe(started)}; childLogs=${childProcessLogs()}" }) {
+        started.isFile && started.readLines().contains("redelivery-proof|1")
+      }
+
+      val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+      val session = processes.getDeclaredField("session").apply { isAccessible = true }.get(null)!!
+      val coordinator = session.javaClass.getDeclaredMethod("coordinator").apply { isAccessible = true }
+        .invoke(session)
+      val statusMethod = coordinator.javaClass.getMethod("status", String::class.java)
+      val firstGeneration = statusMethod.invoke(coordinator, processName)
+        .javaClass.getMethod("generation").invoke(statusMethod.invoke(coordinator, processName)) as Long
+      val slots = coordinator.javaClass.getDeclaredField("slots").apply { isAccessible = true }
+        .get(coordinator) as Map<*, *>
+      val slot = slots[processName]!!
+      val child = slot.javaClass.getDeclaredField("process").apply { isAccessible = true }.get(slot)!!
+      child.javaClass.getDeclaredMethod("stop").apply { isAccessible = true }.invoke(child)
+
+      waitFor("START_REDELIVER_INTENT after child process death", {
+        val status = statusMethod.invoke(coordinator, processName)
+        "started=${describe(started)}; generation=${status.javaClass.getMethod("generation").invoke(status)}; " +
+          "state=${status.javaClass.getMethod("state").invoke(status)}; childLogs=${childProcessLogs()}"
+      }) {
+        val status = statusMethod.invoke(coordinator, processName)
+        val generation = status.javaClass.getMethod("generation").invoke(status) as Long
+        started.isFile && started.readLines().count { it == "redelivery-proof|1" } >= 2
+          && generation > firstGeneration
+      }
+    } finally {
+      closeBackgroundWork()
+    }
+  }
+
+  @Test
   fun startedServiceStartIdsIncreaseAndStopDestroysTheChildInstance() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
