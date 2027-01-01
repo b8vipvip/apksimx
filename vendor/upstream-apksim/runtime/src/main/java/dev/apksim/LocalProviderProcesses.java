@@ -288,10 +288,10 @@ final class LocalProviderProcesses {
     ComponentName component = intent.getComponent();
     if (component == null) throw new IllegalArgumentException("resolved Service component is required");
     try {
-      ProviderProcessCoordinator.Status generationStatus = ensureReady(processName);
-      StartedServiceStateCallback callback =
-          new StartedServiceStateCallback(processName, component, generationStatus.generation());
       IBinder control = acquireServiceControl(processName);
+      ChildServiceControlBinder.Identity identity = ChildServiceControlBinder.ping(control);
+      StartedServiceStateCallback callback =
+          new StartedServiceStateCallback(processName, component, identity.generation());
       BoundServices.StartResult result = ChildServiceControlBinder.startService(control, intent, callback, startFlags);
       if (result == null) return null;
       callback.arm(result.startId());
