@@ -206,7 +206,7 @@ public final class BoundServices {
     ProcessExecutionPlan plan = AppInfo.processExecutionPlan();
     String owner = plan.processFor("service", name.getClassName());
     String current = System.getProperty("apksim.processName", context.getPackageName());
-    if (!owner.equals(current)) return LocalProviderProcesses.startService(owner, new Intent(intent).setComponent(name), stateCallback);
+    if (!owner.equals(current)) return LocalProviderProcesses.startService(owner, new Intent(intent).setComponent(name));
     return of((Application) context.getApplicationContext()).start(intent, name, stateCallback);
   }
 
