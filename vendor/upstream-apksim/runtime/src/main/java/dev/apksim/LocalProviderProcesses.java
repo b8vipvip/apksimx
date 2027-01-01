@@ -98,6 +98,12 @@ final class LocalProviderProcesses {
     }
   }
   private static final Handler CALLBACK_MAIN = new Handler(Looper.getMainLooper());
+  private static final java.util.concurrent.ScheduledExecutorService SERVICE_RESTARTS =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread thread = new Thread(r, "apksim-child-service-restarts");
+        thread.setDaemon(true);
+        return thread;
+      });
   private static final String SERVICE_CALLBACK_DESCRIPTOR = "dev.apksim.IChildServiceControl";
   private static final int CALLBACK_CONNECTED = 1, CALLBACK_NULL_BINDING = 2, CALLBACK_DISCONNECTED = 3, CALLBACK_BINDING_DIED = 4;
 
@@ -115,7 +121,8 @@ final class LocalProviderProcesses {
       Path endpointRoot,
       Path serviceEndpointRoot,
       ProviderProcessCoordinator coordinator,
-      ChildApkProcessLauncher launcher) {}
+      ChildApkProcessLauncher launcher,
+      AutoCloseable exitListener) {}
 
   private LocalProviderProcesses() {}
 
@@ -148,7 +155,9 @@ final class LocalProviderProcesses {
     Path logs = cacheRoot.resolve("work").resolve("provider-processes").resolve(app.getPackageName()).resolve(slot);
     ChildApkProcessLauncher launcher = new ChildApkProcessLauncher();
     ProviderProcessCoordinator coordinator = launcher.coordinator(plan, apk, cacheRoot, slot, logs);
-    session = new Session(app.getPackageName(), plan.mainProcess(), slot, endpointRoot, serviceEndpointRoot, coordinator, launcher);
+    AutoCloseable exitListener = coordinator.addExitListener(LocalProviderProcesses::onChildProcessExited);
+    session = new Session(app.getPackageName(), plan.mainProcess(), slot, endpointRoot, serviceEndpointRoot,
+        coordinator, launcher, exitListener);
     try {
       RemoteProviders.installLocalProcessProviders(app, routes);
     } catch (Exception failure) {
@@ -211,6 +220,52 @@ final class LocalProviderProcesses {
     } catch (Exception failure) {
       throw new IllegalStateException("cannot acquire child Service control Binder for " + processName, failure);
     }
+  }
+
+  private static void onChildProcessExited(ProviderProcessCoordinator.ExitEvent event) {
+    List<RemoteStartedService> restart;
+    synchronized (REMOTE_STARTED_SERVICES) {
+      restart = REMOTE_STARTED_SERVICES.values().stream()
+          .filter(record -> record.processName().equals(event.processName()))
+          .toList();
+    }
+    for (RemoteStartedService record : restart) {
+      SERVICE_RESTARTS.execute(() -> restartRemoteStartedService(record, event.generation(), 0));
+    }
+  }
+
+  private static void restartRemoteStartedService(
+      RemoteStartedService previous, long failedGeneration, int attempt) {
+    String key = startedServiceKey(previous.processName(), previous.component());
+    synchronized (REMOTE_STARTED_SERVICES) {
+      if (REMOTE_STARTED_SERVICES.get(key) != previous) return;
+    }
+    if (attempt >= 4) {
+      System.err.println("[apksim] giving up restarting " + previous.component().flattenToShortString()
+          + " after child generation " + failedGeneration + " failed repeatedly");
+      return;
+    }
+    long delayMs = Math.min(8_000L, 500L << attempt);
+    SERVICE_RESTARTS.schedule(() -> {
+      synchronized (REMOTE_STARTED_SERVICES) {
+        if (REMOTE_STARTED_SERVICES.get(key) != previous) return;
+      }
+      Intent restartIntent = previous.startMode() == android.app.Service.START_STICKY
+          ? new Intent().setComponent(previous.component())
+          : new Intent(previous.intent()).setComponent(previous.component());
+      try {
+        BoundServices.StartResult restarted = startService(previous.processName(), restartIntent);
+        if (restarted == null) {
+          throw new IllegalStateException("child process did not accept restarted Service");
+        }
+        System.err.println("[apksim] restarted " + previous.component().flattenToShortString()
+            + " after child generation " + failedGeneration + " using start mode " + previous.startMode());
+      } catch (RuntimeException failure) {
+        System.err.println("[apksim] restart attempt " + (attempt + 1) + " failed for "
+            + previous.component().flattenToShortString() + ": " + failure);
+        restartRemoteStartedService(previous, failedGeneration, attempt + 1);
+      }
+    }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
   }
 
   /** Route a started Service to the child process declared by the APK manifest. */
@@ -508,9 +563,15 @@ final class LocalProviderProcesses {
     if (current == null) return;
     RuntimeException failure = null;
     try {
+      if (current.exitListener() != null) current.exitListener().close();
+    } catch (Exception cleanup) {
+      failure = new IllegalStateException("cannot unregister child process exit listener", cleanup);
+    }
+    try {
       current.coordinator().close();
     } catch (RuntimeException cleanup) {
-      failure = cleanup;
+      if (failure == null) failure = cleanup;
+      else if (failure != cleanup) failure.addSuppressed(cleanup);
     } finally {
       try {
         current.launcher().close();
