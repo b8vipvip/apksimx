@@ -243,6 +243,48 @@ class StartedServiceProcessStopTest {
   }
 
   @Test
+  fun staleStopSelfCallbackCannotClearRecordFromReplacementGeneration() {
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    val component = ComponentName(context, OtherProcessBoundService::class.java)
+    val processName = "dev.apksim.composeapp:other"
+    val processes = Class.forName("dev.apksim.LocalProviderProcesses")
+    val records = processes.getDeclaredField("REMOTE_STARTED_SERVICES").apply { isAccessible = true }
+      .get(null) as MutableMap<String, Any>
+    val key = "$processName|${component.flattenToString()}"
+    val recordType = Class.forName("dev.apksim.LocalProviderProcesses" + "$" + "RemoteStartedService")
+    val recordConstructor = recordType.declaredConstructors.single().apply { isAccessible = true }
+    val replacement = recordConstructor.newInstance(
+      processName, component, Intent(context, OtherProcessBoundService::class.java),
+      Service.START_STICKY, 1, 2L
+    )
+    records[key] = replacement
+    try {
+      val callbackType = Class.forName("dev.apksim.LocalProviderProcesses" + "$" + "StartedServiceStateCallback")
+      val callback = callbackType.getDeclaredConstructor(
+        String::class.java, ComponentName::class.java, Long::class.javaPrimitiveType
+      ).apply { isAccessible = true }.newInstance(processName, component, 1L) as android.os.IBinder
+      callbackType.getDeclaredMethod("arm", Int::class.javaPrimitiveType)
+        .apply { isAccessible = true }.invoke(callback, 1)
+      val data = android.os.Parcel.obtain()
+      try {
+        data.writeInterfaceToken("dev.apksim.IChildStartedServiceState")
+        data.writeString(component.flattenToString())
+        data.writeInt(1)
+        data.writeInt(0)
+        assertTrue(callback.transact(
+          android.os.IBinder.FIRST_CALL_TRANSACTION, data, null, android.os.IBinder.FLAG_ONEWAY
+        ))
+      } finally {
+        data.recycle()
+      }
+      assertTrue("old generation callback must not clear replacement generation's start record",
+        records[key] === replacement)
+    } finally {
+      records.remove(key)
+    }
+  }
+
+  @Test
   fun startedServiceStartIdsIncreaseAndStopDestroysTheChildInstance() {
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     val app = context.applicationContext as Application
