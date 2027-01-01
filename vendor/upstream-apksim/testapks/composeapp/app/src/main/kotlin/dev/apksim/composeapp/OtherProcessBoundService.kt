@@ -34,6 +34,7 @@ class OtherProcessBoundService : Service() {
     )
     val requestedMode = intent?.getIntExtra("requestedStartMode", START_NOT_STICKY) ?: START_NOT_STICKY
     File(filesDir, "other-process-bound-service-start-modes").appendText("$startId|$requestedMode\n")
+    if (intent?.getBooleanExtra("stopSelfImmediately", false) == true) stopSelf()
     return requestedMode
   }
 
