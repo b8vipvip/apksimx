@@ -254,7 +254,9 @@ final class LocalProviderProcesses {
           ? new Intent().setComponent(previous.component())
           : new Intent(previous.intent()).setComponent(previous.component());
       try {
-        BoundServices.StartResult restarted = startService(previous.processName(), restartIntent);
+        int restartFlags = previous.startMode() == android.app.Service.START_REDELIVER_INTENT
+            ? android.app.Service.START_FLAG_REDELIVERY : 0;
+        BoundServices.StartResult restarted = startService(previous.processName(), restartIntent, restartFlags);
         if (restarted == null) {
           throw new IllegalStateException("child process did not accept restarted Service");
         }
@@ -274,13 +276,18 @@ final class LocalProviderProcesses {
   }
 
   static BoundServices.StartResult startService(String processName, android.content.Intent intent) {
+    return startService(processName, intent, 0);
+  }
+
+  static BoundServices.StartResult startService(
+      String processName, android.content.Intent intent, int startFlags) {
     if (intent == null) throw new IllegalArgumentException("Service intent is required");
     ComponentName component = intent.getComponent();
     if (component == null) throw new IllegalArgumentException("resolved Service component is required");
     StartedServiceStateCallback callback = new StartedServiceStateCallback(processName, component);
     try {
       IBinder control = acquireServiceControl(processName);
-      BoundServices.StartResult result = ChildServiceControlBinder.startService(control, intent, callback);
+      BoundServices.StartResult result = ChildServiceControlBinder.startService(control, intent, callback, startFlags);
       if (result == null) return null;
       callback.arm(result.startId());
       String key = startedServiceKey(processName, component);
