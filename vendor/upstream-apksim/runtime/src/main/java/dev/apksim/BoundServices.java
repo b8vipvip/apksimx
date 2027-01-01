@@ -344,7 +344,10 @@ public final class BoundServices {
     }
     Service s = r.controller.get();
     // stopSelf()/stopSelfResult() clear the started reference, not live bindings.
-    if (r.started && org.robolectric.Shadows.shadowOf(s).isStoppedBySelf()) r.started = false;
+    if (r.started && org.robolectric.Shadows.shadowOf(s).isStoppedBySelf()) {
+      r.started = false;
+      notifyStopped(r, r.nextStartId);
+    }
     for (Binding b : r.bindings.values()) {
       if (!b.conns.isEmpty() && !b.bound) {
         if (!b.received) {
